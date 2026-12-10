@@ -3,7 +3,8 @@ import SwiftUI
 struct LibraryScreen: View {
     @Environment(\.paperTheme) private var theme
     @State private var stream: Stream? = .all
-    @State private var columnVisibility: NavigationSplitViewVisibility = .doubleColumn
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var setInitialColumns = false
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var selectedEntry: String?
     @State private var detail: Entry?
@@ -53,7 +54,15 @@ struct LibraryScreen: View {
             compactColumn = .content
             if width < 900 { columnVisibility = .doubleColumn }
         }
-        .task { await refresh() }
+        .task {
+            if !setInitialColumns {
+                // Apply the column preference after SwiftUI creates the split view.
+                await Task.yield()
+                columnVisibility = .doubleColumn
+                setInitialColumns = true
+            }
+            await refresh()
+        }
     }
 
     private var sidebar: some View {

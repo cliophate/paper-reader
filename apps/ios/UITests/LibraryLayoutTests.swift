@@ -33,22 +33,25 @@ final class LibraryLayoutTests: XCTestCase {
     @MainActor
     private func verifyColumns(in app: XCUIApplication, width: CGFloat, orientation: String) async throws {
         let window = app.windows.firstMatch
-        for _ in 0..<30 {
-            if abs(window.frame.width - width) < 1 { break }
+        var windowFrame = window.frame
+        for _ in 0..<30 where abs(windowFrame.width - width) >= 1 {
             try await Task.sleep(for: .milliseconds(500))
+            windowFrame = window.frame
         }
-        XCTAssertEqual(window.frame.width, width, accuracy: 1, "Expected \(orientation) at \(width) pt")
+        XCTAssertEqual(windowFrame.width, width, accuracy: 1, "Expected \(orientation) at \(width) pt")
 
         let story = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
         let reader = app.staticTexts["Select an article"]
         XCTAssertTrue(story.waitForExistence(timeout: 10))
         XCTAssertTrue(reader.exists)
-        XCTAssertLessThan(story.frame.midX, reader.frame.midX)
-        XCTAssertTrue(reader.isHittable)
-        let sources = app.staticTexts["Sources"]
-        XCTAssertFalse(sources.exists && sources.isHittable)
-        print("Verified \(orientation) with list and reader at \(window.frame.width) pt")
+        let storyFrame = story.frame
+        let readerFrame = reader.frame
+        XCTAssertLessThan(storyFrame.midX, readerFrame.midX)
+        XCTAssertTrue(windowFrame.contains(readerFrame))
+        XCTAssertLessThan(storyFrame.minX - windowFrame.minX, 100, "Expected the story list at the leading edge")
+        XCTAssertFalse(app.staticTexts["Sources"].exists, "Expected the sidebar to start hidden")
+        print("Verified \(orientation) with list and reader at \(windowFrame.width) pt")
 
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "iPad mini \(orientation)"
