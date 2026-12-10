@@ -62,6 +62,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -198,6 +199,8 @@ describe('mobile reader switching', () => {
   })
 
   async function openEpisode() {
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
     const file = { url: 'https://example.test/episode.mp3', type: 'audio/mpeg', position: 10, updatedAt: 1 }
     const episode = { ...post('a'), kind: 'article' as const, enclosures: [file] }
     initialPage.items[0] = episode
@@ -205,9 +208,9 @@ describe('mobile reader switching', () => {
     await mount()
     return async () => {
       await act(() => container.querySelector<HTMLButtonElement>('.enclosure-player button')!.click())
-      const audio = container.querySelector<HTMLAudioElement>('.enclosure-player audio')!
+      const audio = container.querySelector('audio')!
       Object.defineProperty(audio, 'duration', { value: 150, configurable: true })
-      audio.dispatchEvent(new Event('loadedmetadata'))
+      await act(() => audio.dispatchEvent(new Event('loadedmetadata')))
       return audio
     }
   }
@@ -256,11 +259,11 @@ describe('mobile reader switching', () => {
       expect(fetch).toHaveBeenCalledTimes(1)
       if (playing) {
         Object.defineProperty(audio, 'paused', { value: false })
-        audio.dispatchEvent(new Event('playing'))
+        await act(() => audio.dispatchEvent(new Event('play')))
         audio.currentTime = 33
       }
       await act(() => { respond(Response.json({ position: 65, updatedAt: Date.now() + 1 })) })
-      audio.dispatchEvent(new Event('loadedmetadata'))
+      await act(() => audio.dispatchEvent(new Event('loadedmetadata')))
       expect(audio.currentTime).toBe(playing ? 33 : 20)
     } finally { play.mockRestore() }
   })
