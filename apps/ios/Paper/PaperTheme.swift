@@ -39,14 +39,14 @@ struct PaperTheme {
     static let dark = PaperTheme(
         bg: 0x151514, panel: 0x1c1c1a, panelStrong: 0x232321,
         soft: 0x252522, hover: 0x2b2b28, selected: 0x32322e,
-        ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0x9b9a92, line: 0x353530,
+        ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0xaaa9a1, line: 0x353530,
         signal: 0xe69a90, accentInk: 0x171716, isDark: true
     )
 
     static let black = PaperTheme(
         bg: 0x000000, panel: 0x0a0a0a, panelStrong: 0x111110,
         soft: 0x151514, hover: 0x1c1c1a, selected: 0x232321,
-        ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0x8f8e86, line: 0x262624,
+        ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0xaaa9a1, line: 0x262624,
         signal: 0xe69a90, accentInk: 0x171716, isDark: true
     )
 
