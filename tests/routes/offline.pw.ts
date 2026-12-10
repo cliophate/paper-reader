@@ -104,6 +104,8 @@ test('a quota failure on a selected article leaves the previous copy readable', 
 
 test('canceling a paginated query preserves completed pages and aborts the next request', async ({ page, request }) => {
   const [first] = await articles(request)
+  // Avoid a service worker clients.claim() race that bypasses page.route() for subsequent /api/* fetches.
+  await page.route('**/sw.js', route => route.abort())
   await page.goto('/?unread=0&q=synthetic')
   await expect(page.locator('.story-row').first()).toBeVisible()
   await page.route('**/api/fulltext', route => route.fulfill({ status: 503, json: { error: 'Unavailable' } }))
