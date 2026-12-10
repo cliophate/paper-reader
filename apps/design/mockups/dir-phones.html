@@ -1,0 +1,219 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Directions on Android</title><style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400..800&family=Literata:ital,opsz,wght@0,7..72,400..760;1,7..72,400&display=swap');
+.wrap{display:flex;flex-direction:column;gap:20px;padding:2px 0 6px}
+.row{display:flex;gap:14px;justify-content:center;align-items:flex-start}
+.cell{display:flex;flex-direction:column;align-items:center;gap:8px;min-width:0;width:min-content}
+.cap{font:500 12px/1.45 var(--font-sans);color:var(--muted-foreground);text-align:center;max-width:540px}
+.cap b{color:var(--foreground);font-weight:650}
+.dev{background:#0f0f0e;box-shadow:0 0 0 1px rgb(127 127 127/.25),0 8px 24px rgb(0 0 0/.18)}
+.ipad{padding:22px;border-radius:40px}.phone{padding:10px;border-radius:48px}
+.scr{--bg:#f4f3ef;--panel:#fbfaf7;--ps:#fff;--soft:#efeee9;--hover:#e9e8e3;--sel:#e3e2dd;--ink:#191918;--muted:#74736d;--faint:#9a9992;--line:#deddd7;--signal:#9c4037;--hl:#edd182;--hlink:#232019;
+ position:relative;overflow:hidden;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;text-align:left}
+.scr.dark{--bg:#151514;--panel:#1c1c1a;--ps:#232321;--soft:#252522;--hover:#2b2b28;--sel:#32322e;--ink:#f1f0eb;--muted:#aaa9a1;--faint:#7d7c75;--line:#353530;--signal:#e69a90;--hl:#5d4f22;--hlink:#f6efd8}
+.ipad .scr{border-radius:18px}.phone .scr{border-radius:38px}
+.land .scr{width:1133px;height:744px}.port .scr{width:744px;height:1133px}.phone .scr{width:412px;height:915px}
+.ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.fill{fill:currentColor;stroke:none}
+.stb{flex:none;display:flex;align-items:center;justify-content:space-between;font-weight:600;color:var(--ink);background:var(--bar,transparent)}
+.ipad .stb{height:24px;padding:0 24px;font-size:12px}
+.phone .stb{height:40px;padding:4px 28px 0;font-size:14px}
+.stb .r{display:flex;gap:6px;align-items:center}
+.bat{width:22px;height:11px;border:1.5px solid currentColor;border-radius:3px;position:relative;opacity:.85}
+.bat:after{content:'';position:absolute;inset:1.5px 6px 1.5px 1.5px;background:currentColor;border-radius:1px}
+.gbar{flex:none;height:22px;display:grid;place-items:center;background:var(--bar,var(--panel))}
+.gbar i{width:110px;height:4px;border-radius:2px;background:var(--ink);opacity:.55}
+.body{flex:1;min-height:0;display:flex}
+.col{display:flex;flex-direction:column;min-width:0;min-height:0}
+.grow{flex:1;min-width:0;min-height:0}
+.ovh{overflow:hidden}
+.ovh.col>*,.strip>*{flex-shrink:0}
+.fm{--h:210;flex:none;display:grid;place-items:center;width:18px;height:18px;border-radius:5px;background:hsl(var(--h) 45% 88%);color:hsl(var(--h) 60% 25%);font-size:8.5px;font-weight:800;text-transform:uppercase;letter-spacing:0}
+.dark .fm{background:hsl(var(--h) 25% 28%);color:hsl(var(--h) 45% 82%)}
+.fm.lg{width:44px;height:44px;border-radius:10px;font-size:15px}
+.fm.md{width:31px;height:31px;border-radius:8px;font-size:12px}
+.tb{flex:none;height:54px;display:flex;align-items:center;gap:6px;padding:0 10px 0 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+.tb h2{margin:0;font-size:17px;font-weight:750;letter-spacing:-.02em;white-space:nowrap}
+.tb .sub{font-size:12px;color:var(--faint);white-space:nowrap}
+.sp{flex:1}
+.ib{width:36px;height:36px;display:grid;place-items:center;border-radius:9px;color:var(--muted);flex:none}
+.ib.on{background:var(--sel);color:var(--ink)}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:99px;background:var(--soft);color:var(--muted);font-size:10.5px;font-weight:620;white-space:nowrap}
+.chip i{width:6px;height:6px;border-radius:50%;background:var(--c,#888)}
+.chip.out{background:transparent;border:1px dashed var(--line)}
+.sr{position:relative;background:var(--panel);border-bottom:1px solid var(--line)}
+.sr.sel{background:var(--sel);box-shadow:inset 3px 0 0 var(--ink)}
+.ed{display:grid;grid-template-columns:minmax(0,1fr) 64px;gap:12px;padding:13px 14px 13px 16px}
+.ed.nothumb{grid-template-columns:minmax(0,1fr)}
+.ss{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:10px;font-weight:720;letter-spacing:.045em;text-transform:uppercase;min-width:0}
+.ss .nm{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ss time{font-weight:500;letter-spacing:0;text-transform:none;flex:none}
+.ss .new{width:7px;height:7px;border-radius:50%;background:var(--signal);flex:none}
+.sr h3{margin:5px 0 3px;font-size:15px;line-height:1.3;font-weight:710;letter-spacing:-.012em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.sr.read h3{color:var(--muted);font-weight:520}
+.sr p{margin:0;color:var(--muted);font-size:12.5px;line-height:1.42;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.sm{display:flex;align-items:center;gap:7px;margin-top:7px;color:var(--faint);font-size:11px;white-space:nowrap}
+.sm .ic{width:13px;height:13px}
+.th{width:64px;height:64px;border-radius:9px;background:linear-gradient(140deg,hsl(var(--h) 32% 74%),hsl(calc(var(--h) + 35) 28% 46%))}
+.dark .th{filter:brightness(.8)}
+.dn{display:grid;grid-template-columns:7px 18px minmax(0,1fr) auto;gap:9px;align-items:center;height:56px;padding:0 14px}
+.dn .dot{width:7px;height:7px;border-radius:50%;background:var(--signal)}
+.dn.read .dot{visibility:hidden}
+.dn .t{font-size:13.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.01em}
+.dn.read .t{color:var(--muted);font-weight:480}
+.dn .s{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.dn .r{font-size:11px;color:var(--faint);text-align:right}
+.cd{padding:18px 20px 20px}
+.cd .big{height:168px;border-radius:14px;margin-bottom:14px;background:linear-gradient(140deg,hsl(var(--h) 30% 72%),hsl(calc(var(--h) + 35) 26% 42%))}
+.cd h3{font-family:Literata,Georgia,serif;font-size:22px;line-height:1.2;font-weight:620;letter-spacing:-.015em;-webkit-line-clamp:3;margin:8px 0 6px}
+.cd p{font-size:14px;-webkit-line-clamp:3}
+.swipe{position:relative;overflow:hidden;border-bottom:1px solid var(--line)}
+.swipe .acts{position:absolute;inset:0;display:flex;justify-content:flex-start}
+.swipe .acts div{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;width:96px;color:#fff;font-size:11px;font-weight:650}
+.swipe .sr{transform:translateX(96px);border-bottom:0;box-shadow:-6px 0 12px rgb(0 0 0/.08)}
+.sb{background:var(--panel);border-right:1px solid var(--line);overflow:hidden;flex:none}
+.sb-h{height:54px;display:flex;align-items:center;gap:4px;padding:0 8px 0 16px}
+.wm{font:700 21px/1 Literata,Georgia,serif;letter-spacing:-.03em}
+.sb-g{padding:14px 18px 5px;color:var(--faint);font-size:10px;font-weight:750;letter-spacing:.08em;text-transform:uppercase}
+.sb-i{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;margin:0 8px;border-radius:8px;font-size:13.5px;white-space:nowrap}
+.sb-i .ic{width:18px;height:18px;color:var(--muted)}
+.sb-i.on{background:var(--sel);font-weight:650}
+.sb-i .n{margin-left:auto;color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums}
+.sb-i.sub{padding-left:22px}
+.sb-i .lab{width:8px;height:8px;border-radius:50%;background:var(--c);margin:0 5px}
+.rd{background:var(--ps);position:relative}
+.art{margin:0 auto}
+.byl{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px;margin-bottom:18px}
+.byl strong{display:block;color:var(--ink);font-size:12px}
+.art h1{margin:0 0 16px;font-size:var(--h1,34px);line-height:1.06;letter-spacing:-.038em;font-weight:760;text-wrap:balance}
+.lbls{display:flex;gap:6px;margin:0 0 24px;flex-wrap:wrap}
+.ct{font-family:Literata,Georgia,serif;font-size:var(--rs,18px);line-height:var(--rl,1.68);color:color-mix(in srgb,var(--ink) 92%,var(--muted));letter-spacing:-.005em}
+.ct p{margin:0 0 .95em}
+mark.hl{background:var(--hl);color:var(--hlink);border-radius:2px;padding:0 1px}
+.ct p.pip{position:relative}
+.ct p.pip:before{content:'';position:absolute;left:-16px;top:.3em;bottom:.3em;width:3px;border-radius:2px;background:var(--signal)}
+.selt{background:rgb(74 125 230/.28)}
+.handle{display:inline-block;width:2px;height:1.2em;background:#4a7de6;vertical-align:-.2em;position:relative}
+.handle:after{content:'';position:absolute;left:-5px;width:12px;height:12px;border-radius:50% 50% 50% 0;background:#4a7de6}
+.handle.a:after{top:-11px;transform:rotate(135deg)}.handle.b:after{bottom:-11px;transform:rotate(-45deg)}
+.pop{position:absolute;display:flex;gap:2px;padding:5px;border-radius:12px;background:#2a2a27;color:#f4f3ef;box-shadow:0 8px 24px rgb(0 0 0/.25);font-size:13px;font-weight:600;z-index:5}
+.pop span{padding:8px 11px;border-radius:8px;display:flex;align-items:center;gap:6px;white-space:nowrap}
+.pop span.on{background:#45443f}
+.pop .ic{width:16px;height:16px}
+.mnote{position:absolute;width:196px;padding:10px 12px;border-radius:10px;background:var(--panel);border:1px solid var(--line);font-size:12px;line-height:1.45;color:var(--ink)}
+.mnote q{display:block;quotes:none;font:italic 400 11.5px/1.45 Literata,Georgia,serif;color:var(--muted);border-left:2px solid var(--signal);padding-left:8px;margin-bottom:6px}
+.mnote small{display:block;color:var(--faint);font-size:10.5px;margin-top:5px}
+.pencil{position:absolute;display:flex;gap:4px;padding:6px;border-radius:16px;background:var(--panel);border:1px solid var(--line);box-shadow:0 10px 28px rgb(0 0 0/.14)}
+.pencil span{width:40px;height:40px;display:grid;place-items:center;border-radius:11px;color:var(--muted)}
+.pencil span.on{background:var(--hl);color:var(--hlink)}
+.mp{flex:none;position:relative;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:11px;align-items:center;padding:8px 10px 8px 12px;background:var(--panel);border-top:1px solid var(--line)}
+.mp .sq{width:38px;height:38px;border-radius:8px;display:grid;place-items:center;color:#fff;font-size:12px;font-weight:800;background:linear-gradient(140deg,#5d8f9a,#2f4f5d)}
+.mp strong{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mp small{display:block;font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap}
+.mp .ctl{display:flex;align-items:center}
+.mp .ctl span{min-width:38px;height:38px;display:grid;place-items:center;font-size:12px;font-weight:700;color:var(--ink)}
+.mp .prog{position:absolute;left:0;right:0;top:-1px;height:2px;background:var(--line)}
+.mp .prog i{display:block;height:100%;width:38%;background:var(--ink)}
+.mp.float{margin:0 10px 8px;border:1px solid var(--line);border-radius:14px;box-shadow:0 6px 18px rgb(0 0 0/.08);overflow:hidden}
+.mp.float .prog{top:auto;bottom:0}
+.bn{flex:none;height:76px;display:flex;background:var(--panel);border-top:1px solid var(--line);padding-top:10px}
+.bn>div{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;font-weight:620;color:var(--muted);position:relative}
+.bn .pill{width:60px;height:30px;border-radius:15px;display:grid;place-items:center}
+.bn .on{color:var(--ink)}.bn .on .pill{background:var(--sel)}
+.bn .badge{position:absolute;top:-2px;left:calc(50% + 8px);min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--signal);color:#fff;font-size:10px;font-weight:700;display:grid;place-items:center}
+.ab{flex:none;height:60px;display:flex;align-items:center;gap:4px;padding:0 8px 0 20px;background:var(--panel)}
+.ab h1{margin:0;font-size:24px;font-weight:760;letter-spacing:-.03em}
+.ab .sub{font-size:12.5px;color:var(--faint);margin-left:6px}
+.chips{flex:none;display:flex;gap:6px;padding:4px 16px 10px;background:var(--panel);border-bottom:1px solid var(--line);overflow:hidden}
+.chips span{padding:6px 12px;border-radius:9px;border:1px solid var(--line);font-size:12.5px;font-weight:600;color:var(--muted);white-space:nowrap}
+.chips span.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.sec{padding:16px 20px 8px;font-size:11px;font-weight:750;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);display:flex;justify-content:space-between}
+.sec a{color:var(--ink);text-transform:none;letter-spacing:0;font-weight:620;font-size:12px}
+.bcard{margin:4px 16px 6px;padding:16px 18px;border-radius:16px;background:var(--ps);border:1px solid var(--line)}
+.bcard .k{font-size:10px;font-weight:750;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);display:flex;justify-content:space-between}
+.bcard h3{margin:8px 0 6px;font-size:19px;line-height:1.2;font-weight:750;letter-spacing:-.025em}
+.bcard p{margin:0;font:400 13.5px/1.5 Literata,Georgia,serif;color:var(--muted)}
+.bcard .foot{display:flex;gap:6px;margin-top:12px;align-items:center;font-size:11.5px;color:var(--faint)}
+.strip{display:flex;gap:10px;padding:2px 16px 4px;overflow:hidden}
+.pcard{flex:none;width:250px;padding:13px 14px;border-radius:14px;background:var(--panel);border:1px solid var(--line)}
+.pcard h4{margin:0 0 4px;font-size:14.5px;line-height:1.25;font-weight:720;letter-spacing:-.015em}
+.pcard p{margin:0;font-size:12px;color:var(--muted);line-height:1.4}
+.pcard .m{display:flex;gap:6px;align-items:center;margin-top:9px;font-size:11px;color:var(--faint)}
+.pcard .m b{color:var(--signal);font-weight:700}
+.stack{display:flex}.stack .fm{width:18px;height:18px;margin-right:-4px;box-shadow:0 0 0 2px var(--panel)}
+.pthr{list-style:none;margin:16px 0 0;padding:0;--tt:52px;--tk:22px}
+.pthr li{position:relative;display:grid;grid-template-columns:var(--tt) var(--tk) minmax(0,1fr);padding-bottom:15px}
+.pthr li:before{content:'';position:absolute;left:calc(var(--tt) + var(--tk)/2);top:6px;bottom:-6px;width:1px;background:var(--line)}
+.pthr li:last-child:before{bottom:0}
+.pthr time{padding-top:2px;color:var(--muted);font-size:11.5px;text-align:right;font-variant-numeric:tabular-nums}
+.pthr .d{justify-self:center;width:9px;height:9px;margin-top:5px;border:1.5px solid var(--ink);border-radius:50%;background:var(--bg);position:relative}
+.pthr .new .d{border-color:var(--signal);background:var(--signal)}
+.pthr .new time{color:var(--signal);font-weight:700}
+.pthr .old .d{border-color:var(--faint)}
+.pthr .pub{display:block;color:var(--muted);font-size:12px}
+.pthr .tt{display:block;margin-top:1px;font-size:14.5px;line-height:1.35;font-weight:600}
+.pthr .old .tt{color:var(--muted);font-weight:400}
+.pthr q{display:block;margin-top:5px;quotes:none;color:var(--muted);font:400 14px/1.5 Literata,Georgia,serif}
+.ph h2{margin:0 0 6px;font:750 26px/1.1 Inter;letter-spacing:-.03em}
+.ph .scope{margin:0;color:var(--muted);font-size:14px;line-height:1.5}
+.pq{margin-top:18px;padding:14px 16px;border-radius:12px;background:var(--panel);border:1px solid var(--line)}
+.pq h5{margin:0 0 8px;font-size:13px;font-weight:650;display:flex;gap:6px;align-items:center}
+.pq div{font-size:13px;padding:7px 0;border-top:1px solid var(--line);color:var(--ink)}
+.bdoc{background:var(--ps)}
+.bdoc header{border-top:3px solid var(--ink);padding-top:18px;margin-bottom:22px}
+.bdoc .ed{display:block;padding:0;color:var(--muted);font-size:11px;font-weight:750;letter-spacing:.1em;text-transform:uppercase}
+.bdoc h1{margin:10px 0 8px;font-size:var(--bh,32px);line-height:1.08;letter-spacing:-.035em;font-weight:760}
+.bdoc time{color:var(--faint);font-size:12px}
+.bdoc .intro{font:400 var(--bi,17px)/1.6 Literata,Georgia,serif;color:var(--muted);margin:0 0 24px}
+.bst h2{margin:0 0 10px;font-size:var(--bs,21px);line-height:1.2;letter-spacing:-.025em;font-weight:720}
+.bst p{margin:0 0 10px;font:400 var(--bp,15.5px)/1.62 Literata,Georgia,serif;color:color-mix(in srgb,var(--ink) 85%,var(--muted))}
+.bst{margin-bottom:26px}
+.srcs{display:flex;flex-wrap:wrap;gap:6px}
+.srcs span{display:inline-flex;gap:6px;align-items:center;padding:4px 9px 4px 5px;border:1px solid var(--line);border-radius:8px;font-size:11.5px;color:var(--muted);background:var(--panel)}
+.fb{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.fb span{padding:7px 11px;border:1px solid var(--line);border-radius:9px;font-weight:620;background:var(--panel);color:var(--muted)}
+.fb span.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.bl button{all:unset;display:grid;grid-template-columns:1fr auto;gap:5px 10px;padding:15px 18px;border-bottom:1px solid var(--line);width:calc(100% - 36px)}
+.bl .kd{color:var(--muted);font-size:10px;font-weight:750;letter-spacing:.08em;text-transform:uppercase}
+.bl strong{grid-column:1/-1;font-size:14.5px;line-height:1.3;font-weight:680}
+.bl time{color:var(--faint);font-size:10.5px;text-align:right}
+.bl .on{background:var(--sel);box-shadow:inset 3px 0 0 var(--ink)}
+.bl .unr strong:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--signal);margin-right:7px;vertical-align:2px}
+.gen{margin:12px 16px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--ps);font-size:12.5px;color:var(--muted)}
+.gen b{color:var(--ink);font-weight:650}
+.gen .bar{height:4px;border-radius:2px;background:var(--soft);margin-top:9px;overflow:hidden}.gen .bar i{display:block;width:55%;height:100%;background:var(--ink)}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border-radius:9px;background:var(--ink);color:var(--bg);font-size:12.5px;font-weight:650;white-space:nowrap}
+.btn.ghost{background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+.off{flex:none;display:flex;align-items:center;gap:8px;height:30px;padding:0 16px;background:var(--soft);color:var(--muted);font-size:12px;border-bottom:1px solid var(--line)}
+.off b{color:var(--ink);font-weight:650}
+.off .q{margin-left:auto;display:flex;align-items:center;gap:5px;padding:2px 8px;border-radius:99px;background:var(--ink);color:var(--bg);font-size:11px;font-weight:650}
+.dim{opacity:.45}
+.ttab{position:absolute;top:34px;left:50%;transform:translateX(-50%);display:flex;gap:2px;padding:4px;border-radius:99px;background:color-mix(in srgb,var(--panel) 88%,transparent);border:1px solid var(--line);box-shadow:0 6px 18px rgb(0 0 0/.08);font-size:13px;font-weight:620;color:var(--muted);z-index:4}
+.ttab span{padding:7px 14px;border-radius:99px}
+.ttab span.on{background:var(--ink);color:var(--bg)}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--ps);border-radius:24px 24px 0 0;box-shadow:0 -10px 34px rgb(0 0 0/.16);z-index:6}
+.sheet .grab{width:36px;height:4px;border-radius:2px;background:var(--line);margin:10px auto 6px}
+.scrim{position:absolute;inset:0;background:rgb(0 0 0/.28);z-index:5}
+.btb{flex:none;display:flex;align-items:center;justify-content:space-around;height:58px;background:var(--panel);border-top:1px solid var(--line);color:var(--muted)}
+.btb span{display:grid;place-items:center;width:44px;height:44px;border-radius:12px}
+.btb span.on{color:var(--ink);background:var(--sel)}
+.fab{position:absolute;right:16px;display:flex;align-items:center;gap:8px;padding:0 18px;height:52px;border-radius:16px;background:var(--ink);color:var(--bg);font-size:14px;font-weight:650;box-shadow:0 8px 20px rgb(0 0 0/.18);z-index:3}
+.drawer{position:absolute;top:0;bottom:0;left:0;width:300px;background:var(--panel);z-index:6;box-shadow:12px 0 30px rgb(0 0 0/.18)}
+</style></head><body><div class="wrap"><div class="row"><div class="cell"><div class="dev phone" style="zoom:0.52"><div class="scr" style=""><div class="stb" style="--bar:var(--panel)"><span>9:41</span><span class="r"><svg class="ic" viewBox="0 0 24 24" width="16" height="16" style="width:16px;height:16px;"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.5 16a5 5 0 0 1 7 0"/><circle class="fill" cx="12" cy="19" r="1.2"/></svg><svg class="ic" viewBox="0 0 24 24" width="15" height="15" style="width:15px;height:15px;"><path class="fill" d="M3 20h3v-4H3zM8 20h3v-8H8zM13 20h3V8h-3zM18 20h3V4h-3z"/></svg><i class="bat"></i></span></div><div class="ab"><div><h1 style="font-family:Literata,Georgia,serif;font-weight:650">Climate</h1></div><span class="sp"></span><span class="ib"><svg class="ic" viewBox="0 0 24 24" width="20" height="20" style="width:20px;height:20px;"><path d="M4 6h16M7 12h10M10 18h4"/></svg></span></div>
+<div style="padding:0 20px 10px;background:var(--panel);border-bottom:1px solid var(--line);font-size:12.5px;color:var(--faint)">9 unread · Thursday 10 December</div>
+<div class="grow ovh col"><div class="sr cd"><div class="big" style="--h:205"></div><div class="ss"><span class="fm " style="--h:205">HW</span><span class="nm">Harbor Weekly</span><time>38m</time></div>
+<h3>What a 40-year tide record says about the harbor wall</h3><p>The gauge at Pier 3 has logged every high tide since 1986. Read together, the numbers make a quieter case than either side of the council fight.</p><div class="sm"><span>12 min read</span><span class="chip" style="--c:#5b7fbf"><i></i>Research</span></div></div><div class="sr cd"><div class="big" style="--h:45"></div><div class="ss"><span class="fm " style="--h:45">GR</span><span class="nm">Grid Report</span><time>3h</time></div>
+<h3>The quiet math behind the heat-pump subsidy</h3><p>Grants open on Monday. The household cap looks generous until you run it against installer quotes from last winter.</p><div class="sm"><span>9 min read</span><span class="chip" style="--c:#5a9a6e"><i></i>Climate desk</span></div></div></div><div class="bn"><div class="on"><span class="pill"><svg class="ic" viewBox="0 0 24 24" width="21" height="21" style="width:21px;height:21px;"><path d="M5 4v16M10 4v16M14.5 5l4.5 14.5"/></svg></span>Library</div><div class=""><span class="pill"><svg class="ic" viewBox="0 0 24 24" width="21" height="21" style="width:21px;height:21px;"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg></span>Pulse</div><div class=""><span class="pill"><svg class="ic" viewBox="0 0 24 24" width="21" height="21" style="width:21px;height:21px;"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 12h8M8 15h5"/></svg></span>Briefings<span class="badge">1</span></div><div class=""><span class="pill"><svg class="ic" viewBox="0 0 24 24" width="21" height="21" style="width:21px;height:21px;"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></span>Search</div></div><div class="gbar"><i></i></div></div></div><div class="cap"><b>A. Paperback folio</b><br>Big cards, Literata headlines, 4-tab bar</div></div><div class="cell"><div class="dev phone" style="zoom:0.52"><div class="scr" style=""><div class="stb" style="--bar:var(--panel)"><span>9:41</span><span class="r"><svg class="ic" viewBox="0 0 24 24" width="16" height="16" style="width:16px;height:16px;"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.5 16a5 5 0 0 1 7 0"/><circle class="fill" cx="12" cy="19" r="1.2"/></svg><svg class="ic" viewBox="0 0 24 24" width="15" height="15" style="width:15px;height:15px;"><path class="fill" d="M3 20h3v-4H3zM8 20h3v-8H8zM13 20h3V8h-3zM18 20h3V4h-3z"/></svg><i class="bat"></i></span></div><div class="ab" style="padding-left:8px"><span class="ib"><svg class="ic" viewBox="0 0 24 24" width="22" height="22" style="width:22px;height:22px;"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span><h1 style="font-size:20px">All unread</h1><span class="sub">142</span><span class="sp"></span><span class="ib"><svg class="ic" viewBox="0 0 24 24" width="20" height="20" style="width:20px;height:20px;"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></span></div>
+<div class="chips"><span class="on">Feeds</span><span>Pulse</span><span>Briefings</span><span>Starred</span></div>
+<div class="grow ovh col"><div class="sr dn"><i class="dot"></i><span class="fm " style="--h:205">HW</span><div style="min-width:0"><div class="t">What a 40-year tide record says about the harbor wall</div><div class="s">Harbor Weekly · 12 min</div></div><div class="r">38m</div></div><div class="sr dn"><i class="dot"></i><span class="fm " style="--h:25">TO</span><div style="min-width:0"><div class="t">Council delays the river crossing vote again</div><div class="s">The Overlook · 5 min</div></div><div class="r">1h</div></div><div class="swipe"><div class="acts"><div style="background:#3f6f55"><svg class="ic" viewBox="0 0 24 24" width="20" height="20" style="width:20px;height:20px;"><path d="M5 12l4.5 4.5L19 7"/></svg>Read</div></div><div class="sr dn"><i class="dot"></i><span class="fm " style="--h:190">LT</span><div style="min-width:0"><div class="t">Episode 88: The people who still fix radios</div><div class="s">Low Tide Radio · 42 min</div></div><div class="r">2h</div></div></div><div class="sr dn"><i class="dot"></i><span class="fm " style="--h:45">GR</span><div style="min-width:0"><div class="t">The quiet math behind the heat-pump subsidy</div><div class="s">Grid Report · 9 min</div></div><div class="r">3h</div></div><div class="sr dn"><i class="dot"></i><span class="fm " style="--h:280">SN</span><div style="min-width:0"><div class="t">Why offline-first apps keep reinventing the same queue</div><div class="s">Signal & Noise · 14 min</div></div><div class="r">5h</div></div><div class="sr dn read"><i class="dot"></i><span class="fm " style="--h:140">FN</span><div style="min-width:0"><div class="t">Notes from a week without a smartphone</div><div class="s">Field Notes · 7 min</div></div><div class="r">6h</div></div><div class="sr dn read"><i class="dot"></i><span class="fm " style="--h:330">OS</span><div style="min-width:0"><div class="t">A library that lends tools, not books</div><div class="s">Open Shelf · 6 min</div></div><div class="r">8h</div></div><div class="sr dn read"><i class="dot"></i><span class="fm " style="--h:100">CB</span><div style="min-width:0"><div class="t">Bus lanes on Market Street, six months in</div><div class="s">City Bench · 8 min</div></div><div class="r">9h</div></div><div class="sr dn read"><i class="dot"></i><span class="fm " style="--h:205">HW</span><div style="min-width:0"><div class="t">Tide tables for the week of 14 December</div><div class="s">Harbor Weekly · 2 min</div></div><div class="r">11h</div></div><div class="sr dn read"><i class="dot"></i><span class="fm " style="--h:45">GR</span><div style="min-width:0"><div class="t">Substation upgrade finishes two months early</div><div class="s">Grid Report · 4 min</div></div><div class="r">12h</div></div><div class="sr dn read"><i class="dot"></i><span class="fm " style="--h:280">SN</span><div style="min-width:0"><div class="t">The case for boring sync protocols</div><div class="s">Signal & Noise · 10 min</div></div><div class="r">1d</div></div><div class="sr dn read"><i class="dot"></i><span class="fm " style="--h:25">TO</span><div style="min-width:0"><div class="t">Letters: readers on the ferry timetable</div><div class="s">The Overlook · 3 min</div></div><div class="r">1d</div></div></div>
+<div class="btb"><span><svg class="ic" viewBox="0 0 24 24" width="20" height="20" style="width:20px;height:20px;"><path d="M5 12l4.5 4.5L19 7"/></svg></span><span style="width:auto;padding:0 14px;font-size:13px;font-weight:650;color:var(--ink)">Mark above as read</span><span><svg class="ic" viewBox="0 0 24 24" width="20" height="20" style="width:20px;height:20px;"><path d="M4 6h16M7 12h10M10 18h4"/></svg></span></div><div class="gbar"><i></i></div></div></div><div class="cap"><b>B. Newsroom desk</b><br>56dp rows, drawer, bottom triage bar. Row swiped right to mark read</div></div><div class="cell"><div class="dev phone" style="zoom:0.52"><div class="scr" style=""><div class="stb" style="--bar:var(--panel)"><span>9:41</span><span class="r"><svg class="ic" viewBox="0 0 24 24" width="16" height="16" style="width:16px;height:16px;"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.5 16a5 5 0 0 1 7 0"/><circle class="fill" cx="12" cy="19" r="1.2"/></svg><svg class="ic" viewBox="0 0 24 24" width="15" height="15" style="width:15px;height:15px;"><path class="fill" d="M3 20h3v-4H3zM8 20h3v-8H8zM13 20h3V8h-3zM18 20h3V4h-3z"/></svg><i class="bat"></i></span></div><div class="ab"><h1>Today</h1><span class="sub">Synced 09:38</span><span class="sp"></span><span class="ib"><svg class="ic" viewBox="0 0 24 24" width="20" height="20" style="width:20px;height:20px;"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></span></div>
+<div class="grow ovh col" style="background:var(--bg)"><div class="sec"><span>Briefing</span></div><div class="bcard"><div class="k"><span>Morning briefing</span><span style="color:var(--signal)">New · 07:02</span></div>
+<h3>Council stalls on the harbor wall; heat-pump grants open early</h3>
+<p>Six stories from 14 sources since yesterday evening. The flood study is the reason the vote slipped again.</p>
+<div class="foot"><span class="fm " style="--h:25">TO</span><span class="fm " style="--h:205">HW</span><span class="fm " style="--h:45">GR</span><span>6 stories · 4 min</span></div></div>
+<div class="sec"><span>Developing in Pulse</span><a>All 3</a></div><div class="strip"><div class="pcard"><h4>Harbor wall funding</h4><p>Plans, costs and the delayed council vote on the sea wall</p><div class="m"><span class="stack"><span class="fm " style="--h:25">TO</span><span class="fm " style="--h:205">HW</span><span class="fm " style="--h:100">CB</span></span><span style="margin-left:6px"><b>3 new</b> · 14 articles · 6 sources</span></div></div><div class="pcard"><h4>Heat-pump subsidy rollout</h4><p>Grant rules, installer backlog and early uptake</p><div class="m"><span class="stack"><span class="fm " style="--h:45">GR</span><span class="fm " style="--h:140">FN</span></span><span style="margin-left:6px"><b>2 new</b> · 9 articles · 4 sources</span></div></div></div>
+<div class="sec"><span>From your feeds · 24</span><a>Inbox</a></div><div class="sr ed nothumb"><div style="min-width:0"><div class="ss"><span class="fm " style="--h:45">GR</span><span class="nm">Grid Report</span><time>3h</time></div>
+<h3>The quiet math behind the heat-pump subsidy</h3><p>Grants open on Monday. The household cap looks generous until you run it against installer quotes from last winter.</p><div class="sm"><span>9 min</span><span class="chip" style="--c:#5a9a6e"><i></i>Climate desk</span><span style="margin-left:auto;display:flex;color:var(--faint)"><svg class="ic" viewBox="0 0 24 24" width="13" height="13" style="width:13px;height:13px;"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/></svg></span></div></div></div><div class="sr ed nothumb"><div style="min-width:0"><div class="ss"><span class="fm " style="--h:280">SN</span><span class="nm">Signal & Noise</span><time>5h</time></div>
+<h3>Why offline-first apps keep reinventing the same queue</h3><p>Every sync engine eventually grows an outbox, a cursor and a conflict screen nobody wants to design.</p><div class="sm"><span>14 min</span><span class="chip" style="--c:#c99a2e"><i></i>Read later</span></div></div></div></div>
+<div class="mp float"><div class="prog"><i></i></div><div class="sq">LT</div>
+<div style="min-width:0"><strong>Episode 88: The people who still fix radios</strong><small>Low Tide Radio · 16:12 of 42:30</small></div>
+<div class="ctl"><span>15</span><span><svg class="ic" viewBox="0 0 24 24" width="22" height="22" style="width:22px;height:22px;"><path class="fill" d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></span><span>30</span></div></div><div class="bn"><div class="on"><span class="pill"><svg class="ic" viewBox="0 0 24 24" width="21" height="21" style="width:21px;height:21px;"><path d="M4 11l8-6 8 6v8h-5v-5H9v5H4z"/></svg></span>Today</div><div class=""><span class="pill"><svg class="ic" viewBox="0 0 24 24" width="21" height="21" style="width:21px;height:21px;"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg></span>Pulse</div><div class=""><span class="pill"><svg class="ic" viewBox="0 0 24 24" width="21" height="21" style="width:21px;height:21px;"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 12h8M8 15h5"/></svg></span>Briefings<span class="badge">1</span></div><div class=""><span class="pill"><svg class="ic" viewBox="0 0 24 24" width="21" height="21" style="width:21px;height:21px;"><path d="M5 4v16M10 4v16M14.5 5l4.5 14.5"/></svg></span>Library</div></div><div class="gbar"><i></i></div></div></div><div class="cap"><b>C. Adaptive split</b><br>Today: briefing, Pulse, then feeds. Floating player</div></div></div></div></body></html>

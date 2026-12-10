@@ -1,0 +1,43 @@
+{
+  "unread": 8,
+  "starred": 2,
+  "folders": [
+    {
+      "id": "local:folder:1",
+      "title": "Design",
+      "unread": 5,
+      "feeds": [
+        {
+          "id": "local:feed:7",
+          "title": "Field Notes",
+          "url": "https://notes.example.org/feed",
+          "siteUrl": "https://notes.example.org",
+          "iconUrl": "",
+          "categories": ["local:folder:1"],
+          "unread": 5,
+          "lastPublishedAt": "2026-09-10T12:00:00.000Z",
+          "lastCheckedAt": "2026-09-10T12:08:00.000Z",
+          "lastErrorAt": null,
+          "broken": false
+        }
+      ]
+    }
+  ],
+  "uncategorized": [
+    {
+      "id": "local:feed:9",
+      "title": "Tidewatch",
+      "url": "https://tides.example.org/feed",
+      "siteUrl": "https://tides.example.org",
+      "iconUrl": "",
+      "categories": [],
+      "unread": 3,
+      "lastPublishedAt": null,
+      "lastCheckedAt": null,
+      "lastErrorAt": null,
+      "broken": false
+    }
+  ],
+  "savedViews": [{"id": "11", "title": "Long reads", "query": "minminutes:8", "revision": 1}],
+  "labels": []
+}

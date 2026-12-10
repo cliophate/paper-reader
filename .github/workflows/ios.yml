@@ -1,0 +1,63 @@
+name: iPad app
+
+on:
+  push:
+    paths:
+      - "apps/ios/**"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    paths:
+      - "apps/ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: apps/ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Generate the Xcode project
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+      - name: Test on an iPad mini
+        run: |
+          runtime="com.apple.CoreSimulator.SimRuntime.iOS-$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)"
+          device=$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '
+            .devices[$runtime] | map(select(.name | startswith("iPad mini"))) | first | .udid
+          ')
+          xcodebuild test -scheme Paper -destination "id=$device" \
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
+      - name: Archive and package the unsigned app
+        run: |
+          archive="$RUNNER_TEMP/Paper.xcarchive"
+          xcodebuild archive -scheme Paper -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$archive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          staging="$RUNNER_TEMP/ipa"
+          mkdir -p "$staging/Payload"
+          ditto "$archive/Products/Applications/Paper.app" "$staging/Payload/Paper.app"
+          cd "$staging"
+          zip -qr Paper.ipa Payload
+          unzip -tq Paper.ipa
+      - name: Upload Paper.ipa
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Paper-iPad-unsigned
+          path: ${{ runner.temp }}/ipa/Paper.ipa
+          if-no-files-found: error
+          retention-days: 14
