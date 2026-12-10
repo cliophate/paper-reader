@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class LibraryLayoutTests: XCTestCase {
@@ -85,10 +86,7 @@ final class LibraryLayoutTests: XCTestCase {
         }
         XCTAssertFalse(story.exists && story.isHittable, "Focus should hide the article list")
         XCTAssertTrue(headline.exists)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "iPad mini \(orientation) \(appearance) reader in Focus"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader in Focus")
 
         focus.tap()
         for _ in 0..<20 where !story.exists || !story.isHittable {
@@ -96,10 +94,7 @@ final class LibraryLayoutTests: XCTestCase {
         }
         XCTAssertTrue(story.exists && story.isHittable, "Exiting Focus should restore the article list")
         XCTAssertTrue(headline.exists)
-        let splitScreenshot = XCTAttachment(screenshot: app.screenshot())
-        splitScreenshot.name = "iPad mini \(orientation) \(appearance) reader beside the list"
-        splitScreenshot.lifetime = .keepAlways
-        add(splitScreenshot)
+        attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader beside the list")
 
         app.buttons["Next article"].tap()
         XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 15))
@@ -132,8 +127,22 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertFalse(sources.exists && sources.isHittable, "Expected the sidebar to start hidden")
         print("Verified \(orientation) with list and reader at \(windowFrame.width) pt")
 
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "iPad mini \(orientation) \(appearance)"
+        attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance)")
+    }
+
+    @MainActor
+    private func attachScreenshot(in app: XCUIApplication, name: String) {
+        let window = app.windows.firstMatch
+        // The app-level screenshot can crop the window after an iPad rotates.
+        let image = window.screenshot().image
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        let upright = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }
+        XCTAssertEqual(upright.size.width > upright.size.height, window.frame.width > window.frame.height)
+        let screenshot = XCTAttachment(image: upright)
+        screenshot.name = name
         screenshot.lifetime = .keepAlways
         add(screenshot)
     }
