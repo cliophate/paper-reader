@@ -13,7 +13,7 @@ final class PaperTests: XCTestCase {
     }
 
     func testStatusWithLoginOnRequiresPKCEAndBearerTokens() throws {
-        for server in [status(enabled: true, pkce: false), status(enabled: true, bearer: false)] {
+        for server in [status(enabled: true, pkce: false), status(enabled: true, pkce: nil), status(enabled: true, bearer: false)] {
             XCTAssertThrowsError(try server.signInMode()) { error in
                 guard case PaperError.incompatibleServer = error else { return XCTFail("Unexpected error: \(error)") }
             }
@@ -100,7 +100,7 @@ final class PaperTests: XCTestCase {
         return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
     }
 
-    private func status(version: Int = 1, enabled: Bool, bearer: Bool = true, pkce: Bool = true) -> ServerStatus {
+    private func status(version: Int = 1, enabled: Bool, bearer: Bool? = true, pkce: Bool? = true) -> ServerStatus {
         ServerStatus(apiVersion: version, auth: .init(enabled: enabled, bearerTokens: bearer, pkceDeviceFlow: pkce))
     }
 }

@@ -148,8 +148,8 @@ struct ServerStatus: Decodable {
 
     struct Auth: Decodable {
         let enabled: Bool
-        let bearerTokens: Bool
-        let pkceDeviceFlow: Bool
+        let bearerTokens: Bool?
+        let pkceDeviceFlow: Bool?
     }
 
     let apiVersion: Int
@@ -158,7 +158,7 @@ struct ServerStatus: Decodable {
     func signInMode() throws -> SignInMode {
         guard apiVersion == 1 else { throw PaperError.incompatibleServer }
         if !auth.enabled { return .tokenless }
-        guard auth.bearerTokens, auth.pkceDeviceFlow else { throw PaperError.incompatibleServer }
+        guard auth.bearerTokens == true, auth.pkceDeviceFlow == true else { throw PaperError.incompatibleServer }
         return .deviceFlow
     }
 }
