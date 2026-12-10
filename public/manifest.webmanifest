@@ -1,7 +1,7 @@
 {
   "name": "Paper",
   "short_name": "Paper",
-  "description": "A private reader for FreshRSS",
+  "description": "A self-hosted feed reader",
   "id": "/",
   "scope": "/",
   "start_url": "/",

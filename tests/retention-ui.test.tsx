@@ -164,6 +164,7 @@ it('requires a fresh preview with saved deletion limits and after removing an ov
 })
 
 it('polls status every three seconds without replacing unsaved limits', async () => {
+  view.policy.cacheDays = 30
   await act(async () => root.render(<RetentionSettings backend="standalone" />))
   await select('Unread articles', 'days')
   view.cacheRun = { at: 1000, deleted: 12 }
@@ -178,4 +179,10 @@ it('polls status every three seconds without replacing unsaved limits', async ()
   await act(async () => button('Preview').click())
   await act(async () => button('Save').click())
   expect(api.saveRetention).toHaveBeenCalledWith({ ...view.policy, unreadDays: 180 }, 0, 'preview')
+})
+
+it('skips polling when cleanup is disabled', async () => {
+  await act(async () => root.render(<RetentionSettings backend="standalone" />))
+  await act(async () => vi.advanceTimersByTime(6000))
+  expect(api.retention).toHaveBeenCalledOnce()
 })

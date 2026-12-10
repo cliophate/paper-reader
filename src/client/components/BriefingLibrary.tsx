@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type MouseEventHandler } from 'react'
 import type { BriefingDetail, BriefingSource, BriefingSummary } from '../../shared/briefings'
 import { api } from '../api'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 
-export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, refreshKey }: {
-  onBack: () => void; onOpenEntry: (id: string) => void; onMarkedRead: (ids: string[]) => void; refreshKey: number
+export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate, refreshKey }: {
+  onBack: () => void; onOpenEntry: (id: string) => void; onMarkedRead: (ids: string[]) => void; onNavigate?: MouseEventHandler<HTMLAnchorElement>; refreshKey: number
 }) {
   const [briefings, setBriefings] = useState<BriefingSummary[]>([])
   const [selectedId, setSelectedId] = useState('')
@@ -95,7 +95,7 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, refreshKey 
           <div className="briefing-preview-title"><strong>{briefingTitle(detail.subject)}</strong><span>{deliveryStatus(detail)} · {detail.entryCount} source {detail.entryCount === 1 ? 'story' : 'stories'} · {briefingStatus(detail)}</span></div>
           <div className="briefing-feedback" aria-label="Briefing feedback"><span>Was this useful?</span><button className={detail.feedback === 'useful' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('useful')}>Yes</button><button className={detail.feedback === 'too_broad' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('too_broad')}>Too much</button><button className={detail.feedback === 'missed' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('missed')}>Missed</button></div>
         </div>
-        <div className="briefing-content-scroll"><BriefingContent detail={detail} onOpenEntry={onOpenEntry} /></div>
+        <div className="briefing-content-scroll"><BriefingContent detail={detail} onOpenEntry={onOpenEntry} onNavigate={onNavigate} /></div>
         <div className="briefing-read-bar">
           <p role="status">{complete ? 'Briefing marked read. ' : ''}{sourceReadStatus(detail)}</p>
           <button className="briefing-read-button" disabled={readPending || complete} onClick={() => { setReadError(''); setConfirming(true) }}><Icon name={complete ? 'check' : 'archive'} />{complete ? 'Briefing read' : 'Mark briefing read'}</button>
@@ -117,7 +117,7 @@ function representedIds(detail: BriefingDetail) {
   return new Set(detail.sourceIds)
 }
 
-function BriefingContent({ detail, onOpenEntry }: { detail: BriefingDetail; onOpenEntry: (id: string) => void }) {
+function BriefingContent({ detail, onOpenEntry, onNavigate }: { detail: BriefingDetail; onOpenEntry: (id: string) => void; onNavigate?: MouseEventHandler<HTMLAnchorElement> }) {
   const sources = new Map(detail.sources.map(source => [source.id, source]))
   const news = [...detail.selection.news].sort((a, b) => Number(b.role === 'lead') - Number(a.role === 'lead'))
   const empty = !news.length && !detail.selection.worthNoticing.length && !detail.selection.social.length
@@ -145,7 +145,7 @@ function BriefingContent({ detail, onOpenEntry }: { detail: BriefingDetail; onOp
           <p className="briefing-source-count"><a href={`#${sourceId}-background`}>{background.size} background {background.size === 1 ? 'source' : 'sources'}</a></p>
           <SourceStories id={`${sourceId}-background`} ids={[...background]} sources={sources} onOpenEntry={onOpenEntry} />
         </>}
-        {item.collectionId && <p className="briefing-pulse-link"><a href={`/pulse?collection=${encodeURIComponent(item.collectionId)}&filter=new`}>Follow this story in Pulse</a></p>}
+        {item.collectionId && <p className="briefing-pulse-link"><a href={`/pulse?collection=${encodeURIComponent(item.collectionId)}&filter=new`} onClick={onNavigate}>Follow this story in Pulse</a></p>}
       </section>
     })}
     {detail.selection.worthNoticing.length > 0 && <section className="briefing-section"><h2>Worth noticing</h2>{detail.selection.worthNoticing.map(item => <div className="briefing-story" key={item.entryId}><SourceStories ids={[item.entryId]} sources={sources} onOpenEntry={onOpenEntry} /><p>{item.summary || item.reason}</p></div>)}</section>}

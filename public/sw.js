@@ -39,6 +39,14 @@ self.addEventListener('fetch', event => {
       return (await (await caches.open(SHELL)).match('/')) || Response.error()
     }))
   } else if (url.pathname.startsWith('/assets/')) {
-    event.respondWith(caches.open(SHELL).then(async cache => (await cache.match(request)) || fetch(request)))
+    event.respondWith(caches.open(SHELL).then(async cache => {
+      const cached = await cache.match(request)
+      if (cached) return cached
+      const response = await fetch(request)
+      if (response.ok && url.pathname.endsWith('.woff2')) {
+        await cache.put(request, response.clone()).catch(() => {})
+      }
+      return response
+    }))
   }
 })

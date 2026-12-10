@@ -8,6 +8,7 @@ import { ReadingPreferences } from '../src/client/readingPreferences'
 import type { ReadingSnapshot, ReadingWrite } from '../src/server/reading-preference-values'
 
 const empty: ReadingSnapshot = { revision: 0, generation: 0, values: {} }
+const browserStorage = new IDBFactory()
 let server: { readingPreferences: ReturnType<typeof vi.fn<() => Promise<ReadingSnapshot>>>; saveReadingPreferences: ReturnType<typeof vi.fn<(write: ReadingWrite) => Promise<ReadingSnapshot>>> }
 let disconnect: (() => void) | undefined
 function browser() {
@@ -16,8 +17,13 @@ function browser() {
   disconnect = store.connect()
   return store
 }
-beforeEach(() => {
-  vi.stubGlobal('indexedDB', new IDBFactory())
+beforeEach(async () => {
+  vi.stubGlobal('indexedDB', browserStorage)
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase('paper-reading-preferences')
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error)
+  })
   localStorage.clear()
   server = { readingPreferences: vi.fn(async () => empty), saveReadingPreferences: vi.fn() }
 })
@@ -339,9 +345,16 @@ it('keeps a dismissed notice hidden when the page closes before its transaction 
   server.readingPreferences.mockResolvedValue({ revision: 1, generation: 0, values: {} })
   const tab = browser()
   await vi.waitFor(() => expect(tab.getSnapshot().notices).toHaveLength(1))
-  const interrupted = vi.spyOn(indexedDB, 'open').mockImplementationOnce(() => ({} as IDBOpenDBRequest))
-  void tab.dismissNotice()
+  const put = IDBObjectStore.prototype.put
+  const interrupted = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(function (value, key) {
+    const request = put.call(this, value, key)
+    this.transaction.abort()
+    return request
+  })
+  const dismissing = tab.dismissNotice()
   expect(tab.getSnapshot().notices).toEqual([])
+  await dismissing
+  expect(interrupted).toHaveBeenCalledOnce()
   interrupted.mockRestore()
   const next = browser()
   const seen: string[] = []

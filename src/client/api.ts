@@ -111,10 +111,10 @@ export const api = {
   briefingDeliveryHistory: () => request<DeliveryHistoryItem[]>('/api/settings/connections/briefing-delivery'),
   connections: () => request<ConnectionsSettings>('/api/settings/connections'),
   updateConnections: (settings: ConnectionsUpdate) => request<ConnectionsSettings>('/api/settings/connections', { method: 'PATCH', body: JSON.stringify(settings) }),
-  recentReading: () => request<Entry[]>('/api/reading'),
-  offlineState: async (id: string) => {
+  recentReading: (signal?: AbortSignal) => request<Entry[]>('/api/reading', { signal: sourceRequestSignal(signal) }),
+  offlineState: async (id: string, signal?: AbortSignal) => {
     const { state } = await request<{ state: { read: boolean; starred: boolean; stateRevision?: number; modifiedAtMs?: number } | null }>(
-      '/api/entries/offline-state', { method: 'POST', body: JSON.stringify({ id }) })
+      '/api/entries/offline-state', { method: 'POST', body: JSON.stringify({ id }), signal: sourceRequestSignal(signal) })
     if (state !== null && (typeof state?.read !== 'boolean' || typeof state.starred !== 'boolean')) throw new Error('Incomplete article state.')
     return state
   },
@@ -184,7 +184,7 @@ export const api = {
     if (dates.before) params.set('before', dates.before)
     if (continuation) params.set('continuation', continuation)
     try {
-      return await request<EntryPage>(`/api/entries?${params}`, { signal })
+      return await request<EntryPage>(`/api/entries?${params}`, { signal: sourceRequestSignal(signal) })
     } catch (error) {
       if (query && error instanceof ApiError && error.status === 431) throw new ApiError(SEARCH_SIZE_HINT, 431)
       throw error

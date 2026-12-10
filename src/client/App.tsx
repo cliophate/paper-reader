@@ -3,7 +3,7 @@ import { searchCopies } from './offlineSearch'
 import { OfflineDownloads, useOfflineDownload } from './components/OfflineDownloads'
 import { EnclosurePlayers } from './components/EnclosurePlayers'
 import { MAX_DISPLAYED_SEARCH_IDS, searchHint as getSearchHint } from '../server/search-query'
-import { ArticleNotes, Highlights, useAnnotations, usePassageRanges } from './components/Annotations'
+import { useAnnotations, usePassageRanges } from './articleAnnotations'
 import { anchorPassage, passageText } from './passage'
 import { AccessSettings } from './components/AccessSettings'
 import { SavedViews } from './components/SavedViews'
@@ -12,7 +12,7 @@ import { OrganizationSidebar } from './components/OrganizationSidebar'
 import { FeedMark } from './components/FeedMark'
 import type { SaveDestination } from '../shared/connections'
 import type { OrganizationView } from '../shared/organization'
-import { forwardRef, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { forwardRef, lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createArticleBoundaryStore, type ArticleBoundaryStore } from './articleBoundaryStore'
 import { createArticleNavigation } from './articleNavigation'
 import { api, ApiError, playback } from './api'
@@ -24,17 +24,12 @@ import { FeedOverrides } from './components/FeedOverrides'
 import type { FullTextMode } from '../server/reading-preference-values'
 import { PreferenceNotice, ReadingPreferencesProvider, ReadingSettings, useReadingPreferences } from './components/ReadingPreferences'
 import { FeedRepair } from './components/FeedRepair'
-import { ArticleDiscussion } from './components/ArticleDiscussion'
-import { BackendSettings } from './components/BackendSettings'
 import { WebhookSettingsPanel } from './components/WebhookSettingsPanel'
-import { ConnectionSettings } from './components/ConnectionSettings'
 import { FeedSettings } from './components/FeedSettings'
 import { isDarkTheme, toggledTheme } from './appearance'
 import { articleImageSource, removeBrokenArticleImage, shouldShowArticleLeadImage } from './articleImages'
 import { Icon } from './components/Icon'
-import { ActivitySettings, FiltersSettings, ReportsSettings } from './components/SettingsPanels'
-import { TopicsLibrary } from './components/TopicsLibrary'
-import { BriefingLibrary } from './components/BriefingLibrary'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { Modal } from './components/Modal'
 import { StaleThresholds } from './components/StaleThresholds'
 import { useFeedChecksView } from './components/FeedChecks'
@@ -48,6 +43,17 @@ import { initialReaderChromeScrollState, readerChromeCanAutoHide, updateReaderCh
 import { authorLine, resistedPullDistance, shouldAutoMarkRead, shouldAutomaticallyFetchFullArticle, shouldFetchFullArticle, shouldReleaseToRefresh } from './reading'
 import { formatXPostHtml } from './socialHtml'
 import type { ArticleReport, Entry, Feed, Folder, NavigationPayload, StreamRef, XThreadPost } from './types'
+
+const ActivitySettings = lazy(() => import('./components/SettingsPanels').then(module => ({ default: module.ActivitySettings })))
+const BackendSettings = lazy(() => import('./components/BackendSettings').then(module => ({ default: module.BackendSettings })))
+const ConnectionSettings = lazy(() => import('./components/ConnectionSettings').then(module => ({ default: module.ConnectionSettings })))
+const FiltersSettings = lazy(() => import('./components/SettingsPanels').then(module => ({ default: module.FiltersSettings })))
+const ReportsSettings = lazy(() => import('./components/SettingsPanels').then(module => ({ default: module.ReportsSettings })))
+const TopicsLibrary = lazy(() => import('./components/TopicsLibrary').then(module => ({ default: module.TopicsLibrary })))
+const BriefingLibrary = lazy(() => import('./components/BriefingLibrary').then(module => ({ default: module.BriefingLibrary })))
+const ArticleDiscussion = lazy(() => import('./components/ArticleDiscussion').then(module => ({ default: module.ArticleDiscussion })))
+const ArticleNotes = lazy(() => import('./components/Annotations').then(module => ({ default: module.ArticleNotes })))
+const Highlights = lazy(() => import('./components/Annotations').then(module => ({ default: module.Highlights })))
 
 type ReaderDestination = SaveDestination | { id: 'readwise'; name: string }
 type ReaderFont = 'literata' | 'source'
@@ -208,6 +214,9 @@ function Reader() {
   const streamStartRef = useRef<HTMLDivElement>(null)
   const toastTimer = useRef<number | undefined>(undefined)
   const requestSerial = useRef(0)
+  const entriesRequest = useRef<AbortController | null>(null)
+  const moreEntriesRequest = useRef<AbortController | null>(null)
+  const eventsRef = useRef<EventSource | null>(null)
   const loadedEntriesScope = useRef('')
   const pullStartY = useRef(0)
   const pullStartX = useRef(0)
@@ -215,6 +224,7 @@ function Reader() {
   const sourcePullStartY = useRef(0)
   const sourcePullEligible = useRef(false)
   const automaticFullTextAttempts = useRef(new Set<string>())
+  const fullTextRequest = useRef<{ id: string; controller: AbortController } | null>(null)
   const manuallyUnreadId = useRef('')
   const readerChromeScroll = useRef(initialReaderChromeScrollState())
   const storyGestureStart = useRef<(GesturePoint & { atTop: boolean; atBottom: boolean }) | null>(null)
@@ -267,8 +277,15 @@ function Reader() {
     .map(folder => ({ ...folder, feeds: unreadOnly ? folder.feeds.filter(feed => feed.unread > 0) : folder.feeds })), [navigation, unreadOnly])
   const visibleUncategorized = useMemo(() => (navigation?.uncategorized || [])
     .filter(feed => !unreadOnly || feed.unread > 0), [navigation, unreadOnly])
-  const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
   const darkThemeActive = isDarkTheme(theme, systemDark)
+  useEffect(() => {
+    const scheme = window.matchMedia('(prefers-color-scheme: dark)')
+    const update = () => setSystemDark(scheme.matches)
+    scheme.addEventListener('change', update)
+    update()
+    return () => scheme.removeEventListener('change', update)
+  }, [])
 
   const notify = useCallback((message: string, action?: { label: string; run: () => void }) => {
     window.clearTimeout(toastTimer.current)
@@ -338,7 +355,13 @@ function Reader() {
   }, [applyOrganizationSnapshot])
 
   const loadEntries = useCallback(async (target = currentReader.current.stream, select: 'keep' | 'first' | 'last' = 'keep', background: boolean | 'replace-in-place' = false, refreshPinnedState = false) => {
+    entriesRequest.current?.abort()
+    moreEntriesRequest.current?.abort()
+    const controller = new AbortController()
+    entriesRequest.current = controller
+    const { signal } = controller
     const serial = ++requestSerial.current
+    const stale = () => signal.aborted || serial !== requestSerial.current
     const source = query ? searchStream : target
     const scope = JSON.stringify([libraryMode, source.kind, source.kind === 'view' ? [source.id, viewQuery] : source.id, query ? searchUnread : unreadOnly && target.kind !== 'starred', query, query ? dates : {}])
     setLoadingMore(false)
@@ -346,7 +369,7 @@ function Reader() {
     try {
       setListError('')
       if (libraryMode !== 'stream' || !navigator.onLine) {
-        let items = navigator.onLine && libraryMode === 'recent' ? await api.recentReading() : await offlineArticles()
+        let items = navigator.onLine && libraryMode === 'recent' ? await api.recentReading(signal) : await offlineArticles()
         if (libraryMode === 'offline' || !navigator.onLine) {
           if (libraryMode === 'stream') items = source.kind === 'view' && viewQuery ? searchCopies(items, viewQuery) : items.filter(entry => inOfflineStream(entry, source))
           if (query) items = searchCopies(items, query)
@@ -354,7 +377,7 @@ function Reader() {
           if (libraryMode === 'stream' && query && dates.after) items = items.filter(entry => entry.timestamp >= Date.parse(dates.after))
           if (libraryMode === 'stream' && query && dates.before) items = items.filter(entry => entry.timestamp < Date.parse(dates.before))
         }
-        if (serial !== requestSerial.current) return
+        if (stale()) return
         setEntries(items); setContinuation(''); setPreviousContinuation(''); return
       }
       // Refresh a tail-loaded stream from the same end, so the first page
@@ -362,26 +385,26 @@ function Reader() {
       const current = currentReader.current
       const keepWindow = background === 'replace-in-place' || (!background && select === 'keep' && loadedEntriesScope.current === scope)
       const reverse = Boolean((background || keepWindow) && !query && current.previousContinuation && current.stream.kind === target.kind && current.stream.id === target.id)
-      const result = await api.entries(query ? searchStream : target, query ? searchUnread : unreadOnly && target.kind !== 'starred', query, '', undefined, query ? dates : {}, reverse)
+      const result = await api.entries(source, query ? searchUnread : unreadOnly && target.kind !== 'starred', query, '', signal, query ? dates : {}, reverse)
       // A bulk action must not collapse a paginated list back to page one.
       const loadedCount = current.entries.length
       const seenPages = new Set<string>()
       let cursor = reverse ? result.previousContinuation : result.continuation
       while (keepWindow && cursor && result.items.length < loadedCount) {
-        if (serial !== requestSerial.current || seenPages.has(cursor)) break
+        if (stale() || seenPages.has(cursor)) break
         seenPages.add(cursor)
-        const page = await api.entries(query ? searchStream : target, query ? searchUnread : unreadOnly && target.kind !== 'starred', query, cursor, undefined, query ? dates : {}, reverse)
+        const page = await api.entries(source, query ? searchUnread : unreadOnly && target.kind !== 'starred', query, cursor, signal, query ? dates : {}, reverse)
         if (reverse) result.items.unshift(...page.items)
         else result.items.push(...page.items)
         result.continuation = page.continuation
         result.previousContinuation = page.previousContinuation
         cursor = reverse ? page.previousContinuation : page.continuation
       }
-      if (serial !== requestSerial.current) return
+      if (stale()) return
       const pinnedId = selectedIdRef.current
       const pinnedState = refreshPinnedState && pinnedId && !result.items.some(item => item.id === pinnedId)
-        ? await api.offlineState(pinnedId).catch(() => null) : null
-      if (serial !== requestSerial.current) return
+        ? await api.offlineState(pinnedId, signal).catch(() => null) : null
+      if (stale()) return
       const scopeChanged = loadedEntriesScope.current !== scope
       loadedEntriesScope.current = scope
       const orderChanged = Boolean(result.order && result.order !== entryOrderRef.current)
@@ -425,8 +448,9 @@ function Reader() {
         return current
       })
     } catch (error) {
-      if (serial === requestSerial.current) setListError(error instanceof Error ? error.message : 'Paper could not load this stream')
+      if (!stale()) setListError(error instanceof Error ? error.message : 'Paper could not load this stream')
     } finally {
+      if (entriesRequest.current === controller) entriesRequest.current = null
       if (serial === requestSerial.current) setLoading(false)
     }
   }, [stream.kind, stream.id, viewQuery, unreadOnly, query, notify, searchStream, searchUnread, dates, libraryMode])
@@ -465,8 +489,9 @@ function Reader() {
   }, [entries])
 
   const reloadFilteredLibrary = useCallback(async () => {
+    const generation = readerGeneration.current
     const result = await loadNavigation()
-    await loadEntries(stream, 'keep')
+    if (generation === readerGeneration.current) await loadEntries(stream, 'keep')
     setTopicsRefreshKey(current => current + 1)
     return result
   }, [loadEntries, loadNavigation, stream])
@@ -478,6 +503,7 @@ function Reader() {
     if (!filtersMatching || overlays.settings) return
     let cancelled = false
     const timer = setInterval(async () => {
+      if (document.hidden) return
       try {
         const filters = await api.filters()
         if (cancelled || filters.some(filter => filter.matching)) return
@@ -489,12 +515,15 @@ function Reader() {
   }, [filtersMatching, overlays.settings, reloadFilteredLibrary])
 
   const loadMore = useCallback(async (): Promise<Entry[]> => {
-    if (!navigator.onLine || !continuation || loadingMore) return []
+    if (!navigator.onLine || !continuation || entriesRequest.current || moreEntriesRequest.current) return []
+    const controller = new AbortController()
+    moreEntriesRequest.current = controller
+    const { signal } = controller
     const serial = requestSerial.current
     setLoadingMore(true)
     try {
-      const result = await api.entries(query ? searchStream : stream, streamUnreadOnly, query, continuation, undefined, query ? dates : {})
-      if (serial !== requestSerial.current) return []
+      const result = await api.entries(query ? searchStream : stream, streamUnreadOnly, query, continuation, signal, query ? dates : {})
+      if (signal.aborted || serial !== requestSerial.current) return []
       const knownBeforeRequest = new Set(entries.map(entry => entry.id))
       const added = result.items.filter(entry => !knownBeforeRequest.has(entry.id))
       setEntries(current => {
@@ -504,18 +533,22 @@ function Reader() {
       setContinuation(result.continuation)
       return added
     } catch (error) {
-      notify(error instanceof Error ? error.message : 'Paper could not load more articles')
+      if (!signal.aborted && serial === requestSerial.current) notify(error instanceof Error ? error.message : 'Paper could not load more articles')
       return []
     } finally {
-      if (serial === requestSerial.current) setLoadingMore(false)
+      if (moreEntriesRequest.current === controller) {
+        moreEntriesRequest.current = null
+        if (serial === requestSerial.current) setLoadingMore(false)
+      }
     }
-  }, [continuation, entries, loadingMore, notify, query, stream, streamUnreadOnly, searchStream, dates, libraryMode, online])
+  }, [continuation, entries, notify, query, stream, streamUnreadOnly, searchStream, dates])
 
   const refresh = useCallback(async () => {
+    const generation = readerGeneration.current
     setRefreshing(true)
     try {
       await api.reload()
-      await Promise.all([loadNavigation(), loadEntries(), loadStatus()])
+      await Promise.all([loadNavigation(), generation === readerGeneration.current ? loadEntries() : undefined, loadStatus()])
       notify('Articles reloaded')
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Paper could not refresh the reader')
@@ -655,6 +688,7 @@ function Reader() {
   useEffect(() => {
     if (!online) return
     const events = new EventSource('/api/events')
+    eventsRef.current = events
     const navigationUpdated = () => { void loadNavigation().catch(() => {}) }
     const pulseUpdated = () => setTopicsRefreshKey(current => current + 1)
     events.addEventListener('pulse', pulseUpdated)
@@ -664,6 +698,7 @@ function Reader() {
     events.addEventListener('connections', synced)
     events.addEventListener('state', stateChanged as EventListener)
     return () => {
+      eventsRef.current = null
       events.removeEventListener('pulse', pulseUpdated)
       events.removeEventListener('open', navigationUpdated)
       events.removeEventListener('navigation', navigationUpdated)
@@ -673,17 +708,24 @@ function Reader() {
       events.close()
     }
   }, [loadNavigation, online])
+  const pulseEventsOpen = useCallback(() => eventsRef.current !== null && eventsRef.current.readyState === EventSource.OPEN, [])
 
-  // Label changes keep pagination and the mounted article intact.
+  useLayoutEffect(() => () => {
+    entriesRequest.current?.abort()
+    moreEntriesRequest.current?.abort()
+    entriesRequest.current = null
+    moreEntriesRequest.current = null
+  }, [loadEntries, pendingLocation, view])
+
   useEffect(() => {
     if (preparedStreamLoad.current === stream) {
       preparedStreamLoad.current = null
       return
     }
-    if (pendingLocation) return
-    const timer = window.setTimeout(() => void loadEntries(stream), query ? 260 : 0)
+    if (pendingLocation || view !== 'reader') return
+    const timer = window.setTimeout(() => void loadEntries(stream), 0)
     return () => window.clearTimeout(timer)
-  }, [stream.kind, stream.id, unreadOnly, query, loadEntries, pendingLocation])
+  }, [stream.kind, stream.id, loadEntries, pendingLocation, view])
 
   const checkedOnOpen = useRef('')
   useLayoutEffect(() => {
@@ -787,15 +829,21 @@ function Reader() {
     history.replaceState(location, '', readerLocationUrl(location, readerLinks.current))
   }, [mobilePane, query, selectedId, stream, unreadOnly, view, searchStream, searchUnread, after, before, libraryMode, pulseContext, linkedCollection, collectionFilter, pendingLocation, navigation, entries])
 
-  useEffect(() => {
-    const onPopState = () => {
-      readerGeneration.current += 1
-      resolvingLocation.current = true
-      setPendingLocation(readReaderLocation())
-    }
-    window.addEventListener('popstate', onPopState)
-    return () => window.removeEventListener('popstate', onPopState)
+  const resolveLocation = useCallback(() => {
+    readerGeneration.current += 1
+    resolvingLocation.current = true
+    setPendingLocation(readReaderLocation())
   }, [])
+  useEffect(() => {
+    window.addEventListener('popstate', resolveLocation)
+    return () => window.removeEventListener('popstate', resolveLocation)
+  }, [resolveLocation])
+  const navigateLink = useCallback((event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    history.pushState(null, '', event.currentTarget.href)
+    resolveLocation()
+  }, [resolveLocation])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -1021,6 +1069,16 @@ function Reader() {
     setMobilePane('article')
     requestAnimationFrame(() => articleRef.current?.focus())
   }, [pushLocation])
+  const openEntryRef = useRef(openEntry)
+  useLayoutEffect(() => { openEntryRef.current = openEntry }, [openEntry])
+  const openStory = useCallback((entry: Entry) => openEntryRef.current(entry), [])
+  const checkStory = useCallback((entry: Entry) => setPicks(current => {
+    if (!current) return current
+    const next = new Map(current)
+    if (next.has(entry.id)) next.delete(entry.id)
+    else next.set(entry.id, entry)
+    return next
+  }), [])
 
   const openTopicEntry = useCallback(async (id: string, context?: { id: string; title: string; ids: string[]; linkNumber?: number }) => {
     try {
@@ -1097,7 +1155,7 @@ function Reader() {
       if (notice) notify(notice)
     })?.catch(() => { /* The pending edit remains in IndexedDB. */ }) }
     replay()
-    const timer = setInterval(replay, 15000)
+    const timer = setInterval(() => { if (!document.hidden) replay() }, 15000)
     window.addEventListener('online', replay)
     window.addEventListener('focus', replay)
     window.addEventListener('paper-offline-edits', replay)
@@ -1209,13 +1267,26 @@ function Reader() {
     }
   }, [loadEntries, loadNavigation, notify, status.backend])
 
+  useLayoutEffect(() => () => fullTextRequest.current?.controller.abort(), [selectedId, view])
+
   const fetchFullText = useCallback(async (target: Entry | null = selected, quiet = false, force = false) => {
-    if (!target?.url || target.kind !== 'article' || (target.fullText && !force) || fetchingFullTextId) return
+    if (!target?.url || target.kind !== 'article' || (target.fullText && !force)) return
+    const pending = fullTextRequest.current
+    if (pending?.id === target.id && !pending.controller.signal.aborted) return
+    pending?.controller.abort()
+    const controller = new AbortController()
+    const { signal } = controller
+    fullTextRequest.current = { id: target.id, controller }
     setFetchingFullTextId(target.id)
     setFullTextError(null)
     try {
       if (!target.fullText) feedVersions.current.set(target.id, target)
-      const article = await api.fullText(target.url, force, target.id)
+      if (quiet) {
+        automaticFullTextAttempts.current.add(target.id)
+        signal.addEventListener('abort', () => automaticFullTextAttempts.current.delete(target.id), { once: true })
+      }
+      const article = await api.fullText(target.url, force, target.id, signal)
+      if (signal.aborted) return
       const full = { ...target,
         contentHtml: article.contentHtml,
         excerpt: article.excerpt || target.excerpt,
@@ -1232,19 +1303,21 @@ function Reader() {
           ? `Future ${target.feedTitle} articles will load in full automatically`
           : article.cached ? 'Full article loaded from cache' : 'Full article loaded')
       }
-
     } catch (error) {
-      setFullTextError({ id: target.id, message: error instanceof Error ? error.message : 'Paper could not fetch the full article' })
+      if (!signal.aborted) setFullTextError({ id: target.id, message: error instanceof Error ? error.message : 'Paper could not fetch the full article' })
     } finally {
-      setFetchingFullTextId('')
+      if (fullTextRequest.current?.controller === controller) {
+        fullTextRequest.current = null
+        setFetchingFullTextId('')
+      }
     }
-  }, [fetchingFullTextId, notify, readingPreferences, selected, updateEntry])
+  }, [notify, readingPreferences, selected, updateEntry])
 
   useEffect(() => {
-    if (!online || !selected || selected.fullText || selected.kind !== 'article' || mobilePane !== 'article' || !preferencesReady || fullMode === 'never' || (fullMode !== 'always' && !shouldAutomaticallyFetchFullArticle(selected, learnedFullText)) || automaticFullTextAttempts.current.has(selected.id)) return
-    const timer = window.setTimeout(() => { automaticFullTextAttempts.current.add(selected.id); void fetchFullText(selected, true) }, 120)
+    if (view !== 'reader' || !online || !selected || selected.fullText || selected.kind !== 'article' || mobilePane !== 'article' || !preferencesReady || fullMode === 'never' || (fullMode !== 'always' && !shouldAutomaticallyFetchFullArticle(selected, learnedFullText)) || automaticFullTextAttempts.current.has(selected.id)) return
+    const timer = window.setTimeout(() => void fetchFullText(selected, true), 120)
     return () => window.clearTimeout(timer)
-  }, [learnedFullText, preferencesReady, fetchFullText, mobilePane, selected, fullMode, online])
+  }, [learnedFullText, preferencesReady, fetchFullText, mobilePane, selected, fullMode, online, view])
 
   useEffect(() => {
     if (view !== 'reader' || !autoRead || !selected || !shouldAutoMarkRead(selected, mobilePane, manuallyUnreadId.current)) return
@@ -1569,7 +1642,7 @@ function Reader() {
 
   const commands = useMemo(() => [
     { label: 'Reload articles', hint: 'r', run: refresh },
-    { label: unreadOnly ? 'Show all articles' : 'Show unread articles', hint: 'u', run: () => changeUnreadOnly(!unreadOnly) },
+    { label: unreadOnly ? 'Show all articles' : 'Show unread articles', hint: '', run: () => changeUnreadOnly(!unreadOnly) },
     { label: 'Mark this stream read', hint: 'Shift A', run: markAllRead },
     { label: 'Manage feeds', hint: '', run: () => { setSettingsSection('feeds'); setOverlays({ ...closedOverlays, settings: true }) } },
     { label: 'Manage article rules', hint: '', run: () => { setSettingsSection('filters'); setOverlays({ ...closedOverlays, settings: true }) } },
@@ -1579,6 +1652,17 @@ function Reader() {
     { label: 'Settings', hint: ',', run: () => setOverlays({ ...closedOverlays, settings: true }) },
     { label: 'Keyboard shortcuts', hint: '?', run: () => setOverlays({ ...closedOverlays, help: 'shortcuts' }) },
   ], [changeUnreadOnly, refresh, unreadOnly, markAllRead])
+
+  const search = useCallback((value: string) => {
+    resolvingLocation.current = false
+    setPendingLocation(null)
+    setView('reader')
+    setLibraryMode(current => current === 'offline' || !online ? 'offline' : 'stream')
+    setPulseContext(null)
+    setSelectedId('')
+    setMobilePane('stories')
+    setQuery(value)
+  }, [online])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1646,6 +1730,10 @@ function Reader() {
     setSettingsFeedId('')
     setOverlays({ ...closedOverlays, settings: true })
   }
+  function closeSettings() {
+    setOverlays(closedOverlays)
+    setSettingsFeedView('manage')
+  }
 
   const appClass = `app ${sidebarVisible ? '' : 'sidebar-hidden'} ${readerChromeHidden ? 'mobile-reader-chrome-hidden' : ''}`
   return (<>
@@ -1666,12 +1754,8 @@ function Reader() {
           <img className="brand-logo brand-logo-dark" src="/brand/paper-logo.svg" alt="" />
           <img className="brand-logo brand-logo-light" src="/brand/paper-logo-light.svg" alt="" />
         </button>
-        <div className="search-box">
-          <Icon name="search" />
-          <input ref={searchRef} value={query} onChange={event => { setView('reader'); setLibraryMode(current => current === 'offline' || !online ? 'offline' : 'stream'); setPulseContext(null); setSelectedId(''); setMobilePane('stories'); setQuery(event.target.value) }} aria-label="Search articles" aria-describedby={searchHint ? 'search-hint' : undefined} placeholder="Search articles" />
-          <kbd>/</kbd>
-          <button aria-label="Search syntax" title="Search syntax" onClick={() => setOverlays({ ...closedOverlays, help: 'search' })}><Icon name="info" /></button>
-        </div>
+        <SearchBox inputRef={searchRef} query={query} scope={`${view}:${libraryMode}:${stream.kind}:${stream.id}`} hasHint={Boolean(searchHint)} onSearch={search}
+          onHelp={() => setOverlays({ ...closedOverlays, help: 'search' })} />
         <button className="command-button" onClick={() => setOverlays({ ...closedOverlays, command: true })}><span>Commands</span><kbd>Ctrl K</kbd></button>
       </header>
 
@@ -1775,21 +1859,14 @@ function Reader() {
             </div>}
             {!loading && entries.map(entry => <StoryRow
               key={entry.id}
-              ref={element => {
-                if (element) storyRowRefs.current.set(entry.id, element)
-                else storyRowRefs.current.delete(entry.id)
-              }}
+              rowRefs={storyRowRefs.current}
               checked={picks ? picks.has(entry.id) : undefined}
-              onCheck={() => setPicks(old => {
-                const next = new Map(old)
-                if (next.has(entry.id)) next.delete(entry.id)
-                else next.set(entry.id, entry)
-                return next
-              })}
+              onCheck={checkStory}
               entry={entry}
+              thumbnail={articleImageSource(entry)}
               active={entry.id === selectedId}
-              onOpen={() => openEntry(entry)}
-              onContext={(left, top) => openEntryContext(entry, left, top)}
+              onOpen={openStory}
+              onContext={openEntryContext}
             />)}
             {listError && <div className="list-error" role="alert"><p>{listError}</p><button onClick={() => void loadEntries()}>Try again</button></div>}
             {!listError && !loading && !entries.length && <EmptyList onAddFeed={status.backend === 'standalone' && navigation && !uniqueFeeds(navigation).length ? () => { setSettingsSection('feeds'); setOverlays({ ...closedOverlays, settings: true }) } : undefined} query={query} libraryMode={libraryMode} unreadOnly={streamUnreadOnly} onShowAll={() => changeUnreadOnly(false)} />}
@@ -1803,7 +1880,7 @@ function Reader() {
       </section>
 
       <main className="reader-pane panel">
-        {selected ? <ArticleView
+        {selected ? <ErrorBoundary resetKey={selected.id}><ArticleView
           ref={articleRef}
           active={view === 'reader' && mobilePane === 'article'}
           entry={selected}
@@ -1862,9 +1939,11 @@ function Reader() {
           nextTitle={nextArticleTitle}
           onSelectionContext={setSelectionContext}
           onTextSelected={revealReaderChrome}
-        /> : <ReaderEmpty onCommand={() => setOverlays({ ...closedOverlays, command: true })} />}
-      </main></> : view === 'highlights' ? <Highlights online={online} onBack={openSources} /> : view === 'briefings'
-        ? <BriefingLibrary onBack={openSources} refreshKey={topicsRefreshKey} onOpenEntry={id => void openTopicEntry(id)} onMarkedRead={ids => {
+        /></ErrorBoundary> : <ReaderEmpty onCommand={() => setOverlays({ ...closedOverlays, command: true })} />}
+      </main></> : <ErrorBoundary key={view} fallback={<p className="topics-library panel" role="alert">Could not open this library.</p>}>
+        <Suspense fallback={<p className="topics-library panel" role="status">Loading library...</p>}>
+        {view === 'highlights' ? <Highlights online={online} onBack={openSources} onNavigate={navigateLink} /> : view === 'briefings'
+        ? <BriefingLibrary onBack={openSources} onNavigate={navigateLink} refreshKey={topicsRefreshKey} onOpenEntry={id => void openTopicEntry(id)} onMarkedRead={ids => {
           const changed = new Set(ids)
           setEntries(current => current.map(entry => changed.has(entry.id) ? { ...entry, read: true } : entry))
           setTopicsRefreshKey(current => current + 1)
@@ -1877,7 +1956,9 @@ function Reader() {
           pushLocation({ view: 'pulse', selectedId: '', collection: collection?.id, collectionFilter: undefined })
           setLinkedCollection(collection?.id)
           setCollectionFilter(undefined)
-        }} refreshKey={topicsRefreshKey} onBack={openSources} onOpenEntry={(id, context) => void openTopicEntry(id, context)} onMarkRead={markTopicRead} notify={notify} />}
+        }} refreshKey={topicsRefreshKey} eventsOpen={pulseEventsOpen} onBack={openSources} onOpenEntry={(id, context) => void openTopicEntry(id, context)} onMarkRead={markTopicRead} notify={notify} />}
+        </Suspense>
+      </ErrorBoundary>}
 
       <MobileTabs boundaryStore={articleBoundaryStore}>
         <button className={view === 'reader' && mobilePane === 'sources' ? 'active' : ''} onClick={openSources}><Icon name="folder" /><span>Sources</span></button>
@@ -1904,8 +1985,10 @@ function Reader() {
       {overlays.help === 'shortcuts' && <ShortcutHelp onSearchHelp={() => setOverlays({ ...closedOverlays, help: 'search' })} onClose={() => setOverlays(closedOverlays)} />}
       {entryContext && <EntryContextMenu key={entryContext.entry.id} state={entryContext} unsubscribeAvailable={Boolean(organization?.capabilities.unsubscribe && uniqueFeeds(navigation).some(feed => feed.id === entryContext.entry.feedId))} relativeAvailable={libraryMode === 'stream' && online} onClose={() => setEntryContext(null)} onOpen={() => { setEntryContext(null); openEntry(entryContext.entry) }} onCopyUrl={() => { void copyArticleUrl(entryContext.entry); setEntryContext(null) }} onToggleRead={() => { const entry = entryContext.entry; setEntryContext(null); void setEntryState(entry, entry.read ? 'unread' : 'read') }} onToggleStar={() => { const entry = entryContext.entry; setEntryContext(null); void setEntryState(entry, entry.starred ? 'unstar' : 'star') }} onReport={() => { setReportEntry(entryContext.entry); setEntryContext(null) }} onMarkAbove={() => void markRelativeRead(entryContext.entry, 'above')} onMarkBelow={() => void markRelativeRead(entryContext.entry, 'below')} onUnsubscribe={() => void unsubscribeFeed({ id: entryContext.entry.feedId, title: entryContext.entry.feedTitle })} />}
       {online && selectionContext && selectionContext.entryId === selectedId && (selectionContext.save || status.kirbyConfigured || status.discussionConfigured) && <SelectionContextMenu state={selectionContext} kirbyConfigured={status.kirbyConfigured} discussionConfigured={status.discussionConfigured} onClose={() => setSelectionContext(null)} onCreate={() => void createKirbyNote(selectionContext.quote)} onDiscuss={() => { if (!status.discussionConfigured) return notify('Article discussion is not configured'); if (selected) setDiscussionTarget({ entry: selected, quote: selectionContext.quote }); setSelectionContext(null) }} />}
-      {discussionTarget && <ArticleDiscussion key={discussionTarget.entry.id} entry={discussionTarget.entry} initialQuote={discussionTarget.quote} onClose={() => setDiscussionTarget(null)} />}
-      {overlays.settings && <Settings backend={status.backend} section={settingsSection} setSection={setSettingsSection} initialFeedId={settingsFeedId} initialFeedView={settingsFeedView} navigation={navigation} onChanged={loadNavigation} onFiltersChanged={reloadFilteredLibrary} onFiltersMatching={setFiltersMatching} notify={notify} onConnectionsChanged={loadStatus} onOpenEntry={id => { setOverlays(closedOverlays); void openTopicEntry(id) }} onClose={() => { setOverlays(closedOverlays); setSettingsFeedView('manage') }} />}
+      {discussionTarget && <Suspense fallback={null}><ArticleDiscussion key={discussionTarget.entry.id} entry={discussionTarget.entry} initialQuote={discussionTarget.quote} onClose={() => setDiscussionTarget(null)} /></Suspense>}
+      {overlays.settings && <ErrorBoundary fallback={<Modal title="Settings" onClose={closeSettings}><p role="alert">Could not open Settings.</p></Modal>}>
+        <Settings backend={status.backend} section={settingsSection} setSection={setSettingsSection} initialFeedId={settingsFeedId} initialFeedView={settingsFeedView} navigation={navigation} onChanged={loadNavigation} onFiltersChanged={reloadFilteredLibrary} onFiltersMatching={setFiltersMatching} notify={notify} onConnectionsChanged={loadStatus} onOpenEntry={id => { setOverlays(closedOverlays); void openTopicEntry(id) }} onClose={closeSettings} />
+      </ErrorBoundary>}
       {overlays.appearance && <AppearancePopover theme={theme} setTheme={setTheme} readerFont={readerFont} setReaderFont={value => preferences.set('font', value)} readerSize={readerSize} setReaderSize={setReaderSize} readerSpacing={readerSpacing} setReaderSpacing={value => preferences.set('spacing', value)} readerWidth={readerWidth} setReaderWidth={value => preferences.set('width', value)} onClose={() => setOverlays(closedOverlays)} />}
       {reportEntry && <ReportProblemModal entry={reportEntry} onClose={() => setReportEntry(null)} onSaved={() => { setReportEntry(null); notify('Problem reported') }} />}
       {toast && <div className="toast" role="status"><span>{toast.message}</span>{toast.action && <button onClick={() => { toast.action?.(); setToast(null) }}>{toast.actionLabel}</button>}</div>}
@@ -2009,9 +2092,38 @@ function SelectionContextMenu({ state, onClose, onCreate, onDiscuss, kirbyConfig
   </div>
 }
 
-const StoryRow = forwardRef<HTMLElement, { checked?: boolean; onCheck?: () => void; entry: Entry; active: boolean; onOpen: () => void; onContext: (left: number, top: number) => void }>(function StoryRow({ checked, onCheck, entry, active, onOpen, onContext }, ref) {
-  const thumbnail = articleImageSource(entry)
-  const [thumbnailReady, setThumbnailReady] = useState(false)
+function SearchBox({ inputRef, query, scope, hasHint, onSearch, onHelp }: {
+  inputRef: React.Ref<HTMLInputElement>; query: string; scope: string; hasHint: boolean
+  onSearch: (value: string) => void; onHelp: () => void
+}) {
+  const [draft, setDraft] = useState(query)
+  useLayoutEffect(() => setDraft(query), [query, scope])
+  useEffect(() => {
+    if (draft === query) return
+    const timer = window.setTimeout(() => onSearch(draft), 260)
+    return () => window.clearTimeout(timer)
+  }, [draft, query, onSearch])
+
+  return <form className="search-box" onSubmit={event => {
+    event.preventDefault()
+    if (draft !== query) onSearch(draft)
+  }}>
+    <Icon name="search" />
+    <input ref={inputRef} value={draft} onChange={event => setDraft(event.target.value)} aria-label="Search articles" aria-describedby={hasHint ? 'search-hint' : undefined} placeholder="Search articles" />
+    <kbd>/</kbd>
+    <button type="button" aria-label="Search syntax" title="Search syntax" onClick={onHelp}><Icon name="info" /></button>
+  </form>
+}
+
+const StoryRow = memo(function StoryRow({ rowRefs, checked, onCheck, entry, thumbnail, active, onOpen, onContext }: {
+  rowRefs: Map<string, HTMLElement>; checked?: boolean; onCheck: (entry: Entry) => void; entry: Entry; thumbnail?: string; active: boolean
+  onOpen: (entry: Entry) => void; onContext: (entry: Entry, left: number, top: number) => void
+}) {
+  const register = useCallback((element: HTMLElement | null) => {
+    if (!element) return
+    rowRefs.set(entry.id, element)
+    return () => { rowRefs.delete(entry.id) }
+  }, [entry.id, rowRefs])
   const pressTimer = useRef<number | undefined>(undefined)
   const pressOrigin = useRef({ x: 0, y: 0 })
   const suppressClick = useRef(false)
@@ -2022,21 +2134,10 @@ const StoryRow = forwardRef<HTMLElement, { checked?: boolean; onCheck?: () => vo
   }
 
   useEffect(() => cancelPress, [])
-  useEffect(() => {
-    setThumbnailReady(false)
-    if (!thumbnail) return
-    let cancelled = false
-    const image = new Image()
-    image.onload = () => { if (!cancelled) setThumbnailReady(true) }
-    image.onerror = () => { if (!cancelled) setThumbnailReady(false) }
-    image.src = thumbnail
-    return () => { cancelled = true }
-  }, [thumbnail])
-  const showThumbnail = Boolean(thumbnail && thumbnailReady)
   return <article
-    ref={ref}
+    ref={register}
     onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
-    className={`story-row kind-${entry.kind} ${showThumbnail ? '' : 'no-thumbnail'} ${active ? 'active' : ''} ${entry.read ? 'read' : ''}`}
+    className={`story-row kind-${entry.kind} ${thumbnail ? '' : 'no-thumbnail'} ${active ? 'active' : ''} ${entry.read ? 'read' : ''}`}
     onPointerDown={event => {
       if (event.pointerType === 'mouse') return
       cancelPress()
@@ -2046,7 +2147,7 @@ const StoryRow = forwardRef<HTMLElement, { checked?: boolean; onCheck?: () => vo
       pressTimer.current = window.setTimeout(() => {
         suppressClick.current = true
         navigator.vibrate?.(12)
-        onContext(clientX, clientY)
+        onContext(entry, clientX, clientY)
       }, 450)
     }}
     onPointerMove={event => {
@@ -2058,7 +2159,7 @@ const StoryRow = forwardRef<HTMLElement, { checked?: boolean; onCheck?: () => vo
       event.preventDefault()
       event.stopPropagation()
       cancelPress()
-      onContext(event.clientX, event.clientY)
+      onContext(entry, event.clientX, event.clientY)
     }}
     onClick={event => {
       if (suppressClick.current) {
@@ -2067,13 +2168,13 @@ const StoryRow = forwardRef<HTMLElement, { checked?: boolean; onCheck?: () => vo
         suppressClick.current = false
         return
       }
-      onOpen()
+      onOpen(entry)
     }}
   >
-    {checked !== undefined && <input className="download-check" type="checkbox" checked={checked} aria-label={`Select ${entry.title}`} onClick={event => event.stopPropagation()} onChange={onCheck} />}
+    {checked !== undefined && <input className="download-check" type="checkbox" checked={checked} aria-label={`Select ${entry.title}`} onClick={event => event.stopPropagation()} onChange={() => onCheck(entry)} />}
     <button className="story-open" aria-label={entry.displayTitle || entry.title} title={entry.displayTitle ? `Original: ${entry.title}` : undefined} />
-    {showThumbnail && <img className="story-thumb" src={thumbnail} alt="" onError={() => setThumbnailReady(false)} />}
-    <button className="row-options" aria-label={`Options for ${entry.title}`} onClick={event => { event.stopPropagation(); const box = event.currentTarget.getBoundingClientRect(); onContext(box.left, box.bottom) }}>⋯</button>
+    {thumbnail && <img key={thumbnail} className="story-thumb" src={thumbnail} alt="" loading="lazy" decoding="async" onError={event => { event.currentTarget.style.visibility = 'hidden' }} />}
+    <button className="row-options" aria-label={`Options for ${entry.title}`} onClick={event => { event.stopPropagation(); const box = event.currentTarget.getBoundingClientRect(); onContext(entry, box.left, box.bottom) }}>⋯</button>
     <div className="story-copy">
       <div className="story-source"><span>{entry.feedTitle}</span><time>{relativeTime(entry.timestamp)}</time></div>
       <h2 title={entry.displayTitle ? `Original: ${entry.title}` : undefined}>{entry.displayTitle || entry.title}</h2>
@@ -2198,8 +2299,8 @@ const ArticleView = forwardRef<HTMLElement, {
   return <article className={`article-view kind-${entry.kind}`} tabIndex={-1} ref={ref} onKeyDown={event => {
     if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && selectedPassage(24, 160)) event.preventDefault()
   }}>
-    {notesFor === entry.id && <ArticleNotes online={online} key={entry.id} entryId={entry.id} {...annotations} found={found} onKirby={onKirby}
-      passage={() => { const root = articleBody(); return { body, text: root ? passageText(root).text : '' } }} onClose={() => setNotesFor('')} />}
+    {notesFor === entry.id && <Suspense fallback={null}><ArticleNotes online={online} key={entry.id} entryId={entry.id} {...annotations} found={found} onKirby={onKirby}
+      passage={() => { const root = articleBody(); return { body, text: root ? passageText(root).text : '' } }} onClose={() => setNotesFor('')} /></Suspense>}
     <div ref={chrome} className="reader-chrome">
       <div className="reader-toolbar">
         <button className="reader-back-button" onClick={onBack} aria-label={backLabel} title={backLabel}><Icon name="back" /></button>
@@ -2589,7 +2690,7 @@ function Settings({ backend, section, setSection, initialFeedId, initialFeedView
         <button className={section === 'activity' ? 'active' : ''} onClick={() => setSection('activity')}>Activity</button>
         <button className={section === 'connections' ? 'active' : ''} onClick={() => setSection('connections')}>Reading & connections</button>
       </nav>
-      <div className="settings-content">{content}</div>
+      <div className="settings-content"><Suspense fallback={<p role="status">Loading settings...</p>}>{content}</Suspense></div>
     </div>
   </Modal>
 }

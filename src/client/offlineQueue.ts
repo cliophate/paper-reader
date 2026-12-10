@@ -1,29 +1,26 @@
 import { ownerSignedOut } from './offlineAccess'
 import { api, ApiError } from './api'
+import { indexedDatabase } from './indexedDatabase'
 import type { OfflineEdit, OfflineReceipt } from '../shared/offline'
 import type { Entry } from './types'
 
 interface Confirmed { version: string; edit: OfflineEdit; receipt: OfflineReceipt }
 interface Pending { key: string; version: string; edit: OfflineEdit; writing?: boolean; confirmed?: Confirmed }
 const storeName = 'edits'
+const openDatabase = indexedDatabase('paper-offline-edits', db => db.createObjectStore(storeName, { keyPath: 'key' }))
 let locked = false
 let generation = 0
 export const articleEditsLocked = () => locked || ownerSignedOut()
 
 async function transaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore, done: (result: T) => void) => void): Promise<T> {
   if (typeof indexedDB === 'undefined') throw new Error('This browser cannot store offline changes.')
+  const db = await openDatabase()
   return new Promise((resolve, reject) => {
-    const open = indexedDB.open('paper-offline-edits', 1)
-    open.onupgradeneeded = () => open.result.createObjectStore(storeName, { keyPath: 'key' })
-    open.onerror = () => reject(open.error)
-    open.onsuccess = () => {
-      const db = open.result
-      const tx = db.transaction(storeName, mode)
-      let result: T
-      tx.oncomplete = () => { db.close(); resolve(result) }
-      tx.onabort = () => { db.close(); reject(tx.error || new Error('Could not store offline changes.')) }
-      run(tx.objectStore(storeName), value => { result = value })
-    }
+    const tx = db.transaction(storeName, mode)
+    let result: T
+    tx.oncomplete = () => resolve(result)
+    tx.onabort = () => reject(tx.error || new Error('Could not store offline changes.'))
+    run(tx.objectStore(storeName), value => { result = value })
   })
 }
 

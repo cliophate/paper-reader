@@ -36,9 +36,21 @@ export function RetentionSettings({ backend }: { backend: 'standalone' | 'freshr
   useEffect(() => {
     let active = true
     void api.retention().then(value => { if (active) { setView(value); setDraft(value.policy); setRevision(value.revision) } }).catch(() => { if (active) setMessage('Could not load retention settings.') })
-    const timer = setInterval(() => { void api.retention().then(value => { if (active) setView(value) }).catch(() => {}) }, 3000)
-    return () => { active = false; clearInterval(timer) }
+    return () => { active = false }
   }, [])
+  const policy = view?.policy
+  const cleanupActive = view?.lastRun?.finishedAt === null || Boolean(policy && (
+    policy.readDays !== null || policy.unreadDays !== null || policy.cacheDays !== null || policy.autoReadDays !== null ||
+    Object.values(policy.folderDays).some(days => days !== null) || Object.values(policy.feedDays).some(days => days !== null)
+  ))
+  useEffect(() => {
+    if (!cleanupActive) return
+    let active = true
+    const timer = setInterval(() => {
+      if (!document.hidden) void api.retention().then(value => { if (active) setView(value) }).catch(() => {})
+    }, 3000)
+    return () => { active = false; clearInterval(timer) }
+  }, [cleanupActive, revision])
   const change = (next: RetentionPolicy) => { setDraft(next); setPreview(null); setMessage('') }
   const override = (kind: 'folderDays' | 'feedDays', id: string, value: number | null | undefined) => {
     if (!draft) return

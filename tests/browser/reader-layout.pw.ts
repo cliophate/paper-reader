@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { FRESHRSS_ORGANIZATION_CAPABILITIES } from '../../src/server/organization'
 import { MAX_ENCLOSURES } from '../../src/server/enclosure-limits'
+import type { ReadingSnapshot } from '../../src/server/reading-preference-values'
 import type { Entry } from '../../src/client/types'
 
 const entry = (id: string, paragraphs = 40): Entry => ({
@@ -11,7 +12,7 @@ const entry = (id: string, paragraphs = 40): Entry => ({
   read: true, starred: false, readingMinutes: 5, thumbnailUrl: '', kind: 'article',
 })
 
-async function openReader(page: Page, short = false, crossFeeds = false, episode?: Partial<Entry>, preferencesReady?: Promise<void>) {
+async function openReader(page: Page, short = false, crossFeeds = false, episode?: Partial<Entry>, preferencesReady?: Promise<ReadingSnapshot['values'] | void>) {
   const items = [{ ...entry('a', short ? 1 : 40), ...episode }, entry('b')]
   const navigation = { unread: 0, starred: 0, uncategorized: [{ id: 'fixture', title: 'Synthetic feed', url: 'https://example.test/feed', unread: 0 }], folders: [] }
   if (crossFeeds) navigation.uncategorized.push({ id: 'second', title: 'Second synthetic feed', url: 'https://example.test/second', unread: 0 })
@@ -25,8 +26,8 @@ async function openReader(page: Page, short = false, crossFeeds = false, episode
       return route.fulfill({ json: { position: file.position, updatedAt: file.updatedAt } })
     }
     if (pathname === '/api/settings/reading' && preferencesReady) {
-      await preferencesReady
-      return route.fulfill({ json: { revision: 0, generation: 0, values: {} } })
+      const values = await preferencesReady
+      return route.fulfill({ json: { revision: values ? 1 : 0, generation: 0, values: values ?? {} } })
     }
     const json = pathname === '/api/organization' ? { backend: 'freshrss', revision: null, capabilities: FRESHRSS_ORGANIZATION_CAPABILITIES, navigation }
       : pathname === '/api/status' ? { backend: 'freshrss', backendInstance: 'fixture', discussionConfigured: false, readwiseConfigured: true, saveDestinations: [{ id: 'linkding', name: 'Linkding' }], kirbyConfigured: false, briefingConfigured: false, sync: { lastCompletedAt: null } }
@@ -58,6 +59,55 @@ test('saves through the article options on a phone', async ({ page }) => {
   await chooser.getByRole('button', { name: 'Linkding' }).click()
   await expect(page.getByText('Saved to Linkding', { exact: true })).toBeVisible()
   await expect(chooser).toHaveCount(0)
+})
+
+for (const viewport of [{ width: 320, height: 700 }, { width: 820, height: 1180 }]) {
+  test(`marks an article read and unread at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await openReader(page)
+    const toolbar = page.locator('.reader-toolbar')
+    const markUnread = toolbar.getByRole('button', { name: 'Mark unread' })
+    await expect(markUnread).toBeVisible()
+    expect(await toolbar.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0)
+    await markUnread.click()
+    const markRead = toolbar.getByRole('button', { name: 'Mark read', exact: true })
+    await expect(markRead).toBeVisible()
+    await markRead.click()
+    await expect(markUnread).toBeVisible()
+  })
+}
+
+test('switches automatic full-text requests when moving to the next article', async ({ page }) => {
+  await page.addInitScript(() => {
+    const fetch = window.fetch
+    window.fetch = (input, init) => {
+      if (input === '/api/fulltext' && JSON.parse(String(init?.body)).entryId === 'a') {
+        init?.signal?.addEventListener('abort', () => { document.documentElement.dataset.fullTextAborted = 'a' }, { once: true })
+      }
+      return fetch(input, init)
+    }
+  })
+  const preferencesReady = Promise.withResolvers<ReadingSnapshot['values']>()
+  await openReader(page, false, false, undefined, preferencesReady.promise)
+  const firstStarted = Promise.withResolvers<void>()
+  const releaseFirst = Promise.withResolvers<void>()
+  await page.route('**/api/fulltext', async route => {
+    const { entryId } = route.request().postDataJSON()
+    if (entryId === 'a') {
+      firstStarted.resolve()
+      await releaseFirst.promise
+    }
+    await route.fulfill({ json: { contentHtml: `<p>Full article ${entryId}</p>`, readingMinutes: 2 } })
+  })
+  preferencesReady.resolve({ 'fullText:fixture': { value: 'always', revision: 1, token: '1'.repeat(32) } })
+  try {
+    await firstStarted.promise
+    await page.getByRole('button', { name: 'Next', exact: true }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-full-text-aborted', 'a')
+    await expect(page.locator('.article-content')).toHaveText('Full article b')
+  } finally {
+    releaseFirst.resolve()
+  }
 })
 
 async function geometry(page: Page) {
