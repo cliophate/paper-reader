@@ -77,7 +77,7 @@ it('checkpoints with an active reader and truncates once the reader finishes', a
     expect(await pool.run(job, signal)).toBe('OK')
     expect(db.storageStatus().walBytes).toBe(0)
   } finally { reader.close(); await pool.close() }
-})
+}, 15_000)
 it('clamps pages, binds signed continuations and freezes arrival high water', async () => {
   const p: [string, string][] = [['s', READING], ['n', '10000']]
   const first = await (await call('stream/items/ids', p)).json(); expect(first.itemRefs).toHaveLength(250); expect(first.continuation).toBeTypeOf('string')

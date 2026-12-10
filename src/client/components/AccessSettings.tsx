@@ -205,7 +205,7 @@ export function AccessSettings() {
         <button disabled={busy}>Add passkey</button>
       </form>
       <div className="settings-list">{access.passkeys.map(key => <article className="settings-list-row" key={key.id}><div><strong>{key.name}</strong><span>Added {date(key.created)} · Last used {date(key.used)}</span></div><button disabled={busy || (!access.passwordEnabled && access.passkeys.length === 1)} aria-label={`Remove passkey ${key.name}`} onClick={() => { if (confirm(`Remove passkey ${key.name}?`)) void run(() => authRequest(`/passkeys/${encodeURIComponent(key.id)}`, undefined, 'DELETE')) }}>Remove</button></article>)}</div>
-      <h4>Sessions</h4><div className="access-actions"><button disabled={busy} onClick={() => void run(() => authRequest('/sessions/sign-out-others', {}), 'Other sessions signed out.')}>Sign out other sessions</button></div>
+      <h4>Sessions</h4><div className="access-actions"><button disabled={busy} onClick={() => void run(signOut)}>Sign out</button><button disabled={busy} onClick={() => void run(() => authRequest('/sessions/sign-out-others', {}), 'Other sessions signed out.')}>Sign out other sessions</button></div>
       <div className="settings-list">{access.sessions.map(session => <article className="settings-list-row" key={session.id}>
         <div><strong>{session.current ? 'This session' : 'Other session'}</strong><span>{session.agent || 'Unknown browser'}</span><span>Created {date(session.created)} · Last seen {date(session.seen)}</span></div>
         <button disabled={busy} aria-label={`Sign out ${session.current ? 'this session' : session.agent || 'other session'}`}
