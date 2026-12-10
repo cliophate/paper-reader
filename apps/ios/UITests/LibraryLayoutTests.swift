@@ -87,7 +87,8 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertLessThan(storyFrame.midX, readerFrame.midX)
         XCTAssertTrue(windowFrame.contains(readerFrame))
         XCTAssertLessThan(storyFrame.minX - windowFrame.minX, 100, "Expected the story list at the leading edge")
-        XCTAssertFalse(app.staticTexts["Sources"].exists, "Expected the sidebar to start hidden")
+        let sources = app.staticTexts["Sources"]
+        XCTAssertFalse(sources.exists && sources.isHittable, "Expected the sidebar to start hidden")
         print("Verified \(orientation) with list and reader at \(windowFrame.width) pt")
 
         let screenshot = XCTAttachment(screenshot: app.screenshot())

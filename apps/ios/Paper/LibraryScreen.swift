@@ -3,7 +3,7 @@ import SwiftUI
 struct LibraryScreen: View {
     @Environment(\.paperTheme) private var theme
     @State private var stream: Stream? = .all
-    @State private var columnVisibility: NavigationSplitViewVisibility = .doubleColumn
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var setInitialColumns = false
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var selectedEntry: String?
@@ -47,7 +47,7 @@ struct LibraryScreen: View {
             detailColumn
                 .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { hasLayout in
                     guard hasLayout, !setInitialColumns else { return }
-                    // The system can restore a display mode during the first layout.
+                    // Apply the two-column preference once the split view has laid out its detail column.
                     setInitialColumns = true
                     columnVisibility = .doubleColumn
                 }
