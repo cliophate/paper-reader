@@ -460,11 +460,12 @@ app.get('/api/events', (request, response) => {
 app.get('/api/annotations', (request, response) => {
   const entryId = request.query.entryId
   if (entryId !== undefined && typeof entryId !== 'string') throw new AnnotationError(400, 'Choose an article.')
-  const { before, limit } = request.query
+  const { before, limit, q } = request.query
   if ((before !== undefined && typeof before !== 'string') || (limit !== undefined && typeof limit !== 'string'))
     throw new AnnotationError(400, 'Invalid annotation page.')
+  if (q !== undefined && typeof q !== 'string') throw new AnnotationError(400, 'Invalid annotation search.')
   response.set('Cache-Control', 'no-store').json(database.annotations.list(entryId, before === undefined ? undefined : Number(before),
-    limit === undefined ? undefined : Number(limit)))
+    limit === undefined ? undefined : Number(limit), q))
 })
 app.get('/api/annotations/articles', (request, response) => {
   const { after = '' } = request.query

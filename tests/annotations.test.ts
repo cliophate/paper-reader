@@ -3,6 +3,7 @@ import { expect, it } from 'vitest'
 import type { Annotation } from '../src/shared/annotations'
 import { anchorPassage, locatePassage, passageIndex, passageText } from '../src/client/passage'
 import { annotationMarkdown } from '../src/client/annotationExport'
+import { PaperDatabase } from '../src/server/db'
 
 it('uses quote context when a passage moves past a duplicate at its old offset', () => {
   const anchor = anchorPassage('Red bird. Blue bird.', { start: 15, end: 19 }, 'feed')
@@ -109,4 +110,38 @@ it('removes Markdown hard breaks from quoted and plain lines', () => {
   const anchor = anchorPassage(exact, { start: 0, end: exact.length }, 'feed')
   const note = { ...article, id: 2, parentId: 1, anchor: null, note: 'Three   \r\nFour' }
   expect(annotationMarkdown([{ ...article, anchor }, note])).toContain('> One\n> Two\n\nThree\nFour\n')
+})
+
+it('filters the archive before paging and searches metadata, notes and literal passage text', () => {
+  const db = new PaperDatabase(':memory:')
+  try {
+    const backend = db.bindStandalone()
+    const feed = db.saveLocalSubscription(backend.id, { title: 'Journal', url: 'https://example.test/feed' })
+    const entry = { feedTitle: 'Journal', feedUrl: 'https://example.test/feed', title: 'BIRDS of Québec', author: 'Fixture author',
+      url: article.url, contentHtml: '<p>Field report</p>', excerpt: '', publishedAt: article.publishedAt,
+      timestamp: Date.parse(article.publishedAt), readingMinutes: 1, thumbnailUrl: '', kind: 'article' as const }
+    db.importSourceEntries(backend.id, feed, [{ identity: { externalId: 'birds' }, entry }])
+    db.cacheArticle({ ...entry, byline: 'Cached byline', fetchedAt: article.publishedAt })
+    const entryId = db.localEntriesPage({ kind: 'all', id: 'all', title: 'All articles' }, { unreadOnly: false }).items[0].id
+    const { annotations } = db
+    const exact = 'Code %_\\ reference'
+    const anchor = anchorPassage(exact, { start: 0, end: exact.length }, 'feed')
+    const highlight = annotations.create({ entryId, anchor })
+    const note = annotations.create({ entryId, parentId: highlight, note: 'Rare footnote' })
+    for (let i = 0; i < 51; i++) annotations.create({ entryId, note: 'Unrelated note ' + i })
+
+    expect(annotations.list(undefined, undefined, 1, ' RARE FOOTNOTE ')).toMatchObject({
+      items: [{ id: note }], next: null, parents: { [highlight]: anchor },
+    })
+    const first = annotations.list(undefined, undefined, 1, '%_\\')
+    expect(first).toMatchObject({ items: [{ id: note }], next: note })
+    expect(annotations.list(undefined, first.next!, 1, '%_\\')).toMatchObject({ items: [{ id: highlight }], next: null })
+    for (const term of ['QUÉBEC', 'fixture AUTHOR', 'cached BYLINE']) {
+      expect(annotations.list(entryId, undefined, 50, term).items).toHaveLength(50)
+    }
+    expect(annotations.list('another-article', undefined, 50, 'Québec').items).toEqual([])
+    expect(annotations.list(undefined, undefined, 50, 'no match').items).toEqual([])
+    const long = annotations.create({ entryId, note: 'x'.repeat(200) })
+    expect(annotations.list(undefined, undefined, 50, 'x'.repeat(200) + 'z').items.map(item => item.id)).toEqual([long])
+  } finally { db.close() }
 })

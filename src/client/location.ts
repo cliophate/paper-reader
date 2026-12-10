@@ -5,6 +5,7 @@ export type MobilePane = 'sources' | 'stories' | 'article'
 
 export interface ReaderLocation {
   articleNumber?: number
+  annotationId?: number
   collectionNumber?: number
   collectionFilter?: 'new'
   view: 'reader' | 'briefings' | 'pulse' | 'highlights'
@@ -91,6 +92,10 @@ export function readReaderLocation(input = window.location.pathname + window.loc
     if (parts.length === 3 && parts[1] === 'a' && location.view === 'reader') location.articleNumber = number(parts[2])
   }
   if (location.view === 'pulse' && (location.collection || location.collectionNumber) && params.get('filter') === 'new') location.collectionFilter = 'new'
+  if (location.articleNumber) {
+    const annotationId = number(params.get('annotation') ?? undefined)
+    if (annotationId) location.annotationId = annotationId
+  }
   location.mobilePane = params.has('pane') ? validPane(params.get('pane')) : location.articleNumber ? 'article' : 'sources'
   const scope = params.get('in')?.split('/')
   if (scope?.length === 2 && ['feed', 'folder'].includes(scope[0]) && number(scope[1])) {
@@ -172,7 +177,10 @@ export function readerLocationUrl(location: ReaderLocation, links: ReaderLinks =
     const slug = readerSlug(stream.title)
     path = `/${stream.kind === 'feed' ? 'feed' : 'folder'}/${stream.linkNumber}${slug ? `/${slug}` : ''}`
   }
-  if (articleNumber && location.view === 'reader') path = `${path === '/' ? '' : path}/a/${articleNumber}`
+  if (articleNumber && location.view === 'reader') {
+    path = `${path === '/' ? '' : path}/a/${articleNumber}`
+    if (location.annotationId) params.set('annotation', String(location.annotationId))
+  }
   if (location.view === 'pulse' && (location.collection || collectionNumber)) {
     if (!collectionNumber && location.collection) params.set('collection', location.collection)
     if (location.collectionFilter) params.set('filter', location.collectionFilter)

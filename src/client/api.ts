@@ -42,13 +42,14 @@ export const playback = new PlaybackQueue(item => request<PlaybackPosition>('/ap
 }))
 
 const webhooks = '/api/settings/connections/webhooks'
-function annotationPage({ entryId, before, limit, signal }: {
-  entryId?: string; before?: number; limit?: number; signal?: AbortSignal
+function annotationPage({ entryId, before, limit, query, signal }: {
+  entryId?: string; before?: number; limit?: number; query?: string; signal?: AbortSignal
 }): Promise<AnnotationPage> {
   const params = new URLSearchParams()
   if (entryId !== undefined) params.set('entryId', entryId)
   if (before !== undefined) params.set('before', String(before))
   if (limit !== undefined) params.set('limit', String(limit))
+  if (query) params.set('q', query)
   return request('/api/annotations?' + params, { signal })
 }
 

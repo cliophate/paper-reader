@@ -1,9 +1,9 @@
-import { queueArticleEdit, replayArticleEdits } from './offlineQueue'
+import { annotationQueueEvent, queueArticleEdit, replayAnnotationEdits, replayArticleEdits, saveAnnotation } from './offlineQueue'
 import { searchCopies } from './offlineSearch'
 import { OfflineDownloads, useOfflineDownload } from './components/OfflineDownloads'
 import { AudioPlayback, EnclosurePlayers } from './components/EnclosurePlayers'
 import { MAX_DISPLAYED_SEARCH_IDS, searchHint as getSearchHint } from '../server/search-query'
-import { useAnnotations, usePassageRanges } from './articleAnnotations'
+import { useAnnotations, usePassageJump, usePassageRanges } from './articleAnnotations'
 import { anchorPassage, passageText } from './passage'
 import { AccessSettings } from './components/AccessSettings'
 import { SavedViews } from './components/SavedViews'
@@ -126,6 +126,8 @@ function Reader() {
   const readerLinks = useRef<ReaderLinks>({})
   readerLinks.current = { navigation, entries: [...routeEntries.current.values()], collections: routeCollections.current }
   const [selectedId, setSelectedId] = useState(initialLocation.selectedId)
+  const [annotationTarget, setAnnotationTarget] = useState<{ entryId: string; id: number }>()
+  const annotationId = annotationTarget?.entryId === selectedId ? annotationTarget.id : undefined
   const [unreadOnly, setUnreadOnly] = useState(initialLocation.unreadOnly)
   const [query, setQuery] = useState(initialLocation.query)
   const searchHint = useMemo(() => getSearchHint(query), [query])
@@ -818,6 +820,7 @@ function Reader() {
       setPulseContext(location.view === 'reader' && collection ? { id: collection.id, title: collection.headline, ids: collection.sources.map(item => item.id) } : null)
       setStream(location.stream)
       setSelectedId(location.selectedId)
+      setAnnotationTarget(entry && location.annotationId ? { entryId: entry.id, id: location.annotationId } : undefined)
       setUnreadOnly(location.unreadOnly)
       setQuery(location.query)
       setSearchStream(location.searchStream?.kind === 'view' ? allStream : location.searchStream || allStream); setSearchUnread(location.searchUnread || false); setAfter(location.after || ''); setBefore(location.before || '')
@@ -832,9 +835,9 @@ function Reader() {
 
   useEffect(() => {
     if (pendingLocation || resolvingLocation.current || selectedId && !routeEntries.current.get(selectedId)?.linkNumber) return
-    const location: ReaderLocation = { view, stream, selectedId, unreadOnly, query, mobilePane, searchStream, searchUnread, after, before, library: libraryMode, collection: view === 'pulse' ? linkedCollection : pulseContext?.id, collectionFilter }
+    const location: ReaderLocation = { view, stream, selectedId, annotationId, unreadOnly, query, mobilePane, searchStream, searchUnread, after, before, library: libraryMode, collection: view === 'pulse' ? linkedCollection : pulseContext?.id, collectionFilter }
     history.replaceState(location, '', readerLocationUrl(location, readerLinks.current))
-  }, [mobilePane, query, selectedId, stream, unreadOnly, view, searchStream, searchUnread, after, before, libraryMode, pulseContext, linkedCollection, collectionFilter, pendingLocation, navigation, entries])
+  }, [mobilePane, query, selectedId, annotationId, stream, unreadOnly, view, searchStream, searchUnread, after, before, libraryMode, pulseContext, linkedCollection, collectionFilter, pendingLocation, navigation, entries])
 
   const resolveLocation = useCallback(() => {
     readerGeneration.current += 1
@@ -897,11 +900,12 @@ function Reader() {
 
   const pushLocation = useCallback((next: Partial<ReaderLocation>) => {
     readerGeneration.current += 1
-    const location: ReaderLocation = { view, stream, selectedId, unreadOnly, query, mobilePane, searchStream, searchUnread, after, before, library: libraryMode, collection: view === 'pulse' ? linkedCollection : pulseContext?.id, ...next }
+    if (next.selectedId !== undefined) setAnnotationTarget(undefined)
+    const location: ReaderLocation = { view, stream, selectedId, annotationId: next.selectedId === undefined ? annotationId : undefined, unreadOnly, query, mobilePane, searchStream, searchUnread, after, before, library: libraryMode, collection: view === 'pulse' ? linkedCollection : pulseContext?.id, ...next }
     resolvingLocation.current = false
     setPendingLocation(null)
     history.pushState(location, '', readerLocationUrl(location, readerLinks.current))
-  }, [mobilePane, query, selectedId, stream, unreadOnly, view, searchStream, searchUnread, after, before, libraryMode, pulseContext, linkedCollection])
+  }, [mobilePane, query, selectedId, annotationId, stream, unreadOnly, view, searchStream, searchUnread, after, before, libraryMode, pulseContext, linkedCollection])
 
   const openStream = useCallback((target: StreamRef) => {
     setLibraryMode('stream'); setPulseContext(null)
@@ -1169,22 +1173,26 @@ function Reader() {
   }, [])
 
   useEffect(() => {
+    const replayNotes = () => { void replayAnnotationEdits(notify)?.catch(() => { /* Keep pending changes for the next replay. */ }) }
     const replay = () => { void replayArticleEdits(patchOffline, ({ id, patch, queued, notice }) => {
       if (notice && !queued && patch.read === false && selectedIdRef.current === id) manuallyUnreadId.current = id
       updateEntry(id, { ...patch, ...queued })
       if (!queued && patch.lastReadAt && patch.readingPosition !== undefined) rememberPosition(id, patch.readingPosition, patch.lastReadAt)
       if (notice) notify(notice)
     })?.catch(() => { /* The pending edit remains in IndexedDB. */ }) }
-    replay()
-    const timer = setInterval(() => { if (!document.hidden) replay() }, 15000)
-    window.addEventListener('online', replay)
-    window.addEventListener('focus', replay)
+    const reconnect = () => { replay(); replayNotes() }
+    reconnect()
+    const timer = setInterval(() => { if (!document.hidden) reconnect() }, 15000)
+    window.addEventListener('online', reconnect)
+    window.addEventListener('focus', reconnect)
     window.addEventListener('paper-offline-edits', replay)
+    window.addEventListener(annotationQueueEvent, replayNotes)
     return () => {
       clearInterval(timer)
-      window.removeEventListener('online', replay)
-      window.removeEventListener('focus', replay)
+      window.removeEventListener('online', reconnect)
+      window.removeEventListener('focus', reconnect)
       window.removeEventListener('paper-offline-edits', replay)
+      window.removeEventListener(annotationQueueEvent, replayNotes)
     }
   }, [notify, updateEntry])
 
@@ -1927,6 +1935,7 @@ function Reader() {
           ref={articleRef}
           active={view === 'reader' && mobilePane === 'article'}
           entry={selected}
+          annotationId={annotationId}
           showPlayers={!refreshOffline || offlineMedia?.id === selected.id}
           feedIconUrl={feedIcons.get(selected.feedId) || ''}
           onBack={closeEntry}
@@ -2028,7 +2037,7 @@ function Reader() {
       </Modal>}
       {overlays.help === 'shortcuts' && <ShortcutHelp onSearchHelp={() => setOverlays({ ...closedOverlays, help: 'search' })} onClose={() => setOverlays(closedOverlays)} />}
       {entryContext && <EntryContextMenu key={entryContext.entry.id} state={entryContext} unsubscribeAvailable={Boolean(organization?.capabilities.unsubscribe && uniqueFeeds(navigation).some(feed => feed.id === entryContext.entry.feedId))} relativeAvailable={libraryMode === 'stream' && online} onClose={() => setEntryContext(null)} onOpen={() => { setEntryContext(null); openEntry(entryContext.entry) }} onCopyUrl={() => { void copyArticleUrl(entryContext.entry); setEntryContext(null) }} onToggleRead={() => { const entry = entryContext.entry; setEntryContext(null); void setEntryState(entry, entry.read ? 'unread' : 'read') }} onToggleStar={() => { const entry = entryContext.entry; setEntryContext(null); void setEntryState(entry, entry.starred ? 'unstar' : 'star') }} onReport={() => { setReportEntry(entryContext.entry); setEntryContext(null) }} onMarkAbove={() => void markRelativeRead(entryContext.entry, 'above')} onMarkBelow={() => void markRelativeRead(entryContext.entry, 'below')} onUnsubscribe={() => void unsubscribeFeed({ id: entryContext.entry.feedId, title: entryContext.entry.feedTitle })} />}
-      {online && selectionContext && selectionContext.entryId === selectedId && (selectionContext.save || status.kirbyConfigured || status.discussionConfigured) && <SelectionContextMenu state={selectionContext} kirbyConfigured={status.kirbyConfigured} discussionConfigured={status.discussionConfigured} onClose={() => setSelectionContext(null)} onCreate={() => void createKirbyNote(selectionContext.quote)} onDiscuss={() => { if (!status.discussionConfigured) return notify('Article discussion is not configured'); if (selected) setDiscussionTarget({ entry: selected, quote: selectionContext.quote }); setSelectionContext(null) }} />}
+      {selectionContext && selectionContext.entryId === selectedId && (selectionContext.save || online && (status.kirbyConfigured || status.discussionConfigured)) && <SelectionContextMenu state={selectionContext} kirbyConfigured={online && status.kirbyConfigured} discussionConfigured={online && status.discussionConfigured} onClose={() => setSelectionContext(null)} onCreate={() => void createKirbyNote(selectionContext.quote)} onDiscuss={() => { if (!status.discussionConfigured) return notify('Article discussion is not configured'); if (selected) setDiscussionTarget({ entry: selected, quote: selectionContext.quote }); setSelectionContext(null) }} />}
       {discussionTarget && <Suspense fallback={null}><ArticleDiscussion key={discussionTarget.entry.id} entry={discussionTarget.entry} initialQuote={discussionTarget.quote} onClose={() => setDiscussionTarget(null)} /></Suspense>}
       {overlays.settings && <ErrorBoundary fallback={<Modal title="Settings" onClose={closeSettings}><p role="alert">Could not open Settings.</p></Modal>}>
         <Settings backend={status.backend} section={settingsSection} setSection={setSettingsSection} initialFeedId={settingsFeedId} initialFeedView={settingsFeedView} navigation={navigation} onChanged={loadNavigation} onFiltersChanged={reloadFilteredLibrary} onFiltersMatching={setFiltersMatching} notify={notify} onConnectionsChanged={loadStatus} onOpenEntry={id => { setOverlays(closedOverlays); void openTopicEntry(id) }} onClose={closeSettings} />
@@ -2264,6 +2273,7 @@ function MobileTabs({ boundaryStore, children }: { boundaryStore: ArticleBoundar
 const ArticleView = forwardRef<HTMLElement, {
   active: boolean
   entry: Entry
+  annotationId?: number
   feedIconUrl: string
   showPlayers: boolean
   onBack: () => void
@@ -2309,12 +2319,28 @@ const ArticleView = forwardRef<HTMLElement, {
   nextTitle: string
   onTextSelected: () => void
   onSelectionContext: (state: SelectionContextState | null) => void
-}>(function ArticleView({ active, entry, feedIconUrl, showPlayers, onBack, backLabel, collectionTitle, actionError, onRetryAction, fullTextError, onSendWebhook, webhookBusy, saveLabel, saveCaption, saveDisabled, online, fullMode, onFullMode, onFeedText, onRefreshText, onOffline, offlineBusy, onRemoveOffline, onPrevious, onNext, onToggleRead, onToggleStar, onSave, onCopyUrl, onFullText, onReport, onDiscuss, discussionConfigured, onKirby, notify, fullTextBusy, onAppearance, onScroll, boundaryStore, navigationBusy, onTouchEnd, previousAvailable, nextAvailable, previousTitle, nextTitle, onSelectionContext, onTextSelected }, ref) {
+}>(function ArticleView({ active, entry, annotationId, feedIconUrl, showPlayers, onBack, backLabel, collectionTitle, actionError, onRetryAction, fullTextError, onSendWebhook, webhookBusy, saveLabel, saveCaption, saveDisabled, online, fullMode, onFullMode, onFeedText, onRefreshText, onOffline, offlineBusy, onRemoveOffline, onPrevious, onNext, onToggleRead, onToggleStar, onSave, onCopyUrl, onFullText, onReport, onDiscuss, discussionConfigured, onKirby, notify, fullTextBusy, onAppearance, onScroll, boundaryStore, navigationBusy, onTouchEnd, previousAvailable, nextAvailable, previousTitle, nextTitle, onSelectionContext, onTextSelected }, ref) {
   const content = useRef<HTMLDivElement>(null)
   const annotations = useAnnotations(online, entry.id)
   const body = entry.fullText ? 'full' : 'feed'
-  const found = usePassageRanges(content, annotations.items, body, entry.contentHtml)
-  const [notesFor, setNotesFor] = useState('')
+  const ranges = usePassageRanges(content, annotations.items, body, entry.contentHtml)
+  const target = annotations.items.find(item => item.id === annotationId)
+  const passageId = target?.parentId ?? annotationId
+  usePassageJump(content, annotationId, passageId === undefined ? undefined : ranges.get(passageId), active)
+  const [notesFor, setNotesFor] = useState<{ entryId: string; annotationId?: number }>()
+  const openedNote = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (!annotationId) openedNote.current = undefined
+    if (active && target && !target.anchor && target.parentId === null && openedNote.current !== target.id) {
+      openedNote.current = target.id
+      setNotesFor({ entryId: target.entryId, annotationId: target.id })
+    }
+  }, [active, annotationId, target])
+  const annotationCount = annotations.items.length
+  const openNotes = () => {
+    annotations.refresh()
+    setNotesFor({ entryId: entry.id })
+  }
   const chrome = useRef<HTMLDivElement>(null)
   const [enlargedImage, setEnlargedImage] = useState<{ src: string; alt: string } | null>(null)
   const [hasSelection, setHasSelection] = useState(false)
@@ -2362,21 +2388,21 @@ const ArticleView = forwardRef<HTMLElement, {
   const articleBody = () => content.current?.querySelector<HTMLElement>('.article-content')
   const selectedPassage = (left: number, top: number) => {
     const quote = content.current && selectedTextWithin(content.current)
-    if (!quote || !online) return false
+    if (!quote) return false
     const root = articleBody()
     const selection = window.getSelection()
     const range = selection?.rangeCount ? selection.getRangeAt(0) : null
     const projection = root && range && root.contains(range.commonAncestorContainer) ? passageText(root) : null
     const position = projection && range && projection.selection(range)
     const anchor = position && projection ? anchorPassage(projection.text, position, body) : null
-    if (!anchor && !onKirby && !discussionConfigured) return false
+    if (!anchor && (!online || !onKirby && !discussionConfigured)) return false
     onSelectionContext({
       entryId: entry.id, quote, left: Math.max(8, Math.min(left, window.innerWidth - 232)),
       top: Math.max(8, Math.min(top, window.innerHeight - 164)),
       save: anchor ? () => {
-        void api.addAnnotation({ entryId: entry.id, anchor }).then(() => {
+        void saveAnnotation(entry, { entryId: entry.id, anchor }).then(() => {
           annotations.refresh()
-          notify('Highlight saved')
+          notify(online ? 'Highlight saved' : 'Highlight saved on this device')
         }).catch(error => notify(error.message))
       } : undefined,
     })
@@ -2396,8 +2422,9 @@ const ArticleView = forwardRef<HTMLElement, {
   return <article className={`article-view kind-${entry.kind}`} tabIndex={-1} ref={ref} onKeyDown={event => {
     if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && selectedPassage(24, 160)) event.preventDefault()
   }}>
-    {notesFor === entry.id && <Suspense fallback={null}><ArticleNotes online={online} key={entry.id} entryId={entry.id} {...annotations} found={found} onKirby={onKirby}
-      passage={() => { const root = articleBody(); return { body, text: root ? passageText(root).text : '' } }} onClose={() => setNotesFor('')} /></Suspense>}
+    {notesFor?.entryId === entry.id && <Suspense fallback={null}><ArticleNotes online={online} key={entry.id} entry={entry} {...annotations} found={ranges}
+      focusId={notesFor.annotationId} onKirby={online ? onKirby : undefined}
+      passage={() => { const root = articleBody(); return { body, text: root ? passageText(root).text : '' } }} onClose={() => setNotesFor(undefined)} /></Suspense>}
     {enlargedImage && <ImageLightbox {...enlargedImage} onClose={() => setEnlargedImage(null)} />}
     <div ref={chrome} className="reader-chrome">
       <div className="reader-toolbar">
@@ -2405,6 +2432,8 @@ const ArticleView = forwardRef<HTMLElement, {
         <div className="reader-actions">
           <button className={entry.starred ? 'active' : ''} onClick={onToggleStar} aria-label={entry.starred ? 'Remove star' : 'Star article'} title={entry.starred ? 'Remove star' : 'Star article'}><Icon name="star" className={entry.starred ? 'filled' : ''} /><span>{entry.starred ? 'Starred' : 'Star'}</span></button>
           <button onClick={onToggleRead} aria-label={entry.read ? 'Mark unread' : 'Mark read'} title={entry.read ? 'Mark unread' : 'Mark read'}><Icon name={entry.read ? 'archive' : 'check'} /><span>{entry.read ? 'Mark unread' : 'Mark read'}</span></button>
+          {(annotationCount > 0 || annotations.issue) && <button className="reader-notes" onClick={openNotes}
+            aria-label={`Article notes (${annotationCount})`} title="Article notes"><Icon name="edit" />{annotationCount}</button>}
           {saveLabel && <button onClick={onSave} disabled={saveDisabled} aria-label={saveLabel} title={saveLabel}><Icon name="bookmark" /><span>{saveCaption}</span></button>}
           {entry.kind === 'article' && <button className={entry.fullText ? 'active' : ''} onClick={onFullText} disabled={fullTextBusy || !online} aria-label={fullTextBusy ? 'Fetching full article' : entry.fullText ? 'Showing full article' : 'Fetch full article'} title={entry.fullText ? 'Showing full article' : 'Fetch full article'}><Icon name="reader" /><span>{fullTextBusy ? 'Fetching...' : entry.fullText ? 'Full text' : 'Full article'}</span></button>}
           <a href={entry.url} target="_blank" rel="noopener noreferrer" aria-label="Open original" title="Open original"><Icon name="external" /><span>Original</span></a>
@@ -2429,11 +2458,10 @@ const ArticleView = forwardRef<HTMLElement, {
           }}>Share article</button>}
           {entry.kind === 'article' && <><button disabled={!entry.fullText || !online} onClick={onFeedText}>Show feed version</button><button disabled={fullTextBusy || !online} onClick={onRefreshText}>Refresh full article</button><label>Full text for this feed<select value={fullMode} onChange={event => onFullMode(event.target.value as FullTextMode)}><option value="auto">Auto</option><option value="always">Always</option><option value="never">Never automatically</option></select></label></>}
           {saveLabel && <button disabled={saveDisabled} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); onSave() }}>{saveLabel}</button>}
-          <button disabled={!online} onClick={event => {
+          <button onClick={event => {
             const details = event.currentTarget.closest('details')
             if (details) { details.open = false; details.querySelector('summary')?.focus() }
-            annotations.refresh()
-            setNotesFor(entry.id)
+            openNotes()
           }}>Article notes</button>
           {onSendWebhook && <button disabled={!online || webhookBusy} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); onSendWebhook() }}>Send to webhook</button>}
           <button onClick={onOffline}>{offlineBusy ? 'Cancel download' : 'Save offline'}</button>
@@ -2446,12 +2474,22 @@ const ArticleView = forwardRef<HTMLElement, {
             if ((!needsConfirmation && navigator.onLine) || window.confirm('Remove this offline copy? Any highlights and notes stay on the server.')) onRemoveOffline()
           }}>Remove offline copy</button>}
         </div></details>
-        {online && hasSelection && <button onPointerDown={event => event.preventDefault()} onClick={() => selectedPassage(24, 160)}>Use selected text</button>}
+        {hasSelection && <button onPointerDown={event => event.preventDefault()} onClick={() => selectedPassage(24, 160)}>Use selected text</button>}
       </div>
     </div>
     {navigationBusy && <div className="article-navigation-status" role="status">Loading article...</div>}
     <div ref={content} className="article-scroll" onScroll={onScroll} onTouchEndCapture={() => onTouchEnd(Boolean(content.current && selectedTextWithin(content.current)))} onTouchCancelCapture={() => onTouchEnd(true)} onContextMenu={openSelectionContext}
-      onClick={event => enlargeImage(event.target)} onKeyDown={event => {
+      onClick={event => {
+        if (enlargeImage(event.target) || window.getSelection()?.isCollapsed === false) return
+        if (!(event.target instanceof Element) || !event.target.closest('.article-content') || event.target.closest('a,button,input,textarea,select,summary')) return
+        const { clientX, clientY } = event
+        for (const [id, range] of ranges) {
+          if ([...range.getClientRects()].some(rect => clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom)) {
+            setNotesFor({ entryId: entry.id, annotationId: id })
+            break
+          }
+        }
+      }} onKeyDown={event => {
         if ((event.key === 'Enter' || event.key === ' ') && enlargeImage(event.target)) event.preventDefault()
       }}>
       <ArticleEdgeZone direction="previous" title={previousTitle} available={previousAvailable} store={boundaryStore} />

@@ -1,6 +1,7 @@
 import { ownerSignedOut } from './offlineAccess'
 import { api, ApiError } from './api'
 import { indexedDatabase } from './indexedDatabase'
+import type { Annotation, NewAnnotation } from '../shared/annotations'
 import type { OfflineEdit, OfflineReceipt } from '../shared/offline'
 import type { Entry } from './types'
 
@@ -8,21 +9,29 @@ interface Confirmed { version: string; edit: OfflineEdit; receipt: OfflineReceip
 interface Pending { key: string; version: string; edit: OfflineEdit; writing?: boolean; confirmed?: Confirmed }
 const storeName = 'edits'
 const openDatabase = indexedDatabase('paper-offline-edits', db => db.createObjectStore(storeName, { keyPath: 'key' }))
+const annotationStore = 'articles'
+const openAnnotationDatabase = indexedDatabase('paper-offline-annotations', db => {
+  db.createObjectStore(annotationStore, { keyPath: 'id' }).createIndex('queued', 'queued')
+})
 let locked = false
 let generation = 0
 export const articleEditsLocked = () => locked || ownerSignedOut()
 
-async function transaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore, done: (result: T) => void) => void): Promise<T> {
-  if (typeof indexedDB === 'undefined') throw new Error('This browser cannot store offline changes.')
-  const db = await openDatabase()
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, mode)
-    let result: T
-    tx.oncomplete = () => resolve(result)
-    tx.onabort = () => reject(tx.error || new Error('Could not store offline changes.'))
-    run(tx.objectStore(storeName), value => { result = value })
-  })
+function transactions(open: () => Promise<IDBDatabase>, name: string) {
+  return async function transaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore, done: (result: T) => void) => void): Promise<T> {
+    if (typeof indexedDB === 'undefined') throw new Error('This browser cannot store offline changes.')
+    const db = await open()
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(name, mode)
+      let result: T
+      tx.oncomplete = () => resolve(result)
+      tx.onabort = () => reject(tx.error || new Error('Could not store offline changes.'))
+      run(tx.objectStore(name), value => { result = value })
+    })
+  }
 }
+const transaction = transactions(openDatabase, storeName)
+const annotationTransaction = transactions(openAnnotationDatabase, annotationStore)
 
 export function lockArticleEdits(value: boolean) {
   if (locked !== value) generation++
@@ -30,7 +39,11 @@ export function lockArticleEdits(value: boolean) {
 }
 
 export async function clearArticleEdits() {
-  if (typeof indexedDB !== 'undefined') await transaction('readwrite', store => { store.clear() })
+  if (typeof indexedDB === 'undefined') return
+  await Promise.all([
+    transaction('readwrite', store => { store.clear() }),
+    annotationTransaction('readwrite', store => { store.clear() }),
+  ])
 }
 
 async function pending() {
@@ -173,4 +186,194 @@ export function replayArticleEdits(patchCopy: (id: string, patch: Partial<Entry>
     }
   }).finally(() => { running = undefined })
   return running
+}
+
+type AnnotationEdit = { kind: 'edit'; id: number; revision: number; note: string }
+  | { kind: 'delete'; id: number; revision: number }
+type AnnotationChange = AnnotationEdit | { kind: 'create'; item: Annotation }
+interface ArticleAnnotations {
+  id: string
+  items: Annotation[]
+  changes: AnnotationChange[]
+  version: number
+  nextId: number
+  aliases: Record<number, number>
+  queued?: 1
+  creating?: boolean
+  issue?: string
+}
+
+export const annotationChangeEvent = 'paper-annotations-changed'
+export const annotationQueueEvent = 'paper-annotations-queued'
+const emptyAnnotations = (id: string): ArticleAnnotations => ({ id, items: [], changes: [], version: 0, nextId: -1, aliases: {} })
+
+function annotationRecord<T>(id: string, mode: IDBTransactionMode, update: (record: ArticleAnnotations, store: IDBObjectStore) => T) {
+  const started = generation
+  let failure: unknown
+  return annotationTransaction<T>(mode, (store, done) => {
+    const read = store.get(id)
+    read.onsuccess = () => {
+      try {
+        if (articleEditsLocked() || generation !== started) throw new Error('Sign in before accessing notes.')
+        done(update(read.result ?? emptyAnnotations(id), store))
+      } catch (error) {
+        failure = error
+        store.transaction.abort()
+      }
+    }
+  }).catch(error => { throw failure ?? error })
+}
+
+function annotationIds(change: AnnotationChange, aliases: Record<number, number>): AnnotationChange {
+  const resolve = (id: number) => aliases[id] ?? id
+  if (change.kind !== 'create') return { ...change, id: resolve(change.id) }
+  const { item } = change
+  return { kind: 'create', item: { ...item, parentId: item.parentId === null ? null : resolve(item.parentId) } }
+}
+
+function applyAnnotationChange(items: Annotation[], change: AnnotationChange): Annotation[] {
+  const item = change.kind === 'create' ? change.item : items.find(item => item.id === change.id)
+  if (!item) return items
+  if (change.kind === 'delete') items = items.filter(row => row.id !== item.id && row.parentId !== item.id)
+  if (item.parentId !== null || change.kind === 'edit') items = items.map(row => {
+    if (row.id === item.parentId) return { ...row, revision: row.revision + 1 }
+    if (change.kind === 'edit' && row.id === item.id) return { ...row, note: change.note, revision: row.revision + 1 }
+    return row
+  })
+  return change.kind === 'create' ? [item, ...items] : items
+}
+
+function annotationView(record: ArticleAnnotations) {
+  const items = record.changes.reduce((items, change) => applyAnnotationChange(items, annotationIds(change, record.aliases)), record.items)
+  return { items, pending: record.changes.length, issue: record.issue }
+}
+
+export function cachedAnnotations(id: string) {
+  return annotationRecord(id, 'readonly', annotationView)
+}
+
+export async function refreshAnnotations(id: string, signal?: AbortSignal) {
+  const started = generation
+  const cached = await annotationRecord(id, 'readonly', record => record).catch(() => undefined)
+  if (articleEditsLocked() || started !== generation) throw new Error('Sign in before accessing notes.')
+  if (cached?.changes.length) return annotationView(cached)
+  const items = await api.annotations(id, signal)
+  signal?.throwIfAborted()
+  if (articleEditsLocked() || started !== generation) throw new Error('Sign in before accessing notes.')
+  if (!cached) return { items, pending: 0, issue: undefined }
+  return annotationRecord(id, 'readwrite', (record, store) => {
+    if (!signal?.aborted && record.version === cached.version && !record.changes.length) {
+      record.items = items
+      record.version++
+      store.put(record)
+    }
+    return annotationView(record)
+  })
+}
+
+async function sendAnnotation(change: AnnotationChange) {
+  if (change.kind === 'edit') { await api.editNote(change.id, change.revision, change.note); return change }
+  if (change.kind === 'delete') { await api.removeAnnotation(change.id, change.revision); return change }
+  const { anchor, note, parentId, entryId } = change.item
+  const { id } = await api.addAnnotation(anchor ? { entryId, anchor } : { entryId, note, parentId: parentId ?? undefined })
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid annotation receipt.')
+  return { kind: 'create', item: { ...change.item, id } } as const
+}
+
+export async function saveAnnotation(entry: Entry, input: NewAnnotation | AnnotationEdit) {
+  if (articleEditsLocked()) throw new Error('Sign in before changing notes.')
+  const anchor = 'anchor' in input ? input.anchor : null
+  const note = 'note' in input ? input.note.trim() : ''
+  if (anchor && (!anchor.quote.exact.trim() || anchor.quote.exact.length > 32000)) throw new Error('Select a passage of up to 32,000 characters.')
+  if ('note' in input && (!note || note.length > 32000)) throw new Error('Enter a note of up to 32,000 characters.')
+  const change = (localId: number): AnnotationChange => 'kind' in input
+    ? input.kind === 'edit' ? { ...input, note } : input
+    : { kind: 'create', item: { id: localId, entryId: entry.id, parentId: 'parentId' in input ? input.parentId ?? null : null, anchor, note,
+      revision: 1, createdAt: new Date().toISOString(), title: entry.title, author: entry.author, url: entry.url,
+      publishedAt: entry.publishedAt, linkNumber: entry.linkNumber ?? 0 } }
+  if (typeof indexedDB === 'undefined' && navigator.onLine) { await sendAnnotation(change(-1)); return }
+  await annotationRecord(entry.id, 'readwrite', (record, store) => {
+    if (record.issue) throw new Error('Review the pending changes in Article notes before making another change.')
+    const next = annotationIds(change(record.nextId), record.aliases)
+    if (next.kind === 'create') record.nextId--
+    else if (!annotationView(record).items.some(item => item.id === next.id && item.revision === next.revision)) {
+      throw new Error('This annotation changed. Reopen it before trying again.')
+    }
+    record.changes.push(next)
+    record.queued = 1
+    store.put(record)
+  })
+  window.dispatchEvent(new Event(annotationChangeEvent))
+  window.dispatchEvent(new Event(annotationQueueEvent))
+}
+
+export async function discardAnnotationChanges(id: string) {
+  await annotationRecord(id, 'readwrite', (record, store) => {
+    if (!record.issue) return
+    store.put({ ...record, changes: [], issue: undefined, queued: undefined, creating: undefined })
+  })
+  window.dispatchEvent(new Event(annotationChangeEvent))
+}
+
+const unknownCreate = 'Paper could not confirm whether your highlight or note was saved. Your pending changes are still on this device.'
+
+export function replayAnnotationEdits(notify: (notice: string) => void) {
+  if (typeof indexedDB === 'undefined' || articleEditsLocked() || !navigator.onLine) return
+  const started = generation
+  const stopped = () => !navigator.onLine || articleEditsLocked() || generation !== started
+  return withReplayLock(async () => {
+    if (stopped()) return
+    const ids = await annotationTransaction<string[]>('readonly', (store, done) => {
+      const read = store.index('queued').getAllKeys(1)
+      read.onsuccess = () => done(read.result as string[])
+    })
+    for (const id of ids) {
+      while (!stopped()) {
+        const { changes: [first], creating, issue, aliases } = await annotationRecord(id, 'readonly', record => record)
+        if (!first || issue || stopped()) break
+        const change = annotationIds(first, aliases)
+        let saved: AnnotationChange | undefined
+        let problem = creating ? unknownCreate : undefined
+        if (!problem) {
+          // A lost POST response is ambiguous. Keep the draft and avoid creating a duplicate.
+          if (change.kind === 'create') {
+            const claimed = await annotationRecord(id, 'readwrite', (record, store) => {
+              if (stopped()) return false
+              store.put({ ...record, creating: true })
+              return true
+            })
+            if (!claimed || articleEditsLocked() || generation !== started) return
+            if (!navigator.onLine) {
+              await annotationRecord(id, 'readwrite', (record, store) => { store.put({ ...record, creating: undefined }) })
+              return
+            }
+          }
+          try { saved = await sendAnnotation(change) }
+          catch (error) {
+            if (error instanceof ApiError && [400, 404, 409].includes(error.status)) {
+              const reason = error.status === 409 && change.kind !== 'create' ? 'This annotation changed elsewhere.' : error.message
+              problem = reason + ' Your pending changes are still on this device.'
+            } else if (change.kind === 'create' && !stopped()) {
+              problem = unknownCreate
+            } else return
+          }
+        }
+        if (articleEditsLocked() || generation !== started) return
+        await annotationRecord(id, 'readwrite', (record, store) => {
+          record.creating = undefined
+          if (saved) {
+            record.items = applyAnnotationChange(record.items, saved)
+            if (first.kind === 'create' && saved.kind === 'create') record.aliases[first.item.id] = saved.item.id
+            record.changes.shift()
+            record.version++
+          }
+          record.issue = problem
+          record.queued = problem || !record.changes.length ? undefined : 1
+          store.put(record)
+        })
+        window.dispatchEvent(new Event(annotationChangeEvent))
+        if (problem) { notify(problem); break }
+      }
+    }
+  })
 }
