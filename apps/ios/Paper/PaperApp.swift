@@ -144,6 +144,8 @@ private struct PaperRoot: View {
                     }
                     .buttonStyle(.borderedProminent)
                     disconnectButton
+                        .buttonStyle(.bordered)
+                        .tint(theme.signal)
                 } else {
                     Button { Task { await signInToServer() } } label: {
                         Text("Connect").foregroundStyle(theme.accentInk)
@@ -169,8 +171,6 @@ private struct PaperRoot: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.bordered)
-        .tint(theme.signal)
     }
 
     @MainActor private func restore() async {
@@ -199,6 +199,7 @@ private struct PaperRoot: View {
                 api.token = nil
                 try SessionKeychain.save(.init(server: api.server.url, token: nil))
                 savedSessionHasToken = false
+                showingNoLoginNote = true
             } else if mode == .deviceFlow, api.token == nil {
                 throw PaperError.expiredSignIn
             }
@@ -261,6 +262,7 @@ private struct PaperRoot: View {
                     try SessionKeychain.save(.init(server: api.server.url, token: nil))
                     savedSessionHasToken = false
                     issue = nil
+                    showingNoLoginNote = true
                 }
             } else if api.token == nil {
                 signOut(message: PaperError.expiredSignIn.localizedDescription)

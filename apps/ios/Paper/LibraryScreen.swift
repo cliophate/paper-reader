@@ -40,7 +40,7 @@ struct LibraryScreen: View {
                         guard !setInitialColumns else { return }
                         setInitialColumns = true
                         columnVisibility = .doubleColumn
-                        splitView?.hide(.primary)
+                        UIView.performWithoutAnimation { splitView?.hide(.primary) }
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
