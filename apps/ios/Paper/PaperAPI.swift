@@ -38,6 +38,7 @@ struct PaperServer {
         }
         parts.path = path
         parts.queryItems = query.isEmpty ? nil : query
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = parts.url else { throw PaperError.invalidServer }
         return url
     }
@@ -267,13 +268,16 @@ struct PaperAPI {
 
         guard let response = raw as? HTTPURLResponse else { throw PaperError.invalidResponse }
         let status = response.statusCode
-        if status == 401, token != nil { throw PaperError.expiredSignIn }
         if status == 304, etag != nil { return (data, response) }
         if (300..<400).contains(status) { throw PaperError.redirect }
         guard (200..<300).contains(status) else {
-            struct ErrorBody: Decodable { let error: String }
-            let message = try? JSONDecoder().decode(ErrorBody.self, from: data).error
-            throw PaperError.server(status, message)
+            struct ErrorBody: Decodable {
+                let error: String
+                let code: String?
+            }
+            let body = try? JSONDecoder().decode(ErrorBody.self, from: data)
+            if status == 401, token != nil, body?.code == "login-required" { throw PaperError.expiredSignIn }
+            throw PaperError.server(status, body?.error)
         }
         return (data, response)
     }

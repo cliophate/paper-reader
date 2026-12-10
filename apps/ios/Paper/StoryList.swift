@@ -16,8 +16,8 @@ struct StoryList: View {
     let title: String
     @Binding var selection: String?
     @Binding var detail: Entry?
-    let onExpired: () -> Void
-    let onUpdate: () async -> Void
+    let onExpired: @MainActor () -> Void
+    let onUpdate: @MainActor () async -> Void
 
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 

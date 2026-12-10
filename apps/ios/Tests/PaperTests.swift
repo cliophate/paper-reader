@@ -24,6 +24,12 @@ final class PaperTests: XCTestCase {
         XCTAssertThrowsError(try PaperServer("https://owner@paper.example.org"))
     }
 
+    func testEntryQueryPreservesPlusCharacters() throws {
+        let server = try PaperServer("https://paper.example.org")
+        let url = try server.endpoint("/api/entries", query: Stream.feed("feed/a+b").query)
+        XCTAssertTrue(url.absoluteString.contains("id=feed/a%2Bb"))
+    }
+
     func testCallbackRequiresMatchingStateAndDestination() throws {
         let code = String(repeating: "a", count: 43)
         let callback = try XCTUnwrap(URL(string: "\(DeviceSignIn.redirectURI)?code=\(code)&state=fixture"))

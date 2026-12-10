@@ -9,8 +9,8 @@ struct LibraryScreen: View {
     @State private var detail: Entry?
 
     let model: LibraryModel
-    let showSettings: () -> Void
-    let onExpired: () -> Void
+    let showSettings: @MainActor () -> Void
+    let onExpired: @MainActor () -> Void
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {

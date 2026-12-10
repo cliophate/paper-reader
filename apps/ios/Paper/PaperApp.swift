@@ -165,7 +165,7 @@ private struct PaperRoot: View {
 
             let url = try server.authorizationURL(request.authorizeUrl)
             let callback = try await webAuthentication.authenticate(
-                using: url, callback: .customScheme(DeviceSignIn.scheme)
+                using: url, callback: .customScheme(DeviceSignIn.scheme), additionalHeaderFields: [:]
             )
             let code = try DeviceSignIn.code(from: callback, state: state)
             let credential = try await api.exchange(code: code, verifier: verifier)
@@ -200,7 +200,7 @@ private struct PaperRoot: View {
         }
     }
 
-    private func libraryView(model: LibraryModel, showSettings: @escaping () -> Void) -> some View {
+    private func libraryView(model: LibraryModel, showSettings: @escaping @MainActor () -> Void) -> some View {
         LibraryScreen(model: model, showSettings: showSettings) {
             if library === model {
                 signOut(message: PaperError.expiredSignIn.localizedDescription)
@@ -216,20 +216,20 @@ final class LibraryModel {
     private(set) var navigation: NavigationSnapshot?
     private(set) var navigationError: String?
     private var etag: String?
-    private var isRefreshing = false
+    @ObservationIgnored private var refreshID = UUID()
 
     init(api: PaperAPI, status: ServerStatus) {
         self.api = api
         self.status = status
     }
 
-    func refresh(onExpired: () -> Void) async {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
+    func refresh(onExpired: @MainActor () -> Void) async {
+        let id = UUID()
+        refreshID = id
         do {
             let result = try await api.navigation(etag: etag)
             try Task.checkCancellation()
+            guard refreshID == id else { return }
             if case let .updated(navigation, etag) = result {
                 self.navigation = navigation
                 self.etag = etag
@@ -240,7 +240,7 @@ final class LibraryModel {
         } catch is CancellationError {
             return
         } catch {
-            navigationError = error.localizedDescription
+            if refreshID == id { navigationError = error.localizedDescription }
         }
     }
 }
