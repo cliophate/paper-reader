@@ -19,6 +19,8 @@ struct ReaderWebView: UIViewRepresentable {
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.isOpaque = false
         view.allowsLinkPreview = false
+        view.scrollView.topEdgeEffect.style = .hard
+        view.scrollView.bottomEdgeEffect.style = .hard
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.accessibilityIdentifier = "article-web-view"
@@ -95,7 +97,7 @@ struct ReaderWebView: UIViewRepresentable {
         }
 
         func webView(
-            _ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo
+            _ webView: WKWebView, contextMenuConfigurationFor elementInfo: WKContextMenuElementInfo
         ) async -> UIContextMenuConfiguration? {
             nil
         }
