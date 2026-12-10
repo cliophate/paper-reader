@@ -95,6 +95,51 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(entry.starred)
     }
 
+    @MainActor
+    func testReaderEscapesMetadataAndKeepsArticleMarkup() throws {
+        let data = Data("""
+        {
+          "id": "test", "feedId": "test", "feedTitle": "A < B",
+          "feedUrl": "https://example.org/feed",
+          "title": "A & B < C", "excerpt": "",
+          "author": "Alex's & Jo", "url": "https://example.org/?a=1&b=2",
+          "timestamp": 1789041600000, "read": false, "starred": false,
+          "readingMinutes": 8, "contentHtml": "<p>Synthetic article</p>",
+          "labels": [{"title": "<Charts>"}]
+        }
+        """.utf8)
+        let article = try JSONDecoder().decode(Article.self, from: data)
+        let html = ReaderTemplate.render(article, theme: .light)
+
+        XCTAssertTrue(html.contains("<h1>A &amp; B &lt; C</h1>"))
+        XCTAssertTrue(html.contains("A &lt; B"))
+        XCTAssertTrue(html.contains("Alex&#39;s &amp; Jo"))
+        XCTAssertTrue(html.contains("?a=1&amp;b=2"))
+        XCTAssertTrue(html.contains("<li>&lt;Charts&gt;</li>"))
+        XCTAssertTrue(html.contains("<article><p>Synthetic article</p></article>"))
+    }
+
+    @MainActor
+    func testReaderContentPolicyAndThemeVariables() throws {
+        struct Item: Decodable { let entry: Article }
+        let article: Item = try fixture("article-harbor")
+        for (theme, paper, ink) in [
+            (PaperTheme.light, "#ffffff", "#191918"),
+            (.dark, "#232321", "#f1f0eb"),
+            (.black, "#111110", "#f1f0eb")
+        ] {
+            let html = ReaderTemplate.render(article.entry, theme: theme)
+            XCTAssertTrue(html.contains("http-equiv=\"Content-Security-Policy\""))
+            XCTAssertTrue(html.contains("default-src 'none'; script-src 'none'"))
+            XCTAssertTrue(html.contains("style-src 'nonce-"))
+            XCTAssertTrue(html.contains("<style nonce=\""))
+            XCTAssertTrue(html.contains("img-src https:; media-src https:; font-src paper-reader:"))
+            XCTAssertTrue(html.contains("form-action 'none'"))
+            XCTAssertTrue(html.contains("--paper: \(paper);"))
+            XCTAssertTrue(html.contains("--ink: \(ink);"))
+        }
+    }
+
     private func fixture<T: Decodable>(_ name: String) throws -> T {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json"))
         return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))

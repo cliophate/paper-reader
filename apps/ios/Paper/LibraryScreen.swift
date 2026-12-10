@@ -7,8 +7,8 @@ struct LibraryScreen: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var setInitialColumns = false
     @State private var compactColumn: NavigationSplitViewColumn = .content
-    @State private var selectedEntry: String?
-    @State private var detail: Entry?
+    @State private var stories = StoryListModel()
+    @State private var visibilityBeforeFocus: NavigationSplitViewVisibility?
 
     let model: LibraryModel
     let showSettings: @MainActor () -> Void
@@ -21,15 +21,15 @@ struct LibraryScreen: View {
     }
 
     private func library(width: CGFloat) -> some View {
-        NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
+        let active = stream ?? .all
+        let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines))
+        return NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
         } content: {
-            let active = stream ?? .all
             StoryList(
-                api: model.api, stream: active,
+                stories: stories, api: model.api, filter: filter,
                 title: model.navigation?.title(for: active) ?? "All",
-                selection: $selectedEntry, detail: $detail,
                 onExpired: onExpired, onUpdate: refresh
             )
             .id(active)
@@ -57,7 +57,7 @@ struct LibraryScreen: View {
                 }
             }
         } detail: {
-            detailColumn
+            detailColumn(filter: filter)
                 .onGeometryChange(for: Bool.self) { $0.size.width > 0 && width < 900 } action: { hasLayout in
                     guard hasLayout, !setInitialColumns else { return }
                     setInitialColumns = true
@@ -67,12 +67,27 @@ struct LibraryScreen: View {
         .navigationSplitViewStyle(.balanced)
         .background(theme.bg.ignoresSafeArea())
         .onChange(of: stream) {
-            selectedEntry = nil
-            detail = nil
+            stories.search = ""
+            stories.selection = nil
             compactColumn = .content
             if width < 900 { columnVisibility = .doubleColumn }
         }
+        .onChange(of: columnVisibility) {
+            if columnVisibility != .detailOnly { visibilityBeforeFocus = nil }
+        }
+        .onChange(of: stories.selection) {
+            if stories.selection == nil, visibilityBeforeFocus != nil { toggleFocus() }
+        }
+        .task(id: filter) { await stories.reset(to: filter, api: model.api, onExpired: onExpired) }
         .task { await refresh() }
+        .alert("Article update failed", isPresented: Binding(
+            get: { stories.actionIssue != nil },
+            set: { if !$0 { stories.actionIssue = nil } }
+        )) {
+            Button("OK") { stories.actionIssue = nil }
+        } message: {
+            Text(stories.actionIssue ?? "")
+        }
     }
 
     private var sidebar: some View {
@@ -183,28 +198,15 @@ struct LibraryScreen: View {
         .listRowBackground(stream == destination ? theme.selected : theme.panel)
     }
 
-    private var detailColumn: some View {
+    private func detailColumn(filter: StoryFilter) -> some View {
         Group {
-            if let detail {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(detail.feedTitle)
-                            .font(.inter(13, .semibold, relativeTo: .subheadline))
-                            .foregroundStyle(theme.muted)
-                        Text(detail.headline)
-                            .font(.literata(30))
-                            .accessibilityAddTraits(.isHeader)
-                        if !detail.excerpt.isEmpty {
-                            Text(detail.excerpt)
-                                .font(.literata(18, relativeTo: .body))
-                        }
-                    }
-                    .foregroundStyle(theme.ink)
-                    .frame(maxWidth: 540, alignment: .leading)
-                    .padding(28)
-                    .frame(maxWidth: .infinity)
-                }
-                .scrollEdgeEffectStyle(.hard, for: .all)
+            if let entry = stories.selected {
+                ArticleReader(
+                    entry: entry, api: model.api, stories: stories, filter: filter,
+                    focused: visibilityBeforeFocus != nil, toggleFocus: toggleFocus,
+                    onExpired: onExpired, onUpdate: refresh
+                )
+                .id(entry.id)
             } else {
                 ContentUnavailableView("Select an article", systemImage: "doc.text")
                     .font(.inter(16))
@@ -215,6 +217,16 @@ struct LibraryScreen: View {
         .background(theme.panelStrong.ignoresSafeArea())
         .navigationTitle("Article")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func toggleFocus() {
+        if let previous = visibilityBeforeFocus {
+            visibilityBeforeFocus = nil
+            columnVisibility = previous
+        } else {
+            visibilityBeforeFocus = columnVisibility
+            columnVisibility = .detailOnly
+        }
     }
 
     private func refresh() async {

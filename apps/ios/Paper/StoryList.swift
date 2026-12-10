@@ -2,28 +2,17 @@ import SwiftUI
 
 struct StoryList: View {
     @Environment(\.paperTheme) private var theme
-    @State private var search = ""
-    @State private var entries: [Entry] = []
-    @State private var continuation = ""
-    @State private var loading = true
-    @State private var loadID = UUID()
-    @State private var issue: String?
-    @State private var actionIssue: String?
-    @State private var updating = false
+    @Bindable var stories: StoryListModel
 
     let api: PaperAPI
-    let stream: Stream
+    let filter: StoryFilter
     let title: String
-    @Binding var selection: String?
-    @Binding var detail: Entry?
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
 
-    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
-
     var body: some View {
-        List(selection: $selection) {
-            ForEach(entries) { entry in
+        List(selection: $stories.selection) {
+            ForEach(stories.entries) { entry in
                 NavigationLink(value: entry.id) {
                     StoryRow(entry: entry)
                         .padding(.horizontal, 16)
@@ -31,44 +20,44 @@ struct StoryList: View {
                 }
                 .listRowInsets(.init())
                 .listRowSeparatorTint(theme.line)
-                .listRowBackground(rowBackground(selected: selection == entry.id))
+                .listRowBackground(rowBackground(selected: stories.selection == entry.id))
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                     Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "circle.fill" : "checkmark") {
                         Task { await update(entry, operation: entry.read ? .unread : .read) }
                     }
                     .tint(PaperTheme.readAction)
-                    .disabled(updating)
+                    .disabled(stories.updating.contains(entry.id))
                 }
                 .swipeActions(allowsFullSwipe: false) {
                     Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.slash" : "star") {
                         Task { await update(entry, operation: entry.starred ? .unstar : .star) }
                     }
                     .tint(theme.starAction)
-                    .disabled(updating)
+                    .disabled(stories.updating.contains(entry.id))
                 }
             }
 
-            if loading {
+            if stories.loading {
                 ProgressView("Loading articles")
                     .listRowBackground(theme.panel)
-            } else if let issue {
+            } else if let issue = stories.issue {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(issue).foregroundStyle(theme.signal)
                     Button("Retry") { Task { await load(replacing: true) } }
                 }
                 .listRowBackground(theme.panel)
-            } else if !continuation.isEmpty {
+            } else if stories.hasMore {
                 Button("Load more") { Task { await load(replacing: false) } }
-                    .disabled(updating)
+                    .disabled(stories.loading)
                     .listRowBackground(theme.panel)
             }
         }
         .overlay {
-            if entries.isEmpty && !loading && issue == nil {
-                if query.isEmpty {
+            if stories.entries.isEmpty && !stories.loading && stories.issue == nil {
+                if filter.query.isEmpty {
                     ContentUnavailableView("No articles", systemImage: "tray")
                 } else {
-                    ContentUnavailableView.search(text: query)
+                    ContentUnavailableView.search(text: filter.query)
                 }
             }
         }
@@ -90,28 +79,11 @@ struct StoryList: View {
                 Button("Refresh articles", systemImage: "arrow.clockwise") {
                     Task { await load(replacing: true) }
                 }
-                .disabled(loading || updating)
+                .disabled(stories.loading)
             }
         }
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search articles")
-        .onChange(of: selection) {
-            detail = entries.first { $0.id == selection }
-        }
-        .task(id: query) {
-            entries = []
-            continuation = ""
-            selection = nil
-            await load(replacing: true, debounce: !query.isEmpty)
-        }
+        .searchable(text: $stories.search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search articles")
         .refreshable { await load(replacing: true) }
-        .alert("Article update failed", isPresented: Binding(
-            get: { actionIssue != nil },
-            set: { if !$0 { actionIssue = nil } }
-        )) {
-            Button("OK") { actionIssue = nil }
-        } message: {
-            Text(actionIssue ?? "")
-        }
     }
 
     private func rowBackground(selected: Bool) -> some View {
@@ -121,30 +93,84 @@ struct StoryList: View {
             }
     }
 
-    private func load(replacing: Bool, debounce: Bool = false) async {
-        if !replacing && (loading || continuation.isEmpty) { return }
+    private func load(replacing: Bool) async {
+        await stories.load(api: api, filter: filter, replacing: replacing, onExpired: onExpired)
+    }
+
+    private func update(_ entry: Entry, operation: ArticleOperation) async {
+        if await stories.update(entry.id, operation: operation, api: api, onExpired: onExpired) {
+            await load(replacing: true)
+            await onUpdate()
+        }
+    }
+}
+
+struct StoryFilter: Equatable {
+    let stream: Stream
+    let query: String
+}
+
+@Observable @MainActor
+final class StoryListModel {
+    var search = ""
+    var selection: String?
+    var actionIssue: String?
+    private(set) var entries: [Entry] = []
+    private(set) var loading = true
+    private(set) var issue: String?
+    private(set) var updating: Set<String> = []
+    private var continuation = ""
+    private var filter: StoryFilter?
+    private var loadID = UUID()
+    private var changesDuringLoad: [String: [ArticleOperation]] = [:]
+
+    var selected: Entry? { entries.first { $0.id == selection } }
+    var hasMore: Bool { !continuation.isEmpty }
+    var hasPrevious: Bool { selectedIndex.map { $0 > 0 } ?? false }
+    var hasNext: Bool { selectedIndex.map { $0 + 1 < entries.count || hasMore } ?? false }
+
+    private var selectedIndex: Int? { entries.firstIndex { $0.id == selection } }
+
+    func reset(to filter: StoryFilter, api: PaperAPI, onExpired: @MainActor () -> Void) async {
+        self.filter = filter
+        entries = []
+        continuation = ""
+        selection = nil
+        await load(api: api, filter: filter, replacing: true, debounce: !filter.query.isEmpty, onExpired: onExpired)
+    }
+
+    func load(
+        api: PaperAPI, filter: StoryFilter, replacing: Bool, debounce: Bool = false,
+        onExpired: @MainActor () -> Void
+    ) async {
+        guard self.filter == filter, replacing || (!loading && hasMore) else { return }
         let id = UUID()
-        let currentQuery = query
         loadID = id
+        changesDuringLoad = [:]
         issue = nil
         loading = true
-        defer { if loadID == id { loading = false } }
+        defer {
+            if loadID == id {
+                loading = false
+                changesDuringLoad = [:]
+            }
+        }
 
         do {
             if debounce { try await Task.sleep(for: .milliseconds(250)) }
-            let page = try await api.entries(in: stream, matching: currentQuery, after: replacing ? "" : continuation)
+            let page = try await api.entries(in: filter.stream, matching: filter.query, after: replacing ? "" : continuation)
             try Task.checkCancellation()
-            guard loadID == id, query == currentQuery else { return }
+            guard loadID == id else { return }
             if replacing { entries = [] }
             var known = Set(entries.map(\.id))
-            entries += page.items.filter { known.insert($0.id).inserted }
-            continuation = page.continuation
-            if let selection {
-                detail = entries.first { $0.id == selection }
-                if detail == nil { self.selection = nil }
+            for var entry in page.items where known.insert(entry.id).inserted {
+                for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
+                entries.append(entry)
             }
+            continuation = page.continuation
+            if selection != nil && selected == nil { selection = nil }
         } catch PaperError.expiredSignIn {
-            onExpired()
+            if !Task.isCancelled { onExpired() }
         } catch is CancellationError {
             return
         } catch {
@@ -152,20 +178,47 @@ struct StoryList: View {
         }
     }
 
-    private func update(_ entry: Entry, operation: ArticleOperation) async {
-        guard !updating else { return }
-        updating = true
-        defer { updating = false }
+    func move(
+        by step: Int, api: PaperAPI, filter: StoryFilter, onExpired: @MainActor () -> Void
+    ) async {
+        guard let selection, let index = selectedIndex else { return }
+        if step > 0, index + step == entries.count, hasMore {
+            await load(api: api, filter: filter, replacing: false, onExpired: onExpired)
+        }
+        guard self.selection == selection, let index = selectedIndex, entries.indices.contains(index + step) else { return }
+        self.selection = entries[index + step].id
+    }
+
+    func update(
+        _ id: String, operation: ArticleOperation, api: PaperAPI, onExpired: @MainActor () -> Void
+    ) async -> Bool {
+        guard updating.insert(id).inserted else { return false }
+        defer { updating.remove(id) }
         do {
-            try await api.update(entry.id, operation: operation)
-            await load(replacing: true)
-            await onUpdate()
+            try await api.update(id, operation: operation)
+            if let index = entries.firstIndex(where: { $0.id == id }) {
+                entries[index].apply(operation)
+            }
+            if loading { changesDuringLoad[id, default: []].append(operation) }
+            return true
         } catch PaperError.expiredSignIn {
-            onExpired()
+            if !Task.isCancelled { onExpired() }
         } catch is CancellationError {
-            return
+            return false
         } catch {
             actionIssue = error.localizedDescription
+        }
+        return false
+    }
+}
+
+private extension Entry {
+    mutating func apply(_ operation: ArticleOperation) {
+        switch operation {
+        case .read: read = true
+        case .unread: read = false
+        case .star: starred = true
+        case .unstar: starred = false
         }
     }
 }

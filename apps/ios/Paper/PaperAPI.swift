@@ -133,12 +133,47 @@ struct Entry: Decodable, Identifiable {
     let displayTitle: String?
     let excerpt: String
     let timestamp: Int64
-    let read: Bool
-    let starred: Bool
+    var read: Bool
+    var starred: Bool
     let readingMinutes: Int
 
     var headline: String { displayTitle.flatMap { $0.isEmpty ? nil : $0 } ?? title }
     var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
+}
+
+struct Article: Decodable {
+    struct Label: Decodable {
+        let title: String
+    }
+
+    let summary: Entry
+    let author: String
+    let url: String
+    let contentHtml: String
+    let labels: [Label]
+
+    var originalURL: URL? { URL(string: url, encodingInvalidCharacters: false)?.readerLink }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        summary = try Entry(from: decoder)
+        author = try fields.decode(String.self, forKey: .author)
+        url = try fields.decode(String.self, forKey: .url)
+        contentHtml = try fields.decode(String.self, forKey: .contentHtml)
+        labels = try fields.decodeIfPresent([Label].self, forKey: .labels) ?? []
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case author, url, contentHtml, labels
+    }
+}
+
+extension URL {
+    var readerLink: URL? {
+        guard let scheme = scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = host(), !host.isEmpty, user() == nil, password() == nil else { return nil }
+        return self
+    }
 }
 
 struct ServerStatus: Decodable {
@@ -228,6 +263,18 @@ struct PaperAPI {
         return try decode(data)
     }
 
+    func article(_ id: String) async throws -> Article {
+        struct Body: Encodable {
+            let id: String
+        }
+        struct Result: Decodable {
+            let entry: Article
+        }
+        let result: Result = try await post("/api/entries/item", body: Body(id: id))
+        guard result.entry.summary.id == id else { throw PaperError.invalidResponse }
+        return result.entry
+    }
+
     func update(_ id: String, operation: ArticleOperation) async throws {
         struct Body: Encodable {
             let ids: [String]
@@ -256,7 +303,15 @@ struct PaperAPI {
         var request = URLRequest(url: try server.endpoint(path, query: query), timeoutInterval: 25)
         #if DEBUG && targetEnvironment(simulator)
         if let fixtures = Self.simulatorFixtures {
-            guard let fixture = fixtures[path],
+            let fixtureKey = if path == "/api/entries/item",
+                                let body,
+                                let request = try? JSONDecoder().decode([String: String].self, from: body),
+                                let id = request["id"] {
+                "\(path):\(id)"
+            } else {
+                path
+            }
+            guard let fixture = fixtures[fixtureKey],
                   let url = request.url,
                   let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
                 throw PaperError.invalidResponse

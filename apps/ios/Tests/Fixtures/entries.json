@@ -18,6 +18,25 @@
       "starred": true,
       "readingMinutes": 8,
       "kind": "article"
+    },
+    {
+      "id": "synthetic-entry-11",
+      "feedId": "local:feed:7",
+      "feedTitle": "Field Notes",
+      "feedUrl": "https://notes.example.org/feed",
+      "title": "Tide tables for the harbor",
+      "displayTitle": "Tide tables for the harbor",
+      "author": "Alex Example",
+      "url": "https://notes.example.org/tides",
+      "excerpt": "The new tables cover both channels.",
+      "thumbnailUrl": "",
+      "contentHtml": "",
+      "publishedAt": "2026-09-10T12:00:00.000Z",
+      "timestamp": 1789041600000,
+      "read": true,
+      "starred": false,
+      "readingMinutes": 8,
+      "kind": "article"
     }
   ],
   "continuation": "newest|fixture-cursor",

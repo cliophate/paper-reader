@@ -7,7 +7,10 @@ final class LibraryLayoutTests: XCTestCase {
         let fixtures = [
             "/api/status": #"{"apiVersion":1,"auth":{"enabled":false,"bearerTokens":true,"pkceDeviceFlow":true}}"#,
             "/api/navigation": try fixture("navigation"),
-            "/api/entries": try fixture("entries")
+            "/api/entries": try fixture("entries"),
+            "/api/entries/item:synthetic-entry-12": try fixture("article-harbor"),
+            "/api/entries/item:synthetic-entry-11": try fixture("article-tides"),
+            "/api/entries/state": #"{"ok":true}"#
         ]
         let fixtureJSON = String(decoding: try JSONEncoder().encode(fixtures), as: UTF8.self)
         let app = XCUIApplication()
@@ -48,6 +51,8 @@ final class LibraryLayoutTests: XCTestCase {
         settings.tap()
         XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Disconnect"].exists)
+        app.buttons["Done"].tap()
+        try await verifyReader(in: app, orientation: "Portrait", appearance: "Black")
 
         app.terminate()
         app.launchArguments = ["-appearance", "Light"]
@@ -55,6 +60,51 @@ final class LibraryLayoutTests: XCTestCase {
         app.launch()
         try await verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: "Light")
         XCTAssertFalse(note.exists)
+        try await verifyReader(in: app, orientation: "Landscape", appearance: "Light")
+    }
+
+    @MainActor
+    private func verifyReader(in app: XCUIApplication, orientation: String, appearance: String) async throws {
+        let story = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
+        story.tap()
+
+        let web = app.webViews.firstMatch
+        let headline = web.staticTexts["A map of the harbor"]
+        XCTAssertTrue(headline.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
+
+        let readStory = app.buttons.matching(NSPredicate(format:
+            "label BEGINSWITH %@ AND label CONTAINS %@", "A map of the harbor", ", Read,")).firstMatch
+        XCTAssertTrue(readStory.waitForExistence(timeout: 10))
+
+        let focus = app.buttons["reader-focus"]
+        XCTAssertTrue(focus.exists)
+        focus.tap()
+        for _ in 0..<20 where story.exists && story.isHittable {
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertFalse(story.exists && story.isHittable, "Focus should hide the article list")
+        XCTAssertTrue(headline.exists)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "iPad mini \(orientation) \(appearance) reader in Focus"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        focus.tap()
+        for _ in 0..<20 where !story.exists || !story.isHittable {
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(story.exists && story.isHittable, "Exiting Focus should restore the article list")
+        XCTAssertTrue(headline.exists)
+        let splitScreenshot = XCTAttachment(screenshot: app.screenshot())
+        splitScreenshot.name = "iPad mini \(orientation) \(appearance) reader beside the list"
+        splitScreenshot.lifetime = .keepAlways
+        add(splitScreenshot)
+
+        app.buttons["Next article"].tap()
+        XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 15))
+        app.buttons["Previous article"].tap()
+        XCTAssertTrue(headline.waitForExistence(timeout: 15))
     }
 
     @MainActor
