@@ -480,8 +480,7 @@ describe('mobile reader switching', () => {
   it('opens the touch context menu and suppresses the following story click', async () => {
     await mount()
     const open = container.querySelectorAll('.story-row')[1].querySelector<HTMLButtonElement>('.story-open')!
-    const press = new MouseEvent('pointerdown', { bubbles: true, clientX: 30, clientY: 40 })
-    Object.defineProperty(press, 'pointerType', { value: 'touch' })
+    const press = new PointerEvent('pointerdown', { bubbles: true, clientX: 30, clientY: 40, pointerType: 'touch', isPrimary: true })
     await act(async () => { open.dispatchEvent(press); await vi.advanceTimersByTimeAsync(450) })
     expect(container.querySelector('[role="menu"]')).not.toBeNull()
     await act(async () => { open.dispatchEvent(new Event('pointerup', { bubbles: true })); open.click() })
@@ -493,11 +492,10 @@ describe('mobile reader switching', () => {
   it.each(['pointermove', 'pointercancel'])('cancels a touch context menu on %s', async type => {
     await mount()
     const open = container.querySelector<HTMLButtonElement>('.story-open')!
-    const press = new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 })
-    Object.defineProperty(press, 'pointerType', { value: 'touch' })
+    const press = new PointerEvent('pointerdown', { bubbles: true, clientX: 30, clientY: 40, pointerType: 'touch', isPrimary: true })
     await act(async () => {
       open.dispatchEvent(press)
-      open.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: 20, clientY: 0 }))
+      open.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 30, clientY: 60 }))
       await vi.advanceTimersByTimeAsync(450)
     })
     expect(container.querySelector('[role="menu"]')).toBeNull()

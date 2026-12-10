@@ -77,6 +77,146 @@ for (const viewport of [{ width: 320, height: 700 }, { width: 820, height: 1180 
   })
 }
 
+test('switches between phone, tablet, and desktop panes at the layout boundaries', async ({ page }) => {
+  const resize = (width: number) => page.setViewportSize({ width, height: 875 })
+  await resize(699)
+  await openReader(page)
+  const sidebar = page.locator('.sidebar')
+  const stories = page.locator('.story-pane')
+  const article = page.locator('.reader-pane')
+  const toggle = page.getByRole('button', { name: 'Toggle sidebar' })
+  await expect(sidebar).toBeHidden()
+  await expect(stories).toBeHidden()
+  await expect(article).toBeVisible()
+  await expect(toggle).toBeHidden()
+
+  for (const width of [700, 1040]) {
+    await resize(width)
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(sidebar).toBeHidden()
+    await expect(stories).toBeVisible()
+    await expect(article).toBeVisible()
+    const listBox = (await stories.boundingBox())!
+    const readerBox = (await article.boundingBox())!
+    expect(listBox.x + listBox.width).toBeCloseTo(readerBox.x, 0)
+    expect(readerBox.x + readerBox.width).toBeCloseTo(width, 0)
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(sidebar).toBeVisible()
+    expect(await article.boundingBox()).toEqual(readerBox)
+    await page.keyboard.press('[')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(sidebar).toBeHidden()
+  }
+
+  const tabs = page.getByRole('navigation', { name: 'Mobile navigation' })
+  await tabs.getByRole('button', { name: 'Sources', exact: true }).click()
+  await expect(sidebar).toBeVisible()
+  await expect(stories).toBeVisible()
+  await expect(article).toBeHidden()
+  const sourceBox = (await sidebar.boundingBox())!
+  expect(sourceBox.x + sourceBox.width).toBeCloseTo((await stories.boundingBox())!.x, 0)
+  await stories.getByRole('button', { name: 'Synthetic article a', exact: true }).click()
+  await expect(article).toBeVisible()
+  await expect(sidebar).toBeHidden()
+
+  await resize(1041)
+  await expect(sidebar).toBeVisible()
+  await expect(stories).toBeVisible()
+  await expect(article).toBeVisible()
+  await toggle.click()
+  await expect(sidebar).toBeHidden()
+  await page.keyboard.press('[')
+  await expect(sidebar).toBeVisible()
+})
+
+test('touch swipes change row state without opening the article', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 875 })
+  await openReader(page)
+  await page.getByRole('button', { name: 'Stories', exact: true }).click()
+  const row = page.locator('.story-row').filter({ hasText: 'Synthetic article a' })
+  await expect(row).toHaveClass(/\bread\b/)
+  const y = Math.round((await row.boundingBox())!.y + 22)
+  const swipe = async (x: number, endX: number, endY = y, cancelled = false) => {
+    const touch = { pointerId: 1, pointerType: 'touch', isPrimary: true, clientY: y, bubbles: true }
+    await row.dispatchEvent('pointerdown', { ...touch, clientX: x })
+    await row.dispatchEvent('pointermove', { ...touch, clientX: endX, clientY: endY })
+    await row.dispatchEvent(cancelled ? 'pointercancel' : 'pointerup', { ...touch, clientX: endX, clientY: endY })
+  }
+  await swipe(23, 135)
+  await swipe(393 - 23, 260)
+  await swipe(100, 145)
+  await swipe(100, 190, y + 100)
+  await swipe(100, 190, y, true)
+  await expect(row).toHaveClass(/\bread\b/)
+  await expect(row.locator('.story-meta .filled')).toHaveCount(0)
+  await swipe(100, 190)
+  await expect(row).not.toHaveClass(/\bread\b/)
+  await swipe(190, 100)
+  await expect(row.locator('.story-meta .filled')).toBeVisible()
+  await row.dispatchEvent('click', { detail: 1 })
+  await expect(page.locator('.reader-pane')).toBeHidden()
+  await row.getByRole('button', { name: 'Synthetic article a', exact: true }).press('Enter')
+  await expect(page.locator('.reader-pane')).toBeVisible()
+})
+
+test('shares the article title and URL and ignores a cancelled share', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'share', { value: async (data: ShareData) => {
+    document.documentElement.dataset.shared = JSON.stringify(data)
+    throw new DOMException('Share cancelled', 'AbortError')
+  } }))
+  await openReader(page)
+  await page.getByText('Article options', { exact: true }).click()
+  await page.getByRole('button', { name: 'Share article' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-shared', JSON.stringify({
+    title: 'Synthetic article a', url: 'https://example.test/a',
+  }))
+  await expect(page.locator('.toast')).toHaveCount(0)
+})
+
+test('enlarges article images and keeps linked images navigable', async ({ page }) => {
+  const photo = 'https://example.test/photo.svg'
+  const lead = 'https://example.test/lead.svg'
+  await page.route('https://example.test/*.svg', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="160"/>',
+  }))
+  await openReader(page, false, false, {
+    thumbnailUrl: lead,
+    contentHtml: `<p>Intro</p><img src="${photo}" alt="Diagram"><a href="https://example.test/original"><img src="${photo}" alt="Linked diagram"></a>`,
+  })
+  const dialog = page.getByRole('dialog', { name: 'Article image' })
+  const image = page.getByRole('button', { name: 'Enlarge image: Diagram' })
+  await image.press('Enter')
+  await expect(dialog.getByAltText('Diagram')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(image).toBeFocused()
+
+  await page.getByRole('button', { name: 'Enlarge image', exact: true }).click()
+  await expect(dialog.locator('img')).toHaveAttribute('src', lead)
+  await dialog.getByRole('button', { name: 'Close image' }).click()
+  await expect(dialog).toHaveCount(0)
+  await image.click()
+  await page.mouse.click(5, 5)
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Linked diagram' })).toHaveAttribute('href', 'https://example.test/original')
+  await expect(page.getByAltText('Linked diagram')).not.toHaveAttribute('data-enlarge')
+})
+
+test('keeps wide tables scrollable inside the phone reader', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 })
+  await openReader(page, false, false, {
+    contentHtml: `<table><tr>${Array.from({ length: 20 }, (_, i) => `<td>Column ${i}</td>`).join('')}</tr></table>`,
+  })
+  const widths = await page.locator('.article-content table').evaluate(table => {
+    table.scrollLeft = 100
+    const scroll = table.closest('.article-scroll')!
+    return { left: table.scrollLeft, reader: scroll.clientWidth, content: scroll.scrollWidth }
+  })
+  expect(widths.left).toBeGreaterThan(0)
+  expect(widths.content).toBe(widths.reader)
+})
+
 test('switches automatic full-text requests when moving to the next article', async ({ page }) => {
   await page.addInitScript(() => {
     const fetch = window.fetch
@@ -297,6 +437,38 @@ test('keeps the desktop toolbar in the normal layout', async ({ page }) => {
   expect(scroll!.y).toBeCloseTo(controls!.y + controls!.height, 0)
   await scrollTo(page, 240)
   await expect(hidden(page)).toHaveCount(0)
+})
+
+test('keeps the article beside discussion at 1280px', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await openReader(page)
+  await page.route('**/api/status', route => route.fulfill({ json: { backend: 'freshrss', backendInstance: 'fixture', discussionConfigured: true, sync: { lastCompletedAt: null } } }))
+  await page.route('**/api/discussion?entryId=a', route => route.fulfill({ json: {
+    enabled: true, discussion: { messages: [], source: { kind: 'feed', paragraphs: [] } },
+  } }))
+  await page.reload()
+  await page.getByRole('button', { name: 'Discuss article' }).click()
+  const discussion = page.getByRole('dialog', { name: 'Article discussion' })
+  const article = page.locator('.reader-pane')
+  await expect(discussion).toBeVisible()
+  const readerBox = (await article.boundingBox())!
+  expect(readerBox.x + readerBox.width).toBeCloseTo((await discussion.boundingBox())!.x, 0)
+  await page.setViewportSize({ width: 1279, height: 900 })
+  await expect.poll(() => discussion.boundingBox().then(box => box?.x)).toBe(0)
+})
+
+test('tracks article reading progress without counting the mobile edge zones', async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 1180 })
+  await openReader(page)
+  const chrome = page.locator('.reader-chrome')
+  const progress = () => chrome.evaluate(el => Number((el as HTMLElement).style.getPropertyValue('--reading-progress')))
+  await expect.poll(progress).toBeCloseTo(0)
+  expect(await chrome.evaluate(el => getComputedStyle(el, '::after').height)).toBe('2px')
+  const halfway = await page.locator('.article-scroll').evaluate(el => 96 + (el.scrollHeight - el.clientHeight - 192) / 2)
+  await scrollTo(page, halfway)
+  await expect.poll(progress).toBeCloseTo(0.5, 2)
+  await page.locator('.article-scroll').evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect.poll(progress).toBe(1)
 })
 
 for (const viewport of [{ width: 820, height: 1180 }, { width: 1024, height: 1366 }, { width: 1180, height: 820 }]) {

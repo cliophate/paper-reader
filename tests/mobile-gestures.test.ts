@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { articleEdgeState, swipeDirection } from '../src/client/mobileGestures'
+import { articleEdgeState, isInsideSwipeArea, swipeDirection } from '../src/client/mobileGestures'
 
 describe('mobile swipe recognition', () => {
   it('recognizes deliberate horizontal swipes', () => {
@@ -15,6 +15,11 @@ describe('mobile swipe recognition', () => {
   it('ignores short and diagonal movement', () => {
     expect(swipeDirection({ x: 10, y: 10 }, { x: 48, y: 12 })).toBeNull()
     expect(swipeDirection({ x: 10, y: 10 }, { x: 90, y: 82 })).toBeNull()
+  })
+
+  it('reserves the outer 24 pixels of either viewport edge', () => {
+    expect([0, 23, 24, 366, 367, 390].map(x => isInsideSwipeArea(x, 390)))
+      .toEqual([false, false, true, true, false, false])
   })
 })
 
