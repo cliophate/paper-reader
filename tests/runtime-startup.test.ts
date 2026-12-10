@@ -9,6 +9,7 @@ import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { acquireStateLock } from '../src/server/state-lock.js'
+import { DATABASE_VERSION } from '../src/server/auth-schema.js'
 
 let directory: string
 const children: ChildProcess[] = []
@@ -322,7 +323,7 @@ it('generates on-demand briefings outside the request and scheduled delivery', a
 
     const db = new DatabaseSync(path.join(directory, 'paper.sqlite'))
     try {
-      expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 36 })
+      expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: DATABASE_VERSION })
       expect(db.prepare('SELECT status, delivered_at FROM briefings WHERE id = ?').get(briefingId)).toMatchObject({ status: 'on-demand', delivered_at: null })
       db.exec("INSERT INTO folders (id, title, position, synced_at) VALUES ('first', 'Writers', 1, ''), ('second', 'Writers', 2, '')")
       const bad = await post(route)
