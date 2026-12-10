@@ -37,24 +37,38 @@ struct StoryList: View {
                 }
             }
 
-            if stories.loading {
-                ProgressView("Loading articles")
-                    .listRowBackground(theme.panel)
-            } else if let issue = stories.issue {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(issue).foregroundStyle(theme.signal)
-                    Button("Retry") { Task { await load(replacing: true) } }
+            if !stories.entries.isEmpty && stories.hasMore {
+                Group {
+                    if stories.loading && !stories.replacing {
+                        ProgressView("Loading more articles")
+                    } else if let issue = stories.issue, !stories.replacing {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(issue).foregroundStyle(theme.signal)
+                            Button("Retry") { Task { await load(replacing: false) } }
+                        }
+                    } else {
+                        Button("Load more") { Task { await load(replacing: false) } }
+                            .disabled(stories.loading)
+                    }
                 }
                 .listRowBackground(theme.panel)
-            } else if stories.hasMore {
-                Button("Load more") { Task { await load(replacing: false) } }
-                    .disabled(stories.loading)
-                    .listRowBackground(theme.panel)
             }
         }
         .overlay {
-            if stories.entries.isEmpty && !stories.loading && stories.issue == nil {
-                if filter.query.isEmpty {
+            if stories.entries.isEmpty {
+                if stories.loading {
+                    ProgressView("Loading articles")
+                        .foregroundStyle(theme.muted)
+                } else if let issue = stories.issue {
+                    ContentUnavailableView {
+                        Label("Could not load articles", systemImage: "tray")
+                    } description: {
+                        Text(issue)
+                    } actions: {
+                        Button("Retry") { Task { await load(replacing: true) } }
+                            .buttonStyle(.bordered)
+                    }
+                } else if filter.query.isEmpty {
                     ContentUnavailableView("No articles", systemImage: "tray")
                 } else {
                     ContentUnavailableView.search(text: filter.query)
@@ -82,7 +96,19 @@ struct StoryList: View {
                 .disabled(stories.loading)
             }
         }
-        .searchable(text: $stories.search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search articles")
+        .searchable(
+            text: $stories.search, isPresented: $stories.searchPresented,
+            placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search articles"
+        )
+        .alert("Could not refresh articles", isPresented: Binding(
+            get: { stories.replacing && !stories.entries.isEmpty && stories.issue != nil },
+            set: { if !$0 { stories.dismissIssue() } }
+        )) {
+            Button("Retry") { Task { await load(replacing: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(stories.issue ?? "")
+        }
         .refreshable { await load(replacing: true) }
     }
 
@@ -113,10 +139,12 @@ struct StoryFilter: Equatable {
 @Observable @MainActor
 final class StoryListModel {
     var search = ""
+    var searchPresented = false
     var selection: String?
     var actionIssue: String?
     private(set) var entries: [Entry] = []
     private(set) var loading = true
+    private(set) var replacing = true
     private(set) var issue: String?
     private(set) var updating: Set<String> = []
     private var continuation = ""
@@ -130,6 +158,8 @@ final class StoryListModel {
     var hasNext: Bool { selectedIndex.map { $0 + 1 < entries.count || hasMore } ?? false }
 
     private var selectedIndex: Int? { entries.firstIndex { $0.id == selection } }
+
+    func dismissIssue() { issue = nil }
 
     func reset(to filter: StoryFilter, api: PaperAPI, onExpired: @MainActor () -> Void) async {
         self.filter = filter
@@ -148,6 +178,7 @@ final class StoryListModel {
         loadID = id
         changesDuringLoad = [:]
         issue = nil
+        self.replacing = replacing
         loading = true
         defer {
             if loadID == id {

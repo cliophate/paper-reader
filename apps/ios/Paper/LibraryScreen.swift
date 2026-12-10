@@ -8,6 +8,7 @@ struct LibraryScreen: View {
     @State private var setInitialColumns = false
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var stories = StoryListModel()
+    @State private var preferences = ReadingPreferences.defaults
     @State private var visibilityBeforeFocus: NavigationSplitViewVisibility?
 
     let model: LibraryModel
@@ -57,7 +58,7 @@ struct LibraryScreen: View {
                 }
             }
         } detail: {
-            detailColumn(filter: filter)
+            detailColumn(filter: filter, narrowWindow: width < 900)
                 .onGeometryChange(for: Bool.self) { $0.size.width > 0 && width < 900 } action: { hasLayout in
                     guard hasLayout, !setInitialColumns else { return }
                     setInitialColumns = true
@@ -80,6 +81,16 @@ struct LibraryScreen: View {
         }
         .task(id: filter) { await stories.reset(to: filter, api: model.api, onExpired: onExpired) }
         .task { await refresh() }
+        .task {
+            do {
+                let loaded = try await model.api.readingPreferences()
+                if !Task.isCancelled { preferences = loaded }
+            } catch PaperError.expiredSignIn {
+                if !Task.isCancelled { onExpired() }
+            } catch {
+                // Older servers can omit shared reading settings.
+            }
+        }
         .alert("Article update failed", isPresented: Binding(
             get: { stories.actionIssue != nil },
             set: { if !$0 { stories.actionIssue = nil } }
@@ -118,7 +129,7 @@ struct LibraryScreen: View {
                             let destination = Stream.category(folder.id)
                             FolderRow(folder: folder) {
                                 sidebarLink(folder.title, to: destination, count: folder.unread,
-                                            indent: folder.feeds.isEmpty ? 0 : 28) {
+                                            indent: 28) {
                                     Image(systemName: "folder")
                                 }
                             } content: {
@@ -170,7 +181,7 @@ struct LibraryScreen: View {
     }
 
     private func feedRow(_ feed: Feed, nested: Bool = false) -> some View {
-        sidebarLink(feed.title, to: .feed(feed.id), count: feed.unread, indent: nested ? 28 : 0) {
+        sidebarLink(feed.title, to: .feed(feed.id), count: feed.unread, indent: nested ? 48 : 0) {
             FeedMark(title: feed.title, url: feed.url)
         }
     }
@@ -198,11 +209,12 @@ struct LibraryScreen: View {
         .listRowBackground(stream == destination ? theme.selected : theme.panel)
     }
 
-    private func detailColumn(filter: StoryFilter) -> some View {
+    private func detailColumn(filter: StoryFilter, narrowWindow: Bool) -> some View {
         Group {
             if let entry = stories.selected {
                 ArticleReader(
                     entry: entry, api: model.api, stories: stories, filter: filter,
+                    preferences: preferences, narrowWindow: narrowWindow,
                     focused: visibilityBeforeFocus != nil, toggleFocus: toggleFocus,
                     onExpired: onExpired, onUpdate: refresh
                 )
@@ -214,8 +226,7 @@ struct LibraryScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.panelStrong.ignoresSafeArea())
-        .navigationTitle("Article")
+        .background(theme.readerBackground.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -275,11 +286,12 @@ private struct FolderRow<Label: View, Content: View>: View {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(theme.faint)
-                            .frame(width: 28, alignment: .leading)
-                            .frame(maxHeight: .infinity)
+                            .padding(.leading, 16)
+                            .frame(width: 44, height: 44, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .padding(.leading, -16)
                     .accessibilityLabel(expanded ? "Collapse \(folder.title)" : "Expand \(folder.title)")
                 }
             }

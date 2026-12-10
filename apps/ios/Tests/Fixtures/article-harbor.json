@@ -10,7 +10,7 @@
     "url": "https://notes.example.org/harbor",
     "excerpt": "A new shore map combines soundings with public records.",
     "thumbnailUrl": "",
-    "contentHtml": "<p>The harbor has two channels. The new map pairs depth soundings with public records and puts both on the same chart.</p><h2>Reading the chart</h2><p>Walk the west pier at low tide to see the old shoreline markers. The survey team used those same markers to check the map against the original records.</p>",
+    "contentHtml": "<p>The harbor has two channels. The new map pairs depth soundings with public records and puts both on the <em>same chart</em>.</p><h2>Reading the chart</h2><p>Walk the west pier at low tide to see the old shoreline markers. The survey team used those same markers to check the map against the original records.</p>",
     "publishedAt": "2026-09-10T12:00:00.000Z",
     "timestamp": 1789041600000,
     "read": false,

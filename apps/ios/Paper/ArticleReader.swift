@@ -4,6 +4,8 @@ import SwiftUI
 struct ArticleReader: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var narrowReader = false
     @State private var article: Article?
     @State private var issue: String?
     @State private var retry = 0
@@ -13,6 +15,8 @@ struct ArticleReader: View {
     let api: PaperAPI
     let stories: StoryListModel
     let filter: StoryFilter
+    let preferences: ReadingPreferences
+    let narrowWindow: Bool
     let focused: Bool
     let toggleFocus: () -> Void
     let onExpired: @MainActor () -> Void
@@ -32,7 +36,7 @@ struct ArticleReader: View {
                         .buttonStyle(.bordered)
                 }
             } else if let article {
-                ReaderWebView(article: article) { url in
+                ReaderWebView(article: article, preferences: preferences) { url in
                     link = BrowserLink(url: url)
                 } onError: {
                     issue = "Paper could not display this article."
@@ -40,46 +44,42 @@ struct ArticleReader: View {
                 .id(retry)
             } else {
                 ProgressView("Loading article")
+                    .foregroundStyle(theme.muted)
             }
         }
         .font(.inter(14))
-        .foregroundStyle(theme.muted)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 550 } action: { narrowReader = $0 }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
-                    .keyboardShortcut("k", modifiers: [])
+                    .keyboardShortcut(shortcut("k"))
                     .disabled(!stories.hasPrevious)
                 Button("Next article", systemImage: "chevron.down") { move(by: 1) }
-                    .keyboardShortcut("j", modifiers: [])
+                    .keyboardShortcut(shortcut("j"))
                     .disabled(!stories.hasNext || stories.loading)
-                Button(focused ? "Exit Focus" : "Focus", systemImage: focused ? "rectangle.split.2x1" : "rectangle") {
+            }
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button(focused ? "Exit Focus" : "Focus",
+                       systemImage: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
                     toggleFocus()
                 }
-                .keyboardShortcut("f", modifiers: [])
+                .keyboardShortcut(shortcut("f"))
                 .accessibilityIdentifier("reader-focus")
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.fill" : "star") {
                     change(entry.starred ? .unstar : .star)
                 }
-                .keyboardShortcut("s", modifiers: [])
+                .keyboardShortcut(shortcut("s"))
                 .disabled(updating)
-                Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "circle.fill" : "circle") {
-                    change(entry.read ? .unread : .read)
-                }
-                .keyboardShortcut("m", modifiers: [])
-                .disabled(updating)
-                if let original = article?.originalURL {
-                    Button("Open original in Safari", systemImage: "safari") { openURL(original) }
-                        .keyboardShortcut("o", modifiers: [])
-                    ShareLink(item: original, subject: Text(entry.headline)) {
-                        Label("Share article", systemImage: "square.and.arrow.up")
-                    }
+                if narrowWindow || narrowReader || horizontalSizeClass == .compact {
+                    Menu("More", systemImage: "ellipsis.circle") { articleActions }
+                } else {
+                    articleActions
                 }
             }
         }
-        .toolbarBackground(theme.panelStrong, for: .navigationBar)
+        .toolbarBackground(theme.readerBackground, for: .navigationBar)
         .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .sheet(item: $link) { link in
             SafariSheet(url: link.url)
@@ -103,6 +103,29 @@ struct ArticleReader: View {
                 if !Task.isCancelled { issue = error.localizedDescription }
             }
         }
+    }
+
+    @ViewBuilder
+    private var articleActions: some View {
+        let original = article?.originalURL
+        Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "envelope.badge" : "envelope.open") {
+            change(entry.read ? .unread : .read)
+        }
+        .keyboardShortcut(shortcut("m"))
+        .disabled(updating)
+        Button("Open original in Safari", systemImage: "safari") {
+            if let original { openURL(original) }
+        }
+        .keyboardShortcut(shortcut("o"))
+        .disabled(original == nil)
+        ShareLink(items: original.map { [$0] } ?? [], subject: Text(entry.headline)) {
+            Label("Share article", systemImage: "square.and.arrow.up")
+        }
+        .disabled(original == nil)
+    }
+
+    private func shortcut(_ key: KeyEquivalent) -> KeyboardShortcut? {
+        stories.searchPresented ? nil : KeyboardShortcut(key, modifiers: [])
     }
 
     private func move(by step: Int) {

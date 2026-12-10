@@ -8,6 +8,7 @@ final class LibraryLayoutTests: XCTestCase {
         let fixtures = [
             "/api/status": #"{"apiVersion":1,"auth":{"enabled":false,"bearerTokens":true,"pkceDeviceFlow":true}}"#,
             "/api/navigation": try fixture("navigation"),
+            "/api/settings/reading": #"{"revision":1,"generation":0,"values":{"font":{"value":"literata","revision":1,"token":"synthetic"},"spacing":{"value":"comfortable","revision":1,"token":"synthetic"}}}"#,
             "/api/entries": try fixture("entries"),
             "/api/entries/item:synthetic-entry-12": try fixture("article-harbor"),
             "/api/entries/item:synthetic-entry-11": try fixture("article-tides"),
@@ -62,6 +63,7 @@ final class LibraryLayoutTests: XCTestCase {
         try await verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: "Light")
         XCTAssertFalse(note.exists)
         try await verifyReader(in: app, orientation: "Landscape", appearance: "Light")
+        verifySearchTyping(in: app)
     }
 
     @MainActor
@@ -73,10 +75,18 @@ final class LibraryLayoutTests: XCTestCase {
         let headline = web.staticTexts["A map of the harbor"]
         XCTAssertTrue(headline.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
+        XCTAssertTrue(app.buttons["Unstar"].isHittable)
+        if orientation == "Portrait" {
+            XCTAssertTrue(app.buttons["More"].isHittable)
+        } else {
+            XCTAssertTrue(app.buttons["Share article"].isHittable)
+        }
 
         let readStory = app.buttons.matching(NSPredicate(format:
             "label BEGINSWITH %@ AND label CONTAINS %@", "A map of the harbor", ", Read,")).firstMatch
         XCTAssertTrue(readStory.waitForExistence(timeout: 10))
+
+        attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader beside the list")
 
         let focus = app.buttons["reader-focus"]
         XCTAssertTrue(focus.exists)
@@ -94,12 +104,29 @@ final class LibraryLayoutTests: XCTestCase {
         }
         XCTAssertTrue(story.exists && story.isHittable, "Exiting Focus should restore the article list")
         XCTAssertTrue(headline.exists)
-        attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader beside the list")
 
         app.buttons["Next article"].tap()
         XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 15))
         app.buttons["Previous article"].tap()
         XCTAssertTrue(headline.waitForExistence(timeout: 15))
+    }
+
+    @MainActor
+    private func verifySearchTyping(in app: XCUIApplication) {
+        let search = app.searchFields.firstMatch
+        if !search.isHittable {
+            let searchButton = app.buttons["Search"]
+            if searchButton.isHittable {
+                searchButton.tap()
+            } else {
+                let story = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
+                story.swipeDown()
+            }
+        }
+        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+        search.tap()
+        search.typeText("fjksmo")
+        XCTAssertEqual(search.value as? String, "fjksmo")
     }
 
     @MainActor
