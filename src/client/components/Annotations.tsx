@@ -1,54 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type MouseEventHandler } from 'react'
 import { createPortal } from 'react-dom'
 import type { Annotation, PassageAnchor } from '../../shared/annotations'
 import { api } from '../api'
+import type { useAnnotations } from '../articleAnnotations'
 import { downloadAnnotations, downloadLibrary } from '../annotationExport'
-import { anchorPassage, locatePassage, passageIndex, passageText } from '../passage'
+import { anchorPassage } from '../passage'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 
 const empty: Annotation[] = []
-
-export function useAnnotations(online: boolean, entryId: string) {
-  const [version, setVersion] = useState(0)
-  const [result, setResult] = useState<{ entryId: string; items: Annotation[]; error?: string }>()
-  const refresh = useCallback(() => setVersion(value => value + 1), [])
-  useEffect(() => {
-    if (!online) { setResult(undefined); return }
-    const controller = new AbortController()
-    api.annotations(entryId, controller.signal).then(items => {
-      if (!controller.signal.aborted) setResult({ entryId, items })
-    }).catch(error => {
-      if (!controller.signal.aborted) setResult({ entryId, items: [], error: error.message })
-    })
-    return () => controller.abort()
-  }, [entryId, online, version])
-  const current = online && result?.entryId === entryId ? result : undefined
-  return { items: current?.items ?? empty, loading: online && !current, error: current?.error, refresh }
-}
-
-export function usePassageRanges(content: RefObject<HTMLDivElement | null>, items: Annotation[], body: PassageAnchor['body'], html: string) {
-  const [found, setFound] = useState<Set<number>>(new Set())
-  useLayoutEffect(() => {
-    const root = content.current?.querySelector<HTMLElement>('.article-content')
-    if (!root || !items.length) { setFound(new Set()); return }
-    const projection = passageText(root)
-    const index = passageIndex(projection.text)
-    const matches = new Set<number>(), ranges: Range[] = []
-    for (const item of items) {
-      if (!item.anchor || item.parentId !== null) continue
-      const position = locatePassage(index, body, item.anchor)
-      const range = position && projection.range(position)
-      if (range) { ranges.push(range); matches.add(item.id) }
-    }
-    setFound(matches)
-    if (typeof Highlight !== 'undefined' && CSS.highlights) {
-      CSS.highlights.set('paper-passages', new Highlight(...ranges))
-      return () => { CSS.highlights.delete('paper-passages') }
-    }
-  }, [content, items, body, html])
-  return found
-}
 
 type Editor = { note: string; editing?: Annotation; parentId?: number }
 
@@ -131,7 +91,7 @@ export function ArticleNotes({ online, entryId, items, loading, error, refresh, 
   </Modal>, document.body)
 }
 
-export function Highlights({ online, onBack }: { online: boolean; onBack: () => void }) {
+export function Highlights({ online, onBack, onNavigate }: { online: boolean; onBack: () => void; onNavigate: MouseEventHandler<HTMLAnchorElement> }) {
   const [query, setQuery] = useState('')
   const [pages, setPages] = useState<number[]>([])
   const [version, retry] = useState(0)
@@ -187,7 +147,7 @@ export function Highlights({ online, onBack }: { online: boolean; onBack: () => 
         const next = new Map(selected)
         if (event.target.checked) next.set(item.id, item.entryId); else next.delete(item.id)
         setSelected(next)
-      }} /><a href={`/a/${item.linkNumber}`}>{item.title}</a></header>
+      }} /><a href={`/a/${item.linkNumber}`} onClick={onNavigate}>{item.title}</a></header>
       {item.anchor && <blockquote>{item.anchor.quote.exact}</blockquote>}
       {item.note && <p>{item.note}</p>}
       <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleDateString()}</time>

@@ -56,9 +56,10 @@ interface TopicsLibraryProps {
   onOpenEntry: (id: string, context?: { id: string; title: string; ids: string[]; linkNumber?: number }) => void
   onMarkRead: (ids: string[], expectedRevisions?: Record<string, number>) => Promise<boolean>
   notify: (message: string, action?: { label: string; run: () => void }) => void
+  eventsOpen?: () => boolean
 }
 
-export function TopicsLibrary({ initialCollection, initialFilter, discussionConfigured, onCollectionChange, refreshKey, onBack, onOpenEntry, onMarkRead, notify }: TopicsLibraryProps) {
+export function TopicsLibrary({ initialCollection, initialFilter, discussionConfigured, onCollectionChange, refreshKey, onBack, onOpenEntry, onMarkRead, notify, eventsOpen }: TopicsLibraryProps) {
   const directLink = initialCollection && (initialFilter || initialCollection !== returnToPulse?.id) ? { id: initialCollection, filter: initialFilter } : undefined
   const [payload, setPayload] = useState<PulsePayload | null>(null)
   const [now, setNow] = useState(Date.now)
@@ -200,7 +201,11 @@ export function TopicsLibrary({ initialCollection, initialFilter, discussionConf
   }, [initialCollection, initialFilter, finishVisit, load])
   useEffect(() => {
     mounted.current = true
-    const timer = window.setInterval(() => { if (!document.hidden) { setNow(Date.now()); void load() } }, 30_000)
+    const timer = window.setInterval(() => {
+      if (document.hidden) return
+      setNow(Date.now())
+      if (!eventsOpen?.()) void load()
+    }, 30_000)
     const leavingPage = () => { void finishVisit() }
     window.addEventListener('pagehide', leavingPage)
     return () => {
@@ -209,7 +214,7 @@ export function TopicsLibrary({ initialCollection, initialFilter, discussionConf
       window.removeEventListener('pagehide', leavingPage)
       void finishVisit()
     }
-  }, [load, finishVisit])
+  }, [load, finishVisit, eventsOpen])
 
   const showCollection = async (collection: PulseCollection, nextFilter: ArticleFilter) => {
     if (open.current !== collection.id) {

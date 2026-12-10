@@ -1,6 +1,9 @@
 import { choicesFor, readingChoices, type ReadingKey, type ReadingSnapshot, type ReadingValues, type ReadingWrite, type ReadingWriteResult } from '../server/reading-preference-values'
 import { automaticFullTextFeeds } from './fullTextPreferences'
 import { api, ApiError } from './api'
+import { indexedDatabase } from './indexedDatabase'
+
+const openDatabase = indexedDatabase('paper-reading-preferences', db => db.createObjectStore('preferences'))
 
 const storageKey = 'paper-reading-preferences-v1'
 const legacyKeys = { font: 'paper-reader-font', spacing: 'paper-reader-spacing', width: 'paper-reader-width', markRead: 'paper-auto-read' } as const
@@ -193,42 +196,36 @@ export class ReadingPreferences {
 
   // Every tab reads and replaces the same record inside one transaction. The
   // sequence, queue and acknowledgements therefore survive concurrent writers.
-  private update(change: (state: DevicePreferences) => DevicePreferences) {
+  private async update(change: (state: DevicePreferences) => DevicePreferences) {
     if (typeof indexedDB === 'undefined') {
       this.publish(change(this.removeDismissed(this.state)))
-      return Promise.resolve()
+      return
     }
+    const db = await openDatabase()
     return new Promise<void>((resolve, reject) => {
-      const open = indexedDB.open('paper-reading-preferences', 1)
-      open.onupgradeneeded = () => open.result.createObjectStore('preferences')
-      open.onerror = () => reject(open.error)
-      open.onsuccess = () => {
-        const db = open.result
-        const tx = db.transaction('preferences', 'readwrite')
-        const records = tx.objectStore('preferences')
-        const read = records.get('device')
-        let next: DevicePreferences
-        let dismissed: Notice[] = []
-        let changed = false
-        read.onsuccess = () => {
-          try {
-            const stored = migrateNotices(read.result ?? this.state)
-            const visible = this.removeDismissed(stored)
-            if (stored !== visible) dismissed = stored.notices.filter(notice => !visible.notices.includes(notice))
-            next = change(visible)
-            changed = next !== read.result
-            if (changed) records.put(next, 'device')
-          } catch { tx.abort() }
-        }
-        tx.oncomplete = () => {
-          db.close()
-          this.publish(next)
-          for (const notice of dismissed) this.storage.removeItem(dismissedKey(notice))
-          if (changed) this.channel?.postMessage('changed')
-          resolve()
-        }
-        tx.onabort = () => { db.close(); reject(tx.error ?? new Error('Could not save reading preferences.')) }
+      const tx = db.transaction('preferences', 'readwrite')
+      const records = tx.objectStore('preferences')
+      const read = records.get('device')
+      let next: DevicePreferences
+      let dismissed: Notice[] = []
+      let changed = false
+      read.onsuccess = () => {
+        try {
+          const stored = migrateNotices(read.result ?? this.state)
+          const visible = this.removeDismissed(stored)
+          if (stored !== visible) dismissed = stored.notices.filter(notice => !visible.notices.includes(notice))
+          next = change(visible)
+          changed = next !== read.result
+          if (changed) records.put(next, 'device')
+        } catch { tx.abort() }
       }
+      tx.oncomplete = () => {
+        this.publish(next)
+        for (const notice of dismissed) this.storage.removeItem(dismissedKey(notice))
+        if (changed) this.channel?.postMessage('changed')
+        resolve()
+      }
+      tx.onabort = () => reject(tx.error ?? new Error('Could not save reading preferences.'))
     })
   }
 
@@ -376,7 +373,7 @@ export class ReadingPreferences {
       this.channel = new BroadcastChannel('paper-reading-preferences')
       this.channel.onmessage = () => { void this.change(state => state) }
     }
-    const refresh = () => { if (!document.hidden || this.state.pending.length) void this.sync() }
+    const refresh = () => { if (!document.hidden) void this.sync() }
     document.addEventListener('visibilitychange', refresh)
     window.addEventListener('online', this.sync)
     window.addEventListener('focus', this.sync)

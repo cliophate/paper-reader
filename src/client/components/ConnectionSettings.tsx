@@ -146,7 +146,7 @@ function DeliveryHistory({ timeZone }: { timeZone: string }) {
       } catch { if (current) setFailed(true) }
     }
     void load()
-    const timer = setInterval(() => void load(), 15_000)
+    const timer = setInterval(() => { if (!document.hidden) void load() }, 15_000)
     return () => { current = false; clearInterval(timer) }
   }, [])
   const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone })

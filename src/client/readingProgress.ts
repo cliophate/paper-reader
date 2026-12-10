@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import { api } from './api'
 import type { Entry } from './types'
 interface Position { position: number; at: string }
+const minimumVisitMs = 1500
 function stored(): Record<string, Position> { try { return JSON.parse(localStorage.getItem('paper-reading-positions') || '{}') } catch { return {} } }
 export function rememberPosition(id: string, position: number, at: string) {
   if (articleEditsLocked()) return
@@ -13,6 +14,7 @@ export function rememberPosition(id: string, position: number, at: string) {
 }
 export function useReadingProgress(entry: Entry | null, ref: RefObject<HTMLElement | null>, enabled: boolean, onRestore: () => void, onError: (message: string) => void) {
   const latest = useRef(entry)
+  const restoredTop = useRef(0)
   latest.current = entry
   useLayoutEffect(() => {
     if (!entry || !enabled) return
@@ -21,10 +23,9 @@ export function useReadingProgress(entry: Entry | null, ref: RefObject<HTMLEleme
     const local = stored()[entry.id]
     const position = local && (!entry.lastReadAt || local.at > entry.lastReadAt) ? local.position : entry.readingPosition || 0
     const inset = window.matchMedia('(max-width: 1040px)').matches ? 96 : 0
-    let restored = 0
     const restore = () => {
       scroll.scrollTop = inset + Math.max(0, scroll.scrollHeight - scroll.clientHeight - inset * 2) * position
-      restored = scroll.scrollTop
+      restoredTop.current = scroll.scrollTop
       // A restored position, including after fonts or images resize, is not a
       // reading gesture. Reset control visibility before its scroll event fires.
       onRestore()
@@ -39,7 +40,7 @@ export function useReadingProgress(entry: Entry | null, ref: RefObject<HTMLEleme
     observer?.observe(scroll)
     for (const child of Array.from(scroll.children)) observer?.observe(child)
     const inputs = ['wheel', 'touchstart', 'pointerdown'] as const
-    const moved = () => { if (Math.abs(scroll.scrollTop - restored) > 1) release() }
+    const moved = () => { if (Math.abs(scroll.scrollTop - restoredTop.current) > 1) release() }
     const release = () => {
       cancelAnimationFrame(frame)
       observer?.disconnect()
@@ -47,7 +48,7 @@ export function useReadingProgress(entry: Entry | null, ref: RefObject<HTMLEleme
       scroll.removeEventListener('scroll', moved)
       for (const type of inputs) scroll.removeEventListener(type, release, true)
     }
-    scroll.addEventListener('scroll', moved)
+    scroll.addEventListener('scroll', moved, { passive: true })
     for (const type of inputs) scroll.addEventListener(type, release, { capture: true, passive: true })
     return release
   }, [entry?.id, enabled, ref, onRestore])
@@ -56,9 +57,11 @@ export function useReadingProgress(entry: Entry | null, ref: RefObject<HTMLEleme
     const scroll = ref.current?.querySelector<HTMLElement>('.article-scroll')
     if (!scroll) return
     const id = entry.id
+    const openedAt = performance.now()
     let timer: ReturnType<typeof setTimeout> | undefined
     let position = entry.readingPosition || 0
     let dirty = false
+    let scrolled = false
     let base = entry.lastReadAt ?? null
     const flush = () => {
       clearTimeout(timer)
@@ -74,6 +77,8 @@ export function useReadingProgress(entry: Entry | null, ref: RefObject<HTMLEleme
     }
     const inset = window.matchMedia('(max-width: 1040px)').matches ? 96 : 0
     const update = () => {
+      if (!scrolled && Math.abs(scroll.scrollTop - restoredTop.current) <= 1) return
+      scrolled = true
       const observed = latest.current?.id === id ? latest.current : entry
       base = observed.lastReadAt ?? null
       const maximum = scroll.scrollHeight - scroll.clientHeight - inset * 2
@@ -82,11 +87,18 @@ export function useReadingProgress(entry: Entry | null, ref: RefObject<HTMLEleme
     }
     // A visit belongs in recent reading even before the first scroll.
     dirty = true; const local = stored()[id]; position = local && (!entry.lastReadAt || local.at > entry.lastReadAt) ? local.position : entry.readingPosition || 0
-    timer = setTimeout(flush, 1000)
-    scroll.addEventListener('scroll', update)
-    window.addEventListener('pagehide', flush)
-    const visibility = () => { if (document.hidden) flush() }
+    timer = setTimeout(flush, minimumVisitMs)
+    scroll.addEventListener('scroll', update, { passive: true })
+    const flushVisit = () => { if (scrolled || performance.now() - openedAt >= minimumVisitMs) flush() }
+    window.addEventListener('pagehide', flushVisit)
+    const visibility = () => { if (document.hidden) flushVisit() }
     document.addEventListener('visibilitychange', visibility)
-    return () => { scroll.removeEventListener('scroll', update); window.removeEventListener('pagehide', flush); document.removeEventListener('visibilitychange', visibility); flush() }
+    return () => {
+      scroll.removeEventListener('scroll', update)
+      window.removeEventListener('pagehide', flushVisit)
+      document.removeEventListener('visibilitychange', visibility)
+      clearTimeout(timer)
+      flushVisit()
+    }
   }, [entry?.id, enabled, ref])
 }

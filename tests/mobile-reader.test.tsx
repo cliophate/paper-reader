@@ -82,6 +82,20 @@ async function edge(target = 'video', cancel = false, release = true) {
 }
 
 describe('mobile reader switching', () => {
+  it('records a longer visit and skips a quick visit with no scrolling', async () => {
+    const key = 'paper-reading-positions'
+    localStorage.removeItem(key)
+    try {
+      await mount()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+      await click([...container.querySelectorAll<HTMLButtonElement>('.article-options button')].find(button => button.textContent === 'Next')!)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+      const positions = JSON.parse(localStorage.getItem(key) || '{}')
+      expect(positions.a).toBeUndefined()
+      expect(positions.b).toMatchObject({ position: 0 })
+    } finally { localStorage.removeItem(key) }
+  })
+
   it('opens the destination chooser with q and sends the selected article and its folder tags', async () => {
     vi.mocked(api.status).mockResolvedValue({ ...(await api.status()), readwiseConfigured: true, saveDestinations: [{ id: 'linkding', name: 'Linkding' }] })
     const feed = { id: 'a', categories: ['Tech'] } as Feed
@@ -337,7 +351,7 @@ describe('mobile reader switching', () => {
     expect(container.querySelector('.article-scroll h1')?.textContent).toContain('Post 100')
     await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Refresh"]')!.click() })
     expect(api.reload).toHaveBeenCalledOnce()
-    expect(api.entries).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'instagram' }), false, '', '', undefined, {}, true)
+    expect(api.entries).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'instagram' }), false, '', '', expect.any(AbortSignal), {}, true)
     expect(container.querySelector('.article-scroll h1')?.textContent).toContain('Post 100')
     await key('j')
     expect(container.querySelector('.article-scroll h1')?.textContent).toContain('Post c')
@@ -372,7 +386,7 @@ describe('mobile reader switching', () => {
     const select = container.querySelector<HTMLSelectElement>('[aria-label="Article order"]')!
     await act(async () => { select.value = 'oldest'; select.dispatchEvent(new Event('change', { bubbles: true })) })
     expect(api.setStreamOrder).toHaveBeenCalledWith(expect.objectContaining({ id: 'instagram' }), 'oldest')
-    expect(api.entries).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'instagram' }), false, '', '', undefined, {}, false)
+    expect(api.entries).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'instagram' }), false, '', '', expect.any(AbortSignal), {}, false)
   })
 
   it('refreshes the reader when a pending filter finishes after Settings closes', async () => {
@@ -382,7 +396,7 @@ describe('mobile reader switching', () => {
     await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', bubbles: true })) })
     const filtersTab = [...container.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(button => button.textContent === 'Article rules')!
     await act(async () => { filtersTab.click() })
-    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    await act(async () => { await vi.dynamicImportSettled() })
     expect(container.textContent).toContain('Matching...')
     await act(async () => { container.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="Settings"] [aria-label="Close"]')!.click() })
     const loads = vi.mocked(api.entries).mock.calls.length
@@ -645,6 +659,7 @@ describe('mobile reader switching', () => {
     await act(async () => { plus.focus(); plus.click() })
     const add = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent === 'Add feed')!
     await act(async () => add.click())
+    await act(async () => { await vi.dynamicImportSettled() })
     expect(container.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('Settings')
     expect(container.querySelector('[aria-label="Discover feeds"]')).not.toBeNull()
     expect(container.querySelectorAll('.subscription-tools')).toHaveLength(1)
@@ -1137,13 +1152,40 @@ describe('Sources read filter', () => {
 
 
 describe('reader workflow improvements', () => {
+  it('debounces typing and aborts a search when a newer query is committed', async () => {
+    await mount()
+    const pending = Promise.withResolvers<EntryPage>()
+    vi.mocked(api.entries).mockImplementationOnce(() => pending.promise)
+      .mockResolvedValueOnce({ items: [post('new-result')], continuation: '' })
+    const input = container.querySelector<HTMLInputElement>('[aria-label="Search articles"]')!
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await type('first')
+    await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+    expect(api.entries).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(20) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const first = vi.mocked(api.entries).mock.lastCall!
+    expect(first[2]).toBe('first')
+    expect(first[4]?.aborted).toBe(false)
+    await type('second')
+    await act(async () => { await vi.advanceTimersByTimeAsync(270) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(first[4]?.aborted).toBe(true)
+    await act(async () => pending.resolve({ items: [post('stale-result')], continuation: '' }))
+    expect(container.querySelector('.story-list-content')?.textContent).toContain('Post new-result')
+    expect(container.querySelector('.story-list-content')?.textContent).not.toContain('Post stale-result')
+  })
+
   it('searches the archive and previews the search scope without marking the old folder read', async () => {
     history.replaceState(null, '', '/?kind=category&id=instagram&title=Instagram&pane=stories&unread=1&q=design')
     vi.mocked(api.entries).mockResolvedValue(initialPage)
     vi.mocked(api.previewRead).mockResolvedValue({ token: 'reviewed', count: 2 })
     await mount()
     await act(async () => { await vi.advanceTimersByTimeAsync(300) })
-    expect(api.entries).toHaveBeenCalledWith(expect.objectContaining({ kind: 'all' }), false, 'design', '', undefined, { after: '', before: '' }, false)
+    expect(api.entries).toHaveBeenCalledWith(expect.objectContaining({ kind: 'all' }), false, 'design', '', expect.any(AbortSignal), { after: '', before: '' }, false)
     await click(container.querySelector('[aria-label="Mark search results read"]'))
     expect(api.previewRead).toHaveBeenCalledWith(expect.objectContaining({ kind: 'all' }), 'design', '', '')
     expect(api.markStreamRead).not.toHaveBeenCalled()

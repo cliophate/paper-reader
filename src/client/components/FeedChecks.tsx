@@ -43,8 +43,13 @@ export function FeedChecks({ children }: { children: ReactNode }) {
     let disposed = false
     let timer: ReturnType<typeof setTimeout>
     const load = async () => {
-      try { const next = await api.feedChecks(); if (!disposed) { setView(next); setLoadError('') } }
-      catch { if (!disposed) setLoadError('Could not load feed checks. Retrying in a few seconds.') }
+      if (!document.hidden) {
+        try {
+          const next = await api.feedChecks()
+          if (!disposed) { setView(next); setLoadError('') }
+          if (next.backend !== 'standalone') return
+        } catch { if (!disposed) setLoadError('Could not load feed checks. Retrying in a few seconds.') }
+      }
       if (!disposed) timer = setTimeout(() => void load(), 5000)
     }
     void load()
