@@ -16,7 +16,7 @@ import { RetentionStore } from './retention-store.js'
 import { advanceReaderClock, ARTICLE_LABELS_VERSION, migrateArticleLabels, migrateGreader } from './greader-schema.js'
 import { ENTRY_STATE_VERSION, ENTRY_STATE_WRITES_VERSION, migrateEntryState, migrateEntryStateWrites } from './entry-state-schema.js'
 import { ANNOTATIONS_VERSION, AnnotationStore, hasAnnotations, migrateAnnotations, migrateAnnotationSync } from './annotations.js'
-import { APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, MOBILE_SYNC_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
+import { APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, MOBILE_SYNC_VERSION, PUSH_DEVICES_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
 import { AuthStore } from './auth-store.js'
 import { StateConflictError, UndoExpiredError } from './state-errors.js'
 import crypto from 'node:crypto'
@@ -37,6 +37,7 @@ import { migrateBackendKinds } from './backend-schema.js'
 import { FeedIconStore, migrateFeedIcons } from './feed-icon-store.js'
 import { migratePulseCatchUps, migrateStoryChoices, STORY_CHOICES_VERSION } from './pulse-schema.js'
 import { WebhookStore, WEBHOOK_SCHEMA_VERSION, migrateWebhooks } from './webhook-store.js'
+import { PushDeviceStore } from './push-devices.js'
 import { BriefingDeliveryStore, migrateBriefingDelivery } from './briefing-delivery-store.js'
 import { FRESHRSS_ORGANIZATION_CAPABILITIES, MINIFLUX_ORGANIZATION_CAPABILITIES, LOCAL_ORGANIZATION_CAPABILITIES, LocalOrganizationService, migrateOrganization } from './organization.js'
 import type { BriefingEntryOptions, EntryStateOperation } from './backend.js'
@@ -218,6 +219,7 @@ export class PaperDatabase {
   readonly feedIcons: FeedIconStore
   readonly readingPreferences: ReadingPreferenceStore
   readonly webhooks: WebhookStore
+  readonly pushDevices: PushDeviceStore
   readonly aiActivity: AiActivityStore
   readonly briefingDelivery: BriefingDeliveryStore
   private activeBackendId = ''
@@ -365,6 +367,22 @@ export class PaperDatabase {
             `)
           })
         }
+        if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < PUSH_DEVICES_VERSION) {
+          if (version > 0) this.backupBeforeMigration(PUSH_DEVICES_VERSION, 'push-devices')
+          transaction(this.db, () => {
+            if (!this.db.prepare("SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name = 'briefings'").get()) {
+              this.db.exec('ALTER TABLE webhook_targets ADD COLUMN briefings INTEGER NOT NULL DEFAULT 0')
+            }
+            this.db.exec(`
+              CREATE TABLE IF NOT EXISTS push_devices (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('unifiedpush', 'webhook')),
+                endpoint TEXT NOT NULL UNIQUE, events TEXT NOT NULL, created_at INTEGER NOT NULL,
+                last_error TEXT NOT NULL DEFAULT '', last_sent_at INTEGER
+              );
+              PRAGMA user_version = ${PUSH_DEVICES_VERSION};
+            `)
+          })
+        }
         if (!this.db.prepare(hasNormalizedContent).get()) transaction(this.db, () => {
           this.ensureColumn('entries', 'content_normalized', 'INTEGER NOT NULL DEFAULT 0')
         })
@@ -397,6 +415,7 @@ export class PaperDatabase {
       this.organization = new LocalOrganizationService(this.db, id => this.assertLocalBackend(id), () => this.localNavigation())
       this.feedIcons = new FeedIconStore(this.db, id => this.organization.subscriptionChanged(id), id => this.assertLocalBackend(id))
       this.readingPreferences = new ReadingPreferenceStore(this.db)
+      this.pushDevices = new PushDeviceStore(this.db)
       this.webhooks = new WebhookStore(this.db)
       this.aiActivity = new AiActivityStore(this.db, Date.now, options.readOnly)
       this.briefingDelivery = new BriefingDeliveryStore(this.db)
@@ -1906,13 +1925,16 @@ export class PaperDatabase {
     })
   }
 
-  savePlaybackPosition(id: string, url: string, position: number, updatedAt: number, duration?: number) {
+  savePlaybackPosition(id: string, url: string, position: number, updatedAt: number, duration?: number, onSaved?: () => void) {
     if (!isMediaFileUrl(url)) return
     const now = Date.now()
     const timestamp = Math.min(updatedAt, now + 5 * 60_000)
     const saved = this.db.prepare(`UPDATE article_enclosures SET position = ?, updated_at = ?, changed_at_ms = ?, duration = COALESCE(?, duration)
       WHERE entry_id = ? AND url = ? AND ordinal IS NOT NULL AND updated_at < ?`).run(position, timestamp, now, duration ?? null, id, url, timestamp)
-    if (saved.changes) return { position, updatedAt: timestamp }
+    if (saved.changes) {
+      onSaved?.()
+      return { position, updatedAt: timestamp }
+    }
     const current = this.db.prepare(`SELECT position, updated_at FROM article_enclosures
       WHERE entry_id = ? AND url = ? AND ordinal IS NOT NULL`).get(id, url)
     return current ? { position: Number(current.position), updatedAt: Number(current.updated_at) } : undefined
@@ -2654,6 +2676,23 @@ export class PaperDatabase {
       ORDER BY created_at DESC LIMIT 1
     `).get(kind, since.toISOString()) as { id?: string } | undefined
     return row?.id ? this.getBriefing(row.id) : null
+  }
+
+  annotationEntryId(id: number) {
+    return Number.isSafeInteger(id) ? this.db.prepare('SELECT entry_id FROM annotations WHERE id=?').get(id)?.entry_id as string | undefined : undefined
+  }
+
+  lastArrivalSequence() {
+    return Number(this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name='article_arrivals'").get()?.seq ?? 0)
+  }
+
+  lastBriefingRowId() {
+    return Number(this.db.prepare('SELECT max(rowid) AS last FROM briefings').get()?.last ?? 0)
+  }
+
+  briefingsAfter(rowid: number) {
+    return this.db.prepare('SELECT rowid, id, kind FROM briefings WHERE rowid>? ORDER BY rowid LIMIT 100')
+      .all(rowid) as { rowid: number; id: string; kind: BriefingRecord['kind'] }[]
   }
 
   createBriefing(record: BriefingRecord, entries: Array<{ id: string; section: string }>) {

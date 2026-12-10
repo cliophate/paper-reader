@@ -1,5 +1,11 @@
 export type WebhookKind = 'webhook' | 'ntfy' | 'apprise'
-export type WebhookEvent = 'new_entries' | 'starred_entry' | 'save_entry'
+export type WebhookEvent = 'new_entries' | 'starred_entry' | 'save_entry' | 'briefing_ready'
+export interface WebhookBriefing {
+  id: string
+  kind: 'morning' | 'evening'
+  subject: string
+  url: string
+}
 export interface WebhookSubscription {
   name: string
   events: WebhookEvent[]

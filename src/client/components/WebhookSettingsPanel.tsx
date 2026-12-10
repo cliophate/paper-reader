@@ -3,7 +3,7 @@ import type { WebhookCreate, WebhookEvent, WebhookSettings, WebhookTarget } from
 import { api } from '../api'
 import type { Feed, NavigationPayload } from '../types'
 
-const labels = { new_entries: 'New articles', starred_entry: 'Starred article', save_entry: 'Manual send', test: 'Test', rule_entry: 'Rule notification' }
+const labels = { new_entries: 'New articles', starred_entry: 'Starred article', save_entry: 'Manual send', briefing_ready: 'Briefing ready', test: 'Test', rule_entry: 'Rule notification' }
 const kinds = { webhook: 'Signed webhook', ntfy: 'ntfy', apprise: 'Apprise API' }
 const empty: WebhookCreate = { name: '', kind: 'webhook', events: ['save_entry'], url: '', credential: '', feedId: '', folderId: '' }
 
@@ -41,7 +41,7 @@ export function WebhookSettingsPanel({ navigation, feeds, onChanged }: {
   const scope = form.feedId ? 'feed/' + form.feedId : form.folderId ? 'folder/' + form.folderId : ''
   return <section className="connection-settings webhook-settings" aria-label="Webhooks and push notifications">
     <h3>Webhooks and push notifications</h3>
-    <p className="connection-help">Choose which articles Paper sends. Private servers need their exact origin in PAPER_TRUSTED_SAVE_ORIGINS.</p>
+    <p className="connection-help">Choose which events Paper sends. Private servers need their exact origin in PAPER_TRUSTED_SAVE_ORIGINS.</p>
     <form className="connection-card" onSubmit={event => { event.preventDefault(); void run(save, 'Delivery target saved.') }}>
       <fieldset disabled={busy}>
         <label className="connection-field">Target name<input required maxLength={80} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} /></label>
@@ -55,7 +55,7 @@ export function WebhookSettingsPanel({ navigation, feeds, onChanged }: {
             <input type="password" autoComplete="new-password" value={form.credential} onChange={event => setForm({ ...form, credential: event.target.value })} /></label>}
           {form.kind === 'apprise' && <p className="connection-help">Enter the URL ending in /notify. Paper appends the configuration key when supplied. Add ?tag=alerts to reach destinations tagged alerts. Without a tag, a saved configuration sends to untagged destinations.</p>}
         </>}
-        {Object.entries(labels).filter(([key]) => key !== 'test' && key !== 'rule_entry' && (form.kind === 'webhook' || key !== 'new_entries')).map(([key, label]) => {
+        {Object.entries(labels).filter(([key]) => key !== 'test' && key !== 'rule_entry').map(([key, label]) => {
           const item = key as WebhookEvent
           return <label className="connection-toggle" key={key}><input type="checkbox" checked={form.events.includes(item)}
             onChange={event => setForm({ ...form, events: event.target.checked ? [...form.events, item] : form.events.filter(value => value !== item) })} />{label}</label>

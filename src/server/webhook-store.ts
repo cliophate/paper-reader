@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { WebhookDelivery, WebhookTarget } from '../shared/webhooks.js'
+import type { WebhookBriefing, WebhookDelivery, WebhookTarget } from '../shared/webhooks.js'
 import { SettingsValidationError } from './connections.js'
 import { transaction } from './transaction.js'
 
@@ -138,7 +138,7 @@ export const retryDelay = (attempts: number) => 600_000 * 2 ** (attempts - 1)
 
 function subscriptionFields(target: WebhookTarget) {
   return [target.name, Number(target.events.includes('new_entries')), Number(target.events.includes('starred_entry')),
-    Number(target.events.includes('save_entry')), target.feedId, target.folderId]
+    Number(target.events.includes('save_entry')), Number(target.events.includes('briefing_ready')), target.feedId, target.folderId]
 }
 
 export class WebhookStore {
@@ -148,17 +148,18 @@ export class WebhookStore {
     return this.db.prepare('SELECT * FROM webhook_targets ORDER BY rowid').all().map(row => ({
       id: String(row.id), name: String(row.name), kind: row.kind as WebhookTarget['kind'],
       feedId: String(row.feedId), folderId: String(row.folderId),
-      events: [...(row.arrivals ? ['new_entries' as const] : []), ...(row.stars ? ['starred_entry' as const] : []), ...(row.manual ? ['save_entry' as const] : [])],
+      events: [...(row.arrivals ? ['new_entries' as const] : []), ...(row.stars ? ['starred_entry' as const] : []),
+        ...(row.manual ? ['save_entry' as const] : []), ...(row.briefings ? ['briefing_ready' as const] : [])],
     }))
   }
   add(target: WebhookTarget) {
-    this.db.prepare(`INSERT INTO webhook_targets (id,kind,name,arrivals,stars,manual,feedId,folderId,created)
-      VALUES (?,?,?,?,?,?,?,?,${nowMs})`).run(target.id, target.kind, ...subscriptionFields(target))
+    this.db.prepare(`INSERT INTO webhook_targets (id,kind,name,arrivals,stars,manual,briefings,feedId,folderId,created)
+      VALUES (?,?,?,?,?,?,?,?,?,${nowMs})`).run(target.id, target.kind, ...subscriptionFields(target))
   }
   update(target: WebhookTarget) {
     return transaction(this.db, () => {
       this.db.prepare("UPDATE webhook_deliveries SET state='pending' WHERE target_id=? AND state='collecting'").run(target.id)
-      return this.db.prepare(`UPDATE webhook_targets SET name=?,arrivals=?,stars=?,manual=?,feedId=?,folderId=?
+      return this.db.prepare(`UPDATE webhook_targets SET name=?,arrivals=?,stars=?,manual=?,briefings=?,feedId=?,folderId=?
         WHERE id=?`).run(...subscriptionFields(target), target.id).changes
     })
   }
@@ -166,6 +167,10 @@ export class WebhookStore {
   finishBatch() {
     if (this.db.prepare("SELECT 1 FROM webhook_deliveries WHERE state='collecting' LIMIT 1").get())
       this.db.exec("UPDATE webhook_deliveries SET state='pending' WHERE state='collecting'")
+  }
+  enqueueBriefing(briefing: WebhookBriefing) {
+    this.db.prepare(`INSERT INTO webhook_intake(target_id,event,entries,folder_id)
+      SELECT id,'briefing_ready',?,'' FROM webhook_targets WHERE briefings`).run(JSON.stringify(briefing))
   }
 
   article(id: string) {

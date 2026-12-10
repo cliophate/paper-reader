@@ -238,6 +238,10 @@ including child notes. It also tracks when Paper accepted playback writes so
 another device can sync positions saved offline. Paper backs up existing
 databases to `paper.sqlite.before-mobile-sync-v36`.
 
+Schema v37 stores native push registrations and adds a briefing subscription
+to webhook targets. Paper backs up existing databases to
+`paper.sqlite.before-push-devices-v37`.
+
 The [mobile API spec](openapi.json) is also available at `/api/openapi.json`.
 
 Use Node 24 or newer. From the repository root:

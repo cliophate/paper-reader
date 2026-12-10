@@ -146,11 +146,13 @@ it('accepts Paper app tokens on native API routes and preserves cookie-only mana
     const reader = await db.auth.createApp('Reader fixture', session)
     readerId = reader.id
     expect((await fetch(base + '/api/navigation', { headers: { Authorization: 'Bearer ' + reader.password } })).status).toBe(401)
+    expect((await fetch(base + '/api/push/devices', { headers: { Authorization: 'Bearer ' + reader.password } })).status).toBe(401)
     const headers = { Authorization: 'bEaReR ' + token, 'Content-Type': 'application/json' }
     const navigation = await fetch(base + '/api/navigation', { headers })
     expect(navigation.status).toBe(200)
     expect(navigation.headers.get('cache-control')).toBe('private, no-cache')
     expect((await fetch(base + '/API/SETTINGS/READING/', { headers })).status).toBe(200)
+    expect(await (await fetch(base + '/api/push/devices', { headers: { cookie } })).json()).toEqual({ devices: [] })
     expect((await fetch(base + '/api/discussion/stop', { method: 'POST', headers, body: '{}' })).status).toBe(200)
     expect((await fetch(base + '/api/discussion/stop', { method: 'POST', headers: { ...headers, Origin: 'https://other.example.test' }, body: '{}' })).status).toBe(403)
     for (const pathname of ['/api/auth/access', '/API/AUTH/ACCESS/', '/api/settings/connections', '/api/settings/ai/activity',

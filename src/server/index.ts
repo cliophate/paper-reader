@@ -31,6 +31,7 @@ import { BriefingGenerationError, BriefingService } from './briefing.js'
 import type { BriefingGenerationStatus } from '../shared/briefings.js'
 import { Webhooks } from './webhooks.js'
 import { webhookRoutes } from './webhook-routes.js'
+import { PushDevices } from './push-devices.js'
 import { BriefingDelivery } from './briefing-delivery.js'
 import { sendSmtp, SmtpError } from './smtp.js'
 import { createAiChatModel, providerConfigured, providerAvailability, runAiBatch, aiEnabled } from './ai-provider.js'
@@ -135,6 +136,7 @@ const { config, database, backend } = storage
 // Bulk Reader writes run elsewhere. Web requests must fail promptly on contention.
 database.greaderDatabase.exec('PRAGMA busy_timeout = 50; PRAGMA wal_autocheckpoint = 0')
 const eventResponses = new Set<Response>()
+const libraryEventResponses = new Set<Response>()
 const authConnections = new AuthConnections(database.auth)
 const connectionSettings = new ConnectionSettings(config)
 const connectionListeners = new Set<() => void>()
@@ -161,6 +163,7 @@ const xThreads = new XThreadService(config.rssHub.baseUrl)
 let localReadsActive = Boolean(standalone) || config.sync.localReads && database.getSyncValue('backfill_complete') === 'true'
 const entriesSource = switchingEntrySource(() => localReadsActive, repository, backend)
 const webhooks = new Webhooks(database.webhooks, config.stateDir, config.trustedSaveOrigins, entriesSource.navigation)
+const pushDevices = new PushDevices(database.pushDevices, config.trustedSaveOrigins, () => synchronizer.syncing())
 database.aiActivity.navigation = signal => entriesSource.navigation(signal)
 const pulseModel = (feature: 'grouping' | 'catchUp'): PulseModel => (prompt, input, schema) =>
   runAiBatch(config, 'grouping', config.collections.model, prompt, input, schema, 'medium', undefined, database.aiActivity, feature)
@@ -184,16 +187,36 @@ const discussions = new DiscussionService(database, createAiChatModel(config, da
 })
 logMemory('services ready')
 
+let arrivalSequence = database.lastArrivalSequence()
+synchronizer.onStateChanged(change => {
+  broadcastEvent('state', change)
+  pushDevices.wake('state')
+})
 synchronizer.onSyncCompleted(() => {
   if (shuttingDown) return
   localReadsActive = Boolean(standalone) || config.sync.localReads && database.getSyncValue('backfill_complete') === 'true'
   // The worker also releases old batches if a concurrent writer holds the database.
   try { database.webhooks.finishBatch() } catch { console.error('Paper could not close the webhook batch after sync.') }
+  const latest = database.lastArrivalSequence()
+  if (latest > arrivalSequence) pushDevices.wake('new_entries')
+  arrivalSequence = latest
   void headlines.run('sync')
   void pulse.refresh('sync')
   topics.invalidate()
   void topics.refresh().catch(error => console.error('Coverage index refresh failed', error))
 })
+
+// The CLI can save briefings in a separate process. Read only committed rows.
+let briefingRowId = database.lastBriefingRowId()
+const briefingEventsTimer = setInterval(() => {
+  try {
+    for (const { rowid, id, kind } of database.briefingsAfter(briefingRowId)) {
+      broadcastEvent('briefing', { id, kind })
+      pushDevices.wake('briefing_ready')
+      briefingRowId = rowid
+    }
+  } catch { console.error('Paper could not check for new briefings.') }
+}, 1000).unref()
 await database.aiActivity.recoverInterrupted()
 synchronizer.start()
 headlines.start()
@@ -219,13 +242,34 @@ app.use('/api/subscription-tools', subscriptionToolsRoutes(standalone ? localImp
   : backend.identity.kind === 'miniflux' ? minifluxImportStore(backend, synchronizer) : freshRssImportStore(backend, synchronizer), discoveryTransport(config.trustedFeedOrigins)))
 app.use(express.json({ limit: '2mb' }))
 app.use(express.urlencoded({ extended: false }))
-app.use(['/api/settings/connections', '/api/feed-overrides', '/api/fulltext'], (error: unknown, request: Request, response: Response, _next: NextFunction) => {
+function privateJsonError(error: unknown, request: Request, response: Response, _next: NextFunction) {
   // Body-parser errors can quote submitted JSON. Do not log or return tokens.
   const tooLarge = (error as { status?: number })?.status === 413
   const connection = request.baseUrl === '/api/settings/connections'
   const message = connection ? (tooLarge ? 'Connection settings are too large.' : 'Could not read connection settings. Send valid JSON.')
     : (tooLarge ? 'The request is too large.' : 'Send valid JSON.')
   response.status(tooLarge ? 413 : 400).set('Cache-Control', 'no-store').json({ error: message })
+}
+app.use(['/api/settings/connections', '/api/feed-overrides', '/api/fulltext'], privateJsonError)
+
+app.use('/api/push/devices', privateJsonError, (_request: Request, response: Response, next: NextFunction) => {
+  response.set('Cache-Control', 'no-store')
+  if (!database.auth.enabled()) return response.status(401).json({ error: 'Enable owner login to register push devices.' })
+  next()
+})
+app.get('/api/push/devices', (_request, response) => response.json({ devices: pushDevices.store.list() }))
+app.post('/api/push/devices', asyncRoute(async (request, response) => {
+  try {
+    const device = await withRequestSignal(request, response, signal => pushDevices.register(request.body, signal))
+    response.json({ device })
+  } catch (error) {
+    if (error instanceof SettingsValidationError) return response.status(400).json({ error: error.message })
+    throw error
+  }
+}))
+app.delete('/api/push/devices/:id', (request, response) => {
+  if (!pushDevices.store.remove(request.params.id)) return response.status(404).json({ error: 'Push device not found.' })
+  response.json({ ok: true })
 })
 
 app.use('/api/settings/connections/webhooks', webhookRoutes(webhooks, () => { for (const listener of connectionListeners) listener() }))
@@ -254,6 +298,16 @@ if (standalone) app.get('/feed-icons/:icon', (request, response) => {
 // Writing to an ended response emits ERR_STREAM_WRITE_AFTER_END.
 function writeEvent(response: Response, chunk: string) {
   if (!response.writableEnded && !response.destroyed) response.write(chunk)
+}
+
+function broadcastEvent(event: 'state' | 'annotations' | 'reading' | 'playback' | 'readingPreferences' | 'briefing', payload: unknown) {
+  if (!libraryEventResponses.size) return
+  const chunk = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
+  for (const response of libraryEventResponses) writeEvent(response, chunk)
+}
+
+function broadcastProgress(event: 'reading' | 'playback', ids: string[]) {
+  if (ids.length) broadcastEvent(event, { entryIds: [...new Set(ids)] })
 }
 
 // Article discussion has no subscription, read-state or publishing capabilities.
@@ -358,7 +412,13 @@ app.get('/api/settings/reading', (request, response) => {
 })
 app.patch('/api/settings/reading', (request, response) => {
   if (!validReadingWrite(request.body)) return response.status(400).json({ error: 'Invalid reading preference.' })
-  response.json(database.readingPreferences.write(request.body))
+  const { result, changed } = database.transaction(() => {
+    const previous = Number(database.getSyncValue('reading_preferences_revision'))
+    const result = database.readingPreferences.write(request.body)
+    return { result, changed: result.revision !== previous }
+  })
+  if (changed) broadcastEvent('readingPreferences', { revision: result.revision, generation: result.generation })
+  response.json(result)
 })
 
 app.get('/api/settings/connections', async (_request, response) => {
@@ -439,13 +499,12 @@ app.get('/api/events', (request, response) => {
   })
   response.flushHeaders()
   eventResponses.add(response)
-  response.on('close', () => eventResponses.delete(response))
+  libraryEventResponses.add(response)
   writeEvent(response, 'retry: 3000\n\n')
 
   const unsubscribe = synchronizer.onSyncCompleted(completedAt => {
     writeEvent(response, `event: sync\ndata: ${JSON.stringify({ completedAt })}\n\n`)
   })
-  const unsubscribeState = synchronizer.onStateChanged(change => writeEvent(response, `event: state\ndata: ${JSON.stringify(change)}\n\n`))
   const unsubscribePulse = pulse.onUpdated(() => { writeEvent(response, 'event: pulse\ndata: {}\n\n') })
   const connectionsChanged = () => writeEvent(response, 'event: connections\ndata: {}\n\n')
   connectionListeners.add(connectionsChanged)
@@ -453,13 +512,14 @@ app.get('/api/events', (request, response) => {
   navigationListeners.add(navigationChanged)
   const keepAlive = setInterval(() => writeEvent(response, ': keep-alive\n\n'), 25_000)
   keepAlive.unref()
-  request.on('close', () => {
+  response.on('close', () => {
+    eventResponses.delete(response)
+    libraryEventResponses.delete(response)
     clearInterval(keepAlive)
     unsubscribe()
     unsubscribePulse()
     connectionListeners.delete(connectionsChanged)
     navigationListeners.delete(navigationChanged)
-    unsubscribeState()
   })
 })
 
@@ -479,14 +539,28 @@ app.get('/api/annotations/articles', (request, response) => {
   response.set('Cache-Control', 'no-store').json(database.annotations.articleIds(after))
 })
 app.post('/api/annotations', (request, response) => {
-  response.status(201).json({ id: database.annotations.create(request.body) })
+  const id = database.annotations.create(request.body)
+  broadcastEvent('annotations', { entryId: request.body.entryId, action: 'create' })
+  response.status(201).json({ id })
 })
 app.patch('/api/annotations/:id', (request, response) => {
-  database.annotations.change(Number(request.params.id), request.body?.revision, { note: request.body?.note })
+  const id = Number(request.params.id)
+  const entryId = database.transaction(() => {
+    const entryId = database.annotationEntryId(id)
+    database.annotations.change(id, request.body?.revision, { note: request.body?.note })
+    return entryId
+  })
+  broadcastEvent('annotations', { entryId, action: 'edit' })
   response.json({ ok: true })
 })
 app.delete('/api/annotations/:id', (request, response) => {
-  database.annotations.change(Number(request.params.id), deleteRevision(request))
+  const id = Number(request.params.id)
+  const entryId = database.transaction(() => {
+    const entryId = database.annotationEntryId(id)
+    database.annotations.change(id, deleteRevision(request))
+    return entryId
+  })
+  broadcastEvent('annotations', { entryId, action: 'delete' })
   response.json({ ok: true })
 })
 
@@ -656,7 +730,7 @@ app.post('/api/playback', (request, response) => {
   if (typeof id !== 'string' || typeof url !== 'string' || !Number.isFinite(position) || position < 0 || !Number.isSafeInteger(updatedAt) || updatedAt < 0) {
     return response.status(400).json({ error: 'Invalid playback position' })
   }
-  const result = database.savePlaybackPosition(id, url, position, updatedAt)
+  const result = database.savePlaybackPosition(id, url, position, updatedAt, undefined, () => broadcastProgress('playback', [id]))
   if (!result) return response.status(404).json({ error: 'Enclosure not found' })
   response.json(result)
 })
@@ -677,10 +751,12 @@ app.post('/api/playback/batch', (request, response) => {
     || (item.updatedAt !== undefined && (!Number.isSafeInteger(item.updatedAt) || item.updatedAt < 0)))) {
     return response.status(400).json({ error: 'Send up to 200 valid playback positions.' })
   }
+  const savedIds: string[] = []
   const results = database.transaction(() => items.map(({ entryId, url, position, duration, updatedAt }) => {
-    const current = database.savePlaybackPosition(entryId, url, position, updatedAt ?? Date.now(), duration)
+    const current = database.savePlaybackPosition(entryId, url, position, updatedAt ?? Date.now(), duration, () => { savedIds.push(entryId) })
     return { entryId, url, status: current ? 'ok' : 'missing', position: current?.position ?? null, updatedAt: current?.updatedAt ?? null }
   }))
+  broadcastProgress('playback', savedIds)
   response.json({ results })
 })
 
@@ -688,7 +764,8 @@ app.get('/api/reading', (_request, response) => response.json(database.recentRea
 app.post('/api/reading', (request, response) => {
   const position = Number(request.body?.position)
   if (!Number.isFinite(position) || position < 0 || position > 1) return response.status(400).json({ error: 'Invalid reading position' })
-  database.saveReadingProgress(String(request.body?.id || ''), position)
+  const id = String(request.body?.id || '')
+  if (database.saveReadingProgress(id, position).outcome === 'saved') broadcastProgress('reading', [id])
   response.json({ ok: true })
 })
 
@@ -698,7 +775,9 @@ app.post('/api/reading/offline', (request, response) => {
     || !(base === null || typeof base === 'string')) {
     return response.status(400).json({ error: 'Invalid offline reading position.' })
   }
-  response.json(database.saveReadingProgress(id, position, base))
+  const result = database.saveReadingProgress(id, position, base)
+  if (result.outcome === 'saved') broadcastProgress('reading', [id])
+  response.json(result)
 })
 
 interface ReadingReplayItem {
@@ -720,6 +799,7 @@ app.post('/api/reading/batch', (request, response) => {
     const status = { saved: 'saved', superseded: 'conflict', removed: 'missing' }[result.outcome]
     return { id, status, position: result.current.readingPosition ?? null, updatedAt: result.current.lastReadAt ?? null }
   }))
+  broadcastProgress('reading', results.filter(result => result.status === 'saved').map(result => result.id))
   response.json({ results })
 })
 
@@ -1418,10 +1498,12 @@ async function shutdown() {
   shutdownController.abort()
   const iconsStopped = feedIcons?.stop()
   const hooksStopped = webhooks.stop()
+  const pushStopped = pushDevices.stop()
   const deliveryStopped = briefingDelivery.stop()
   await greader.close()
   clearInterval(activityTimer)
   clearInterval(memoryTimer)
+  clearInterval(briefingEventsTimer)
   // Native SQLite can delay both worker termination and process.exit(). At the
   // deadline, OS teardown kills every thread and releases its locks without
   // cleanup. SQLite crash recovery applies on the next open.
@@ -1442,6 +1524,7 @@ async function shutdown() {
   await searchStopped
   await iconsStopped
   await hooksStopped
+  await pushStopped
   await deliveryStopped
   await briefingWork
   await database.drain(true)

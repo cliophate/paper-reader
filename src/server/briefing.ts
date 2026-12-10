@@ -340,6 +340,7 @@ export class BriefingService {
       signal.throwIfAborted()
       this.db.createBriefing(record, entries)
       if (!onDemand) this.db.recordBriefingConsidered([...new Set([...writers, ...all].map(entry => entry.id))], cutoff.getTime())
+      this.db.webhooks.enqueueBriefing({ id, kind, subject: record.subject, url: `${this.config.publicUrl}/briefings` })
       for (const attach of onSaved) attach(record)
     })
     return record

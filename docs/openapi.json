@@ -303,7 +303,27 @@
     "/api/events": {
       "get": {
         "operationId": "streamEvents",
-        "responses": {"200": {"description": "Server-sent events named sync, state, pulse, connections, and navigation.", "content": {"text/event-stream": {"schema": {"type": "string"}}}}, "default": {"$ref": "#/components/responses/Error"}}
+        "description": "The stream emits sync, state, pulse, connections and navigation. It also emits annotations with {entryId, action} (create, edit or delete), reading and playback with {entryIds}, readingPreferences with {revision, generation}, and briefing with {id, kind} (morning or evening).",
+        "responses": {"200": {"description": "Server-sent events for committed changes.", "content": {"text/event-stream": {"schema": {"type": "string"}}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/push/devices": {
+      "get": {
+        "operationId": "listPushDevices",
+        "responses": {"200": {"description": "Registered devices with endpoint URLs omitted. Owner login is required.", "content": {"application/json": {"schema": {"type": "object", "required": ["devices"], "properties": {"devices": {"type": "array", "items": {"$ref": "#/components/schemas/PushDevice"}}}}}}}, "401": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      },
+      "post": {
+        "operationId": "registerPushDevice",
+        "description": "Register an endpoint or update its existing registration. Paper supports up to 20 devices. When one or more subscribed events fire, Paper POSTs a JSON object with event and cursor (Unix milliseconds). The cursor timestamps the wake-up. Use your saved sync cursor to fetch changes.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PushRegistration"}}}},
+        "responses": {"200": {"description": "Saved device with its endpoint URL omitted.", "content": {"application/json": {"schema": {"type": "object", "required": ["device"], "properties": {"device": {"$ref": "#/components/schemas/PushDevice"}}}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/push/devices/{id}": {
+      "delete": {
+        "operationId": "removePushDevice",
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "Device removed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ok"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
       }
     }
   },
@@ -321,6 +341,28 @@
       "NotModified": {"description": "The snapshot is unchanged.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}}}}
     },
     "schemas": {
+      "PushEvent": {"type": "string", "enum": ["briefing_ready", "new_entries", "state"]},
+      "PushRegistration": {
+        "type": "object", "required": ["name", "kind", "endpoint"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 80},
+          "kind": {"type": "string", "enum": ["unifiedpush", "webhook"]},
+          "endpoint": {"type": "string", "format": "uri", "maxLength": 2048, "description": "HTTPS URL or HTTP URL at an exact origin in PAPER_TRUSTED_SAVE_ORIGINS. Embedded login details and fragments are forbidden."},
+          "events": {"type": "array", "maxItems": 3, "items": {"$ref": "#/components/schemas/PushEvent"}, "default": ["briefing_ready", "new_entries", "state"]}
+        }
+      },
+      "PushDevice": {
+        "type": "object", "required": ["id", "name", "kind", "events", "createdAt", "lastError", "lastSentAt"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "kind": {"type": "string", "enum": ["unifiedpush", "webhook"]},
+          "events": {"type": "array", "items": {"$ref": "#/components/schemas/PushEvent"}},
+          "createdAt": {"type": "integer"},
+          "lastError": {"type": "string"},
+          "lastSentAt": {"type": ["integer", "null"]}
+        }
+      },
       "Error": {
         "type": "object",
         "required": ["error"],

@@ -15,6 +15,7 @@ export class StandaloneRuntime {
     db.rules.onHiddenMatches = () => backend.state.invalidate()
   }
   onStateChanged(listener: Parameters<StandaloneBackend['state']['onStateChanged']>[0]) { return this.backend.state.onStateChanged(listener) }
+  syncing() { return this.running !== null }
   onSyncCompleted(listener: (completedAt: string) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   start() {
     if (!this.enabled || this.loop || this.controller.signal.aborted) return

@@ -5,7 +5,8 @@ export const FEED_MAINTENANCE_VERSION = 21
 export const FEED_OVERRIDE_VERSION = 22
 export const APP_TOKENS_VERSION = 35
 export const MOBILE_SYNC_VERSION = 36
-export const DATABASE_VERSION = MOBILE_SYNC_VERSION
+export const PUSH_DEVICES_VERSION = 37
+export const DATABASE_VERSION = PUSH_DEVICES_VERSION
 
 export function migrateAuth(db: DatabaseSync) {
   transaction(db, () => db.exec(`
