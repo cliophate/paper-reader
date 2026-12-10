@@ -3,6 +3,29 @@ import XCTest
 @testable import Paper
 
 final class PaperTests: XCTestCase {
+    func testStatusWithLoginOffUsesNoToken() throws {
+        XCTAssertEqual(try status(enabled: false).signInMode(), .tokenless)
+        XCTAssertEqual(try status(enabled: false, bearer: false, pkce: false).signInMode(), .tokenless)
+    }
+
+    func testStatusWithLoginOnAndPKCEUsesDeviceFlow() throws {
+        XCTAssertEqual(try status(enabled: true).signInMode(), .deviceFlow)
+    }
+
+    func testStatusWithLoginOnRequiresPKCEAndBearerTokens() throws {
+        for server in [status(enabled: true, pkce: false), status(enabled: true, bearer: false)] {
+            XCTAssertThrowsError(try server.signInMode()) { error in
+                guard case PaperError.incompatibleServer = error else { return XCTFail("Unexpected error: \(error)") }
+            }
+        }
+    }
+
+    func testStatusRejectsOtherAPIVersions() throws {
+        XCTAssertThrowsError(try status(version: 2, enabled: false).signInMode()) { error in
+            guard case PaperError.incompatibleServer = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+    }
+
     func testPKCEChallengeFromRFC7636() throws {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
         XCTAssertEqual(DeviceSignIn.challenge(for: verifier), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
@@ -49,6 +72,13 @@ final class PaperTests: XCTestCase {
         XCTAssertEqual(navigation.folders.first?.feeds.first?.unread, 5)
         XCTAssertEqual(navigation.uncategorized.first?.unread, 3)
         XCTAssertEqual(navigation.savedViews.first?.query, "minminutes:8")
+        let folder = try XCTUnwrap(navigation.folders.first)
+        let category = Stream.category(folder.id)
+        XCTAssertEqual(navigation.title(for: category), "Design")
+        XCTAssertEqual(category.query, [
+            URLQueryItem(name: "kind", value: "category"),
+            URLQueryItem(name: "id", value: "local:folder:1")
+        ])
         XCTAssertEqual(navigation.title(for: .feed("local:feed:7")), "Field Notes")
         XCTAssertEqual(navigation.title(for: .view("11")), "Long reads")
     }
@@ -68,5 +98,9 @@ final class PaperTests: XCTestCase {
     private func fixture<T: Decodable>(_ name: String) throws -> T {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json"))
         return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
+    }
+
+    private func status(version: Int = 1, enabled: Bool, bearer: Bool = true, pkce: Bool = true) -> ServerStatus {
+        ServerStatus(apiVersion: version, auth: .init(enabled: enabled, bearerTokens: bearer, pkceDeviceFlow: pkce))
     }
 }

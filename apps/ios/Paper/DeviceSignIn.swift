@@ -48,14 +48,18 @@ struct KeychainError: LocalizedError {
 enum SessionKeychain {
     struct Credential: Codable {
         let server: URL
-        let token: String
+        let token: String?
     }
 
     private static var query: [String: Any] {
-        [
+        var account = "session"
+        #if DEBUG && targetEnvironment(simulator)
+        if PaperAPI.simulatorFixtures != nil { account = "simulator-test-session" }
+        #endif
+        return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "io.github.cliophate.paper",
-            kSecAttrAccount as String: "session"
+            kSecAttrAccount as String: account
         ]
     }
 

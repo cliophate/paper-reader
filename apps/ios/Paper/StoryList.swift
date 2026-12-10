@@ -36,7 +36,7 @@ struct StoryList: View {
                     Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "circle.fill" : "checkmark") {
                         Task { await update(entry, operation: entry.read ? .unread : .read) }
                     }
-                    .tint(theme.ink)
+                    .tint(PaperTheme.readAction)
                     .disabled(updating)
                 }
                 .swipeActions(allowsFullSwipe: false) {
@@ -75,6 +75,16 @@ struct StoryList: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(theme.panel.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if api.token == nil {
+                Text("This server has no login. Anyone who can reach it can read it.")
+                    .font(.inter(12, relativeTo: .footnote))
+                    .foregroundStyle(theme.faint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(theme.panelStrong)
+            }
+        }
         .scrollEdgeEffectStyle(.hard, for: .all)
         .font(.inter(14))
         .navigationTitle(title)
@@ -175,34 +185,51 @@ private struct StoryRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let entry: Entry
 
+    private var age: String {
+        let minutes = Int(max(0, Date.now.timeIntervalSince(entry.date)) / 60)
+        return switch minutes {
+        case ..<60: "\(minutes)m"
+        case ..<1_440: "\(minutes / 60)h"
+        case ..<10_080: "\(minutes / 1_440)d"
+        default: entry.date.formatted(.dateTime.month(.abbreviated).day())
+        }
+    }
+
+    private var accessibilitySummary: String {
+        let age = entry.date.formatted(.relative(presentation: .numeric, unitsStyle: .wide))
+        let state = entry.read ? "Read" : "Unread"
+        let time = Duration.seconds(entry.readingMinutes * 60).formatted(.units(allowed: [.minutes], width: .wide))
+        let summary = "\(entry.headline), \(entry.feedTitle), \(age), \(state), \(time) to read"
+        return entry.starred ? "\(summary), Starred" : summary
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) :
                 AnyLayout(HStackLayout(spacing: 8))
             layout {
                 HStack(spacing: 6) {
+                    if !entry.read {
+                        Circle()
+                            .fill(theme.signal)
+                            .frame(width: 7, height: 7)
+                    }
                     FeedMark(title: entry.feedTitle, url: entry.feedUrl)
                     Text(entry.feedTitle)
                         .font(.inter(11, .bold, relativeTo: .caption))
                         .textCase(.uppercase)
                         .tracking(0.35)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                    if !entry.read {
-                        Circle()
-                            .fill(theme.signal)
-                            .frame(width: 6, height: 6)
-                            .accessibilityLabel("Unread")
-                    }
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                Text(entry.date, style: .relative)
+                Text(age)
                     .font(.inter(11, relativeTo: .caption))
             }
-            .foregroundStyle(theme.muted)
+            .foregroundStyle(theme.faint)
 
             Text(entry.headline)
                 .font(.inter(15, entry.read ? .semibold : .bold, relativeTo: .headline))
-                .foregroundStyle(entry.read ? theme.muted : theme.ink)
+                .foregroundStyle(theme.ink)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
 
             if !entry.excerpt.isEmpty {
@@ -214,16 +241,15 @@ private struct StoryRow: View {
 
             HStack(spacing: 8) {
                 Text("\(entry.readingMinutes) min")
-                    .accessibilityLabel("\(entry.readingMinutes) minutes to read")
                 if entry.starred {
                     Image(systemName: "star.fill")
-                        .accessibilityLabel("Starred")
                 }
             }
             .font(.inter(11, relativeTo: .caption))
-            .foregroundStyle(theme.muted)
+            .foregroundStyle(theme.faint)
             .padding(.top, 3)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
     }
 }

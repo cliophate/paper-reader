@@ -34,6 +34,7 @@ jobs:
           xcodebuild -version
           generator="$RUNNER_TEMP/xcodegen.zip"
           curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip -o "$generator"
+          # SHA-256 of xcodegen.zip from https://github.com/yonaskolb/XcodeGen/releases/tag/2.49.0
           printf '%s  %s\n' ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53 "$generator" | shasum -a 256 -c -
           unzip -q "$generator" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
@@ -73,4 +74,16 @@ jobs:
             .devices[$runtime] | map(select(.name | startswith("iPad mini"))) | first | .udid
           ')
           xcodebuild test -scheme Paper -destination "id=$device" \
-            -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/PaperTests.xcresult" \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+      - name: Export simulator screenshots
+        run: |
+          xcrun xcresulttool export attachments \
+            --path "$RUNNER_TEMP/PaperTests.xcresult" --output-path "$RUNNER_TEMP/ipad-screenshots"
+      - name: Upload simulator screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e94b4886f43607fa02 # v4
+        with:
+          name: Paper-iPad-mini-screenshots
+          path: ${{ runner.temp }}/ipad-screenshots
+          if-no-files-found: error
+          retention-days: 14

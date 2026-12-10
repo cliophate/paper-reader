@@ -3,8 +3,8 @@ import SwiftUI
 struct LibraryScreen: View {
     @Environment(\.paperTheme) private var theme
     @State private var stream: Stream? = .all
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var compactColumn: NavigationSplitViewColumn = .sidebar
+    @State private var columnVisibility: NavigationSplitViewVisibility = .doubleColumn
+    @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var selectedEntry: String?
     @State private var detail: Entry?
 
@@ -13,6 +13,12 @@ struct LibraryScreen: View {
     let onExpired: @MainActor () -> Void
 
     var body: some View {
+        GeometryReader { geometry in
+            library(width: geometry.size.width)
+        }
+    }
+
+    private func library(width: CGFloat) -> some View {
         NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
@@ -26,6 +32,16 @@ struct LibraryScreen: View {
             )
             .id(active)
             .navigationSplitViewColumnWidth(min: 300, ideal: 356, max: 430)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Refresh feeds", systemImage: "arrow.clockwise") { Task { await refresh() } }
+                        Button("Settings", systemImage: "gearshape", action: showSettings)
+                    } label: {
+                        Label("Library options", systemImage: "ellipsis")
+                    }
+                }
+            }
         } detail: {
             detailColumn
         }
@@ -34,6 +50,8 @@ struct LibraryScreen: View {
         .onChange(of: stream) {
             selectedEntry = nil
             detail = nil
+            compactColumn = .content
+            if width < 900 { columnVisibility = .doubleColumn }
         }
         .task { await refresh() }
     }
@@ -63,10 +81,14 @@ struct LibraryScreen: View {
                 if !navigation.folders.isEmpty || !navigation.uncategorized.isEmpty {
                     Section {
                         ForEach(navigation.folders) { folder in
-                            FolderRow(folder: folder) {
-                                ForEach(folder.feeds) { feed in feedRow(feed) }
+                            let destination = Stream.category(folder.id)
+                            FolderRow(title: folder.title, hasFeeds: !folder.feeds.isEmpty, selected: stream == destination) {
+                                sidebarLink(folder.title, to: destination, count: folder.unread) {
+                                    Image(systemName: "folder")
+                                }
+                            } content: {
+                                ForEach(folder.feeds) { feed in feedRow(feed, nested: true) }
                             }
-                            .listRowBackground(theme.bg)
                         }
                         ForEach(navigation.uncategorized) { feed in feedRow(feed) }
                     } header: {
@@ -75,7 +97,7 @@ struct LibraryScreen: View {
                 }
             } else if model.navigationError == nil {
                 ProgressView("Loading feeds")
-                    .listRowBackground(theme.bg)
+                    .listRowBackground(theme.panel)
             }
 
             if let error = model.navigationError {
@@ -85,27 +107,20 @@ struct LibraryScreen: View {
                         .foregroundStyle(theme.signal)
                     Button("Retry") { Task { await refresh() } }
                 }
-                .listRowBackground(theme.bg)
+                .listRowBackground(theme.panel)
             }
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
-        .background(theme.bg.ignoresSafeArea())
+        .background(theme.panel.ignoresSafeArea())
         .scrollEdgeEffectStyle(.hard, for: .all)
-        .navigationTitle("Library")
+        .navigationTitle("Paper")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text("Library").font(.inter(17, .bold, relativeTo: .headline))
+                Text("Paper").font(.literata(21, relativeTo: .headline))
+                    .foregroundStyle(theme.ink)
                     .accessibilityAddTraits(.isHeader)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button("Refresh feeds", systemImage: "arrow.clockwise") { Task { await refresh() } }
-                    Button("Settings", systemImage: "gearshape", action: showSettings)
-                } label: {
-                    Label("Library options", systemImage: "ellipsis")
-                }
             }
         }
         .refreshable { await refresh() }
@@ -113,18 +128,20 @@ struct LibraryScreen: View {
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
-            .font(.inter(12, .semibold, relativeTo: .caption))
-            .foregroundStyle(theme.muted)
+            .font(.inter(10, .semibold, relativeTo: .caption))
+            .textCase(.uppercase)
+            .tracking(0.7)
+            .foregroundStyle(theme.faint)
     }
 
-    private func feedRow(_ feed: Feed) -> some View {
-        sidebarLink(feed.title, to: .feed(feed.id), count: feed.unread) {
+    private func feedRow(_ feed: Feed, nested: Bool = false) -> some View {
+        sidebarLink(feed.title, to: .feed(feed.id), count: feed.unread, nested: nested) {
             FeedMark(title: feed.title, url: feed.url)
         }
     }
 
     private func sidebarLink<Mark: View>(
-        _ title: String, to destination: Stream, count: Int?, @ViewBuilder mark: () -> Mark
+        _ title: String, to destination: Stream, count: Int?, nested: Bool = false, @ViewBuilder mark: () -> Mark
     ) -> some View {
         NavigationLink(value: destination) {
             HStack(spacing: 8) {
@@ -138,15 +155,17 @@ struct LibraryScreen: View {
                     Text(count, format: .number)
                         .font(.inter(12, .semibold, relativeTo: .caption))
                         .monospacedDigit()
-                        .foregroundStyle(theme.muted)
+                        .foregroundStyle(theme.faint)
                         .accessibilityHidden(true)
                 }
             }
+            .padding(.leading, nested ? 20 : 0)
             .foregroundStyle(theme.ink)
         }
+        .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
         .accessibilityValue(countLabel(count, starred: destination == .starred))
-        .listRowBackground(stream == destination ? theme.selected : theme.bg)
+        .listRowBackground(stream == destination ? theme.selected : theme.panel)
     }
 
     private var detailColumn: some View {
@@ -188,34 +207,34 @@ struct LibraryScreen: View {
     }
 }
 
-private struct FolderRow<Content: View>: View {
+private struct FolderRow<Label: View, Content: View>: View {
     @Environment(\.paperTheme) private var theme
     @State private var expanded = true
-    let folder: Folder
+    let title: String
+    let hasFeeds: Bool
+    let selected: Bool
+    @ViewBuilder let label: () -> Label
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            content()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "folder")
-                    .accessibilityHidden(true)
-                Text(folder.title)
-                    .font(.inter(14, .semibold))
-                Spacer(minLength: 4)
-                if folder.unread > 0 {
-                    Text(folder.unread, format: .number)
-                        .font(.inter(12, .semibold, relativeTo: .caption))
-                        .monospacedDigit()
-                        .foregroundStyle(theme.muted)
-                        .accessibilityHidden(true)
+        HStack(spacing: 4) {
+            label()
+            if hasFeeds {
+                Button {
+                    withAnimation { expanded.toggle() }
+                } label: {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.faint)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(expanded ? "Collapse \(title)" : "Expand \(title)")
             }
-            .foregroundStyle(theme.ink)
-            .accessibilityLabel(folder.title)
-            .accessibilityValue(countLabel(folder.unread))
         }
+        .listRowBackground(selected ? theme.selected : theme.panel)
+        if expanded { content() }
     }
 }
 

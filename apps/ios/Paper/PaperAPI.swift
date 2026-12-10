@@ -55,8 +55,8 @@ enum PaperError: LocalizedError {
         case .invalidResponse: "The server returned a response Paper could not read. Check the server address and version."
         case .invalidCallback: "Paper could not verify the sign-in response. Start sign-in again."
         case .expiredRequest: "This sign-in request expired. Start sign-in again."
-        case .incompatibleServer: "This server needs Paper mobile API version 1 and owner sign-in."
-        case .expiredSignIn: "Your Paper sign-in expired. Sign in again."
+        case .incompatibleServer: "This server needs Paper mobile API version 1 and device sign-in support if login is enabled."
+        case .expiredSignIn: "Sign in to your Paper server to continue."
         case .unreachable: "Paper could not reach your server. Check your connection and any VPN or tailnet you use."
         case .connectionNotTrusted: "Paper could not verify the server's HTTPS connection."
         case .redirect: "The server redirected an API request. Check the server address and proxy settings."
@@ -66,12 +66,13 @@ enum PaperError: LocalizedError {
 }
 
 enum Stream: Hashable {
-    case all, starred, feed(String), view(String)
+    case all, starred, category(String), feed(String), view(String)
 
     var query: [URLQueryItem] {
         switch self {
         case .all: [URLQueryItem(name: "kind", value: "all")]
         case .starred: [URLQueryItem(name: "kind", value: "starred")]
+        case let .category(id): [URLQueryItem(name: "kind", value: "category"), URLQueryItem(name: "id", value: id)]
         case let .feed(id): [URLQueryItem(name: "kind", value: "feed"), URLQueryItem(name: "id", value: id)]
         case let .view(id): [URLQueryItem(name: "kind", value: "view"), URLQueryItem(name: "id", value: id)]
         }
@@ -89,6 +90,7 @@ struct NavigationSnapshot: Decodable {
         switch stream {
         case .all: "All"
         case .starred: "Starred"
+        case let .category(id): folders.first { $0.id == id }?.title ?? "Folder"
         case let .feed(id):
             (folders.lazy.flatMap(\.feeds).first { $0.id == id } ??
                 uncategorized.first { $0.id == id })?.title ?? "Feed"
@@ -140,6 +142,10 @@ struct Entry: Decodable, Identifiable {
 }
 
 struct ServerStatus: Decodable {
+    enum SignInMode: Equatable {
+        case tokenless, deviceFlow
+    }
+
     struct Auth: Decodable {
         let enabled: Bool
         let bearerTokens: Bool
@@ -148,7 +154,13 @@ struct ServerStatus: Decodable {
 
     let apiVersion: Int
     let auth: Auth
-    let features: [String: Bool]
+
+    func signInMode() throws -> SignInMode {
+        guard apiVersion == 1 else { throw PaperError.incompatibleServer }
+        if !auth.enabled { return .tokenless }
+        guard auth.bearerTokens, auth.pkceDeviceFlow else { throw PaperError.incompatibleServer }
+        return .deviceFlow
+    }
 }
 
 struct DeviceAuthorization: Decodable {
@@ -194,12 +206,10 @@ struct PaperAPI {
         return token
     }
 
-    func status() async throws -> ServerStatus {
+    func signInMode() async throws -> ServerStatus.SignInMode {
         let (data, _) = try await request("/api/status")
         let status: ServerStatus = try decode(data)
-        guard status.apiVersion == 1, status.auth.enabled,
-              status.auth.bearerTokens, status.auth.pkceDeviceFlow else { throw PaperError.incompatibleServer }
-        return status
+        return try status.signInMode()
     }
 
     func navigation(etag: String?) async throws -> NavigationResult {
@@ -244,6 +254,16 @@ struct PaperAPI {
         _ path: String, query: [URLQueryItem] = [], etag: String? = nil, body: Data? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: try server.endpoint(path, query: query), timeoutInterval: 25)
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixtures = Self.simulatorFixtures {
+            guard let fixture = fixtures[path],
+                  let url = request.url,
+                  let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+                throw PaperError.invalidResponse
+            }
+            return (Data(fixture.utf8), response)
+        }
+        #endif
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
@@ -272,15 +292,21 @@ struct PaperAPI {
         if (300..<400).contains(status) { throw PaperError.redirect }
         guard (200..<300).contains(status) else {
             struct ErrorBody: Decodable {
-                let error: String
+                let error: String?
                 let code: String?
             }
             let body = try? JSONDecoder().decode(ErrorBody.self, from: data)
-            if status == 401, token != nil, body?.code == "login-required" { throw PaperError.expiredSignIn }
+            if status == 401, body?.code == "login-required" { throw PaperError.expiredSignIn }
             throw PaperError.server(status, body?.error)
         }
         return (data, response)
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    static let simulatorFixtures = ProcessInfo.processInfo.environment["PAPER_UI_FIXTURES"].map {
+        (try? JSONDecoder().decode([String: String].self, from: Data($0.utf8))) ?? [:]
+    }
+    #endif
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral

@@ -36,6 +36,20 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.cliophate.paper.tests
         TARGETED_DEVICE_FAMILY: "2"
         GENERATE_INFOPLIST_FILE: YES
+  PaperUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+      - path: Tests/Fixtures
+    dependencies:
+      - target: Paper
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.cliophate.paper.uitests
+        TARGETED_DEVICE_FAMILY: "2"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Paper
 schemes:
   Paper:
     build:
@@ -44,3 +58,4 @@ schemes:
     test:
       targets:
         - PaperTests
+        - PaperUITests

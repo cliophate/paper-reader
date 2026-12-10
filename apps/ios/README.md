@@ -1,6 +1,6 @@
 # Paper for iPad
 
-Paper needs iPadOS 26 or later and a Paper server with HTTPS and owner sign-in.
+Paper needs iPadOS 26 or later and a Paper server with HTTPS. If your server uses owner login, Paper signs you in through your browser. If login is off, Paper connects directly.
 
 The [iPad app workflow](../../.github/workflows/ios.yml) generates the Xcode project from `project.yml`, packages an unsigned `Paper.ipa`, and runs tests on an iPad simulator. Open a successful run under **Actions**, download **Paper-iPad-unsigned** under **Artifacts**, and unzip it. GitHub keeps the artifact for 14 days.
 

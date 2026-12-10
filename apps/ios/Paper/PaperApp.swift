@@ -43,7 +43,7 @@ private struct PaperRoot: View {
                         if let library {
                             LabeledContent("Server", value: library.api.server.url.host() ?? address)
                         }
-                        Button("Sign out", role: .destructive) { signOut() }
+                        signOutButton
                     }
                     .listRowBackground(theme.panel)
                     if let issue {
@@ -104,15 +104,19 @@ private struct PaperRoot: View {
                         .accessibilityAddTraits(.updatesFrequently)
                 }
                 if isWorking {
-                    ProgressView(hasSavedSession ? "Connecting" : "Signing in")
+                    ProgressView("Connecting")
                         .font(.inter(14, relativeTo: .subheadline))
                 } else if hasSavedSession {
-                    Button("Reconnect") { Task { await restore() } }
-                        .buttonStyle(.borderedProminent)
-                    Button("Sign out", role: .destructive) { signOut() }
+                    Button { Task { await restore() } } label: {
+                        Text("Reconnect").foregroundStyle(theme.accentInk)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    signOutButton
                 } else {
-                    Button("Sign in") { Task { await signInToServer() } }
-                        .buttonStyle(.borderedProminent)
+                    Button { Task { await signInToServer() } } label: {
+                        Text("Connect").foregroundStyle(theme.accentInk)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
             }
             .font(.inter(16, .semibold))
@@ -123,6 +127,17 @@ private struct PaperRoot: View {
             .padding(.vertical, 64)
         }
         .background(theme.bg.ignoresSafeArea())
+    }
+
+    private var signOutButton: some View {
+        Button(role: .destructive) { signOut() } label: {
+            Text("Sign out")
+                .foregroundStyle(theme.signal)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        .tint(theme.signal)
     }
 
     @MainActor private func restore() async {
@@ -137,9 +152,16 @@ private struct PaperRoot: View {
             }
             hasSavedSession = true
             address = saved.server.absoluteString
-            let api = PaperAPI(server: try PaperServer(address), token: saved.token)
-            let status = try await api.status()
-            library = LibraryModel(api: api, status: status)
+            var api = PaperAPI(server: try PaperServer(address), token: saved.token)
+            let mode = try await api.signInMode()
+            try Task.checkCancellation()
+            if mode == .tokenless, api.token != nil {
+                api.token = nil
+                try SessionKeychain.save(.init(server: api.server.url, token: nil))
+            } else if mode == .deviceFlow, api.token == nil {
+                throw PaperError.expiredSignIn
+            }
+            library = LibraryModel(api: api)
         } catch PaperError.expiredSignIn {
             signOut(message: PaperError.expiredSignIn.localizedDescription)
         } catch is CancellationError {
@@ -158,23 +180,22 @@ private struct PaperRoot: View {
         do {
             let server = try PaperServer(address)
             var api = PaperAPI(server: server)
-            let verifier = try DeviceSignIn.randomString()
-            let state = try DeviceSignIn.randomString()
-            let request = try await api.startSignIn(challenge: DeviceSignIn.challenge(for: verifier), state: state)
-            guard request.expiresAt > Int64(Date().timeIntervalSince1970 * 1000) else { throw PaperError.expiredRequest }
-
-            let url = try server.authorizationURL(request.authorizeUrl)
-            let callback = try await webAuthentication.authenticate(
-                using: url, callback: .customScheme(DeviceSignIn.scheme), additionalHeaderFields: [:]
-            )
-            let code = try DeviceSignIn.code(from: callback, state: state)
-            let credential = try await api.exchange(code: code, verifier: verifier)
-            api.token = credential.token
-            let status = try await api.status()
+            let mode: ServerStatus.SignInMode
+            do {
+                mode = try await api.signInMode()
+            } catch PaperError.expiredSignIn {
+                // Login-enabled servers can require a session for /api/status.
+                // Check their capabilities with the app token after device sign-in.
+                mode = .deviceFlow
+            }
+            if mode == .deviceFlow {
+                api.token = try await deviceToken(using: api)
+                if try await api.signInMode() == .tokenless { api.token = nil }
+            }
             try Task.checkCancellation()
-            try SessionKeychain.save(.init(server: server.url, token: credential.token))
+            try SessionKeychain.save(.init(server: server.url, token: api.token))
             hasSavedSession = true
-            library = LibraryModel(api: api, status: status)
+            library = LibraryModel(api: api)
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
             return
         } catch is CancellationError {
@@ -182,6 +203,20 @@ private struct PaperRoot: View {
         } catch {
             issue = error.localizedDescription
         }
+    }
+
+    private func deviceToken(using api: PaperAPI) async throws -> String {
+        let verifier = try DeviceSignIn.randomString()
+        let state = try DeviceSignIn.randomString()
+        let request = try await api.startSignIn(challenge: DeviceSignIn.challenge(for: verifier), state: state)
+        guard request.expiresAt > Int64(Date().timeIntervalSince1970 * 1000) else { throw PaperError.expiredRequest }
+
+        let url = try api.server.authorizationURL(request.authorizeUrl)
+        let callback = try await webAuthentication.authenticate(
+            using: url, callback: .customScheme(DeviceSignIn.scheme), additionalHeaderFields: [:]
+        )
+        let code = try DeviceSignIn.code(from: callback, state: state)
+        return try await api.exchange(code: code, verifier: verifier).token
     }
 
     private func signOut(message: String? = nil) {
@@ -212,15 +247,13 @@ private struct PaperRoot: View {
 @Observable @MainActor
 final class LibraryModel {
     let api: PaperAPI
-    let status: ServerStatus
     private(set) var navigation: NavigationSnapshot?
     private(set) var navigationError: String?
     private var etag: String?
     @ObservationIgnored private var refreshID = UUID()
 
-    init(api: PaperAPI, status: ServerStatus) {
+    init(api: PaperAPI) {
         self.api = api
-        self.status = status
     }
 
     func refresh(onExpired: @MainActor () -> Void) async {
