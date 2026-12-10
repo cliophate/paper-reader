@@ -7,7 +7,7 @@ import { migrateFeedMaintenance } from './feed-maintenance.js'
 import { privateFeedRef } from './subscription-url.js'
 import { FeedOverrideStore, migrateFeedOverrides } from './feed-overrides.js'
 import { isMediaFileUrl } from './media-file-url.js'
-import { ENCLOSURE_SCHEMA_VERSION, entryEnclosures, migrateEnclosures, replaceEnclosures } from './enclosure-store.js'
+import { ENCLOSURE_SCHEMA_VERSION, migrateEnclosures, replaceEnclosures } from './enclosure-store.js'
 import { ReadingPreferenceStore, migrateReadingPreferences, READING_PREFERENCES_VERSION } from './reading-preference-store.js'
 import { AI_ACTIVITY_VERSION, AiActivityStore, migrateAiActivity } from './ai-activity.js'
 import { migrateFeedCheckSettings } from './feed-check-settings.js'
@@ -26,7 +26,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { normalizeFeedContent, normalizeFeedThumbnail, normalizeFeedTitle } from './feed-content.js'
 import { isEditorialLinkedFeed } from './entry-kind.js'
 import { IdentityStore, migrateIdentity, type BackendIdentity, type SourceItemIdentity, type IdentityResolution } from './identity.js'
-import { retryBusy, transaction } from './transaction.js'
+import { isSqliteBusy, retryBusy, transaction } from './transaction.js'
 import { FeedFetchStore, migrateFeedFetchState } from './feed-fetch-state.js'
 import { migrateStandaloneSetup } from './migration-schema.js'
 import { parseSearch, SearchLimitError } from './search-query.js'
@@ -46,6 +46,7 @@ import type { Topic } from './topics.js'
 import { publicationDomain, qualifiesForNewCollection, sourceDomain } from './pulse-rules.js'
 import type { PulseCatchUp, PulseSource, StoryChoice, SavedStoryChoice } from '../shared/pulse.js'
 import type { Discussion } from '../shared/discussion.js'
+import type { BriefingSummary } from '../shared/briefings.js'
 
 const ORPHANED_STORY_CHOICE_TTL_MS = 30 * 86_400_000
 
@@ -55,6 +56,8 @@ const entryColumns = `entries.id, entries.feed_id, entries.feed_title, entries.f
   entries.excerpt, entries.published_at, entries.timestamp, entries.crawled_at, entries.enclosures_checked,
   entries.reading_minutes, entries.thumbnail_url, entries.kind, entry_state.read, entry_state.starred,
   entry_state.state_revision, entry_state.greader_modified_ms`
+const hasNormalizedContent = "SELECT 1 FROM pragma_table_info('entries') WHERE name = 'content_normalized'"
+type ImportedEntry = Entry & { normalizedContentText?: string }
 
 export interface BriefingRecord {
   id: string
@@ -222,28 +225,33 @@ export class PaperDatabase {
   private checkpointHandler?: () => void
   private muteBackfillRequested = false
   private muteBackfill: Promise<void> | undefined
+  private readonly readOnly: boolean
+  private readonly entryColumns: string
   private urlComparisons = 0
   private urlScanStart = 0
 
   constructor(databasePath: string, options: { readOnly?: boolean } = {}) {
     this.databasePath = databasePath
+    this.readOnly = Boolean(options.readOnly)
     if (!options.readOnly) fs.mkdirSync(path.dirname(databasePath), { recursive: true })
     this.db = new DatabaseSync(databasePath, { readOnly: options.readOnly, timeout: BUSY_TIMEOUT_MS })
     try {
+      this.db.exec('PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -65536;')
       if (options.readOnly) {
         if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) !== DATABASE_VERSION
           || this.getSyncValue('fulltext_search_v1') !== 'true') throw new Error('Search requires the current initialized database schema')
       } else {
         this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
-        this.backupBeforeMigration(7, 'identity')
-        this.backupBeforeMigration(8, 'organization')
-        this.backupBeforeMigration(9, 'feed-fetch')
-        this.backupBeforeMigration(10, 'standalone-setup')
-        this.backupBeforeMigration(11, 'search-rows')
-        this.backupBeforeMigration(12, 'link-numbers')
-        this.backupBeforeMigration(13, 'feed-checks')
-        this.backupBeforeMigration(14, 'retention')
-        this.backupBeforeMigration(17, 'miniflux')
+        const earlyMigrations = [
+          [7, 'identity'], [8, 'organization'], [9, 'feed-fetch'], [10, 'standalone-setup'],
+          [11, 'search-rows'], [12, 'link-numbers'], [13, 'feed-checks'], [14, 'retention'], [17, 'miniflux'],
+        ] as const
+        let initialBackup: string | undefined
+        for (const [target, name] of earlyMigrations) {
+          // These names all refer to the same snapshot taken before migrate().
+          const backup = this.backupBeforeMigration(target, name, initialBackup)
+          initialBackup ??= backup
+        }
         const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version || 0)
         // Current-schema participants must not drop/recreate triggers on every
         // open. Coordinated bootstrap performs upgrades under exclusive access.
@@ -336,7 +344,18 @@ export class PaperDatabase {
           if (version > 0 && version < REGEX_RULES_VERSION) this.backupBeforeMigration(REGEX_RULES_VERSION, 'regex-rules')
           migrateRegexRules(this.db)
         }
+        if (!this.db.prepare(hasNormalizedContent).get()) transaction(this.db, () => {
+          this.ensureColumn('entries', 'content_normalized', 'INTEGER NOT NULL DEFAULT 0')
+        })
+        this.db.exec(`
+          CREATE INDEX IF NOT EXISTS article_urls_url ON article_urls(url);
+          CREATE INDEX IF NOT EXISTS entries_feed_published ON entries(feed_id, published_at);
+          CREATE INDEX IF NOT EXISTS search_pages_created ON search_pages(created_at);
+          CREATE INDEX IF NOT EXISTS briefings_created ON briefings(created_at DESC);
+        `)
       }
+      const normalized = !options.readOnly || this.db.prepare(hasNormalizedContent).get()
+      this.entryColumns = normalized ? `${entryColumns}, entries.content_normalized` : entryColumns
       this.savedViews = new SavedViews(this.db)
       this.rules = new ArticleRules(this)
       this.db.function('checked_url_match', { directOnly: true }, matched => {
@@ -370,10 +389,17 @@ export class PaperDatabase {
 
   get searchDatabasePath() { return this.databasePath }
 
+  async drain(stop = false) {
+    if (stop) this.closed = true
+    await this.muteBackfill
+  }
+
   close() {
     this.closed = true
     this.rules.close()
-    this.db.close()
+    try { if (!this.readOnly) this.db.exec('PRAGMA optimize') }
+    catch (error) { if (!isSqliteBusy(error)) throw error }
+    finally { this.db.close() }
   }
 
   get organizationCapabilities() {
@@ -382,27 +408,31 @@ export class PaperDatabase {
       : kind === 'miniflux' ? MINIFLUX_ORGANIZATION_CAPABILITIES : FRESHRSS_ORGANIZATION_CAPABILITIES
   }
 
-  private backupBeforeMigration(target: number, name: string) {
+  private backupBeforeMigration(target: number, name: string, existingBackup?: string): string | undefined {
     const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version || 0)
     if (version > DATABASE_VERSION) throw new Error('This database was created by a newer Paper version')
     if (!version || version >= target) return
     const backupPath = `${this.databasePath}.before-${name}-v${target}`
     const temporaryPath = `${backupPath}.tmp`
     fs.rmSync(temporaryPath, { force: true })
-    fs.closeSync(fs.openSync(temporaryPath, 'wx', 0o600))
     try {
-      this.db.prepare('VACUUM INTO ?').run(temporaryPath)
-      const backup = new DatabaseSync(temporaryPath, { readOnly: true })
-      try {
-        if (backup.prepare('PRAGMA user_version').get()?.user_version !== version
-          || backup.prepare('PRAGMA quick_check(1)').get()?.quick_check !== 'ok') {
-          throw new Error('Migration backup failed verification')
-        }
-      } finally { backup.close() }
+      if (existingBackup) fs.linkSync(existingBackup, temporaryPath)
+      else {
+        fs.closeSync(fs.openSync(temporaryPath, 'wx', 0o600))
+        this.db.prepare('VACUUM INTO ?').run(temporaryPath)
+        const backup = new DatabaseSync(temporaryPath, { readOnly: true })
+        try {
+          if (backup.prepare('PRAGMA user_version').get()?.user_version !== version
+            || backup.prepare('PRAGMA quick_check(1)').get()?.quick_check !== 'ok') {
+            throw new Error('Migration backup failed verification')
+          }
+        } finally { backup.close() }
+      }
       if (fs.existsSync(backupPath)) {
         fs.linkSync(backupPath, `${backupPath}.${Date.now()}-${crypto.randomUUID()}`)
       }
       fs.renameSync(temporaryPath, backupPath)
+      return backupPath
     } finally { fs.rmSync(temporaryPath, { force: true }) }
   }
 
@@ -477,12 +507,12 @@ export class PaperDatabase {
 
   importSourceEntries(backendId: string, subscriptionId: string, items: Array<{
     identity: SourceItemIdentity
-    entry: Omit<Entry, 'id' | 'feedId' | 'read' | 'starred' | 'sourceOrder'>
+    entry: Omit<ImportedEntry, 'id' | 'feedId' | 'read' | 'starred' | 'sourceOrder'>
   }>, options: { checkpoint?: { key: string; value: string } | Array<{ key: string; value: string }>; feedTitle?: string; successfulFetchAt?: number } = {}): IdentityResolution[] {
     return transaction(this.db, () => {
       this.assertLocalBackend(backendId)
       this.identities.assertSubscription(backendId, subscriptionId)
-      const entries: Entry[] = []
+      const entries: ImportedEntry[] = []
       const arrival = this.db.prepare('SELECT crawled_at, first_seen_at FROM entries WHERE id = ?')
       const results = items.map(item => {
         const result = this.identities.resolve(backendId, subscriptionId, item.identity)
@@ -977,18 +1007,35 @@ export class PaperDatabase {
         }
       }
       this.upsertEntries([...fresh.values()])
-      return entries.map(entry => {
+      return this.decorateEntries(entries.map(entry => {
         const state = this.offlineState(entry.id)
         const matches = state && (fresh.has(entry.id) || entry.read === state.read && entry.starred === state.starred)
-        return this.decorateEntry(matches ? { ...entry, ...state } : entry)
-      })
+        return matches ? { ...entry, ...state } : entry
+      }))
     })
   }
 
   numberEntry(entry: Entry): Entry {
-    const row = this.db.prepare('SELECT sequence FROM article_arrivals WHERE entry_id = ?').get(entry.id)
-    const enclosures = entryEnclosures(this.db, entry.id)
-    return { ...entry, enclosures: enclosures.length ? enclosures : undefined, linkNumber: row ? Number(row.sequence) : undefined }
+    return this.numberStoredEntries([entry])[0]
+  }
+
+  private numberStoredEntries(entries: Entry[], ids = JSON.stringify(entries.map(entry => entry.id))): Entry[] {
+    if (!entries.length) return entries
+    const numbers = new Map(this.db.prepare(`SELECT entry_id, sequence FROM article_arrivals
+      WHERE entry_id IN (SELECT value FROM json_each(?))`).all(ids).map(row => [String(row.entry_id), Number(row.sequence)]))
+    const enclosures = new Map<string, NonNullable<Entry['enclosures']>>()
+    const files = this.db.prepare(`SELECT entry_id, url, type, size, duration, position, updated_at FROM article_enclosures
+      WHERE entry_id IN (SELECT value FROM json_each(?)) AND ordinal IS NOT NULL ORDER BY entry_id, ordinal`).all(ids)
+    for (const row of files) {
+      const url = String(row.url)
+      if (!isMediaFileUrl(url)) continue
+      const id = String(row.entry_id)
+      const list = enclosures.get(id) ?? []
+      list.push({ url, type: String(row.type), size: row.size === null ? undefined : Number(row.size),
+        duration: row.duration === null ? undefined : Number(row.duration), position: Number(row.position), updatedAt: Number(row.updated_at) })
+      enclosures.set(id, list)
+    }
+    return entries.map(entry => ({ ...entry, enclosures: enclosures.get(entry.id), linkNumber: numbers.get(entry.id) }))
   }
 
   entryByNumber(number: number): Entry | null {
@@ -1049,15 +1096,15 @@ export class PaperDatabase {
     }
   }
 
-  upsertEntries(entries: Entry[]) {
+  upsertEntries(entries: ImportedEntry[]) {
     if (!entries.length) return
     const now = new Date().toISOString()
     const statement = this.db.prepare(`
       INSERT INTO entries (
         id, feed_id, feed_title, feed_url, title, author, url, canonical_url,
         source_domain, content_html, content_text, excerpt, published_at, timestamp,
-        crawled_at, reading_minutes, thumbnail_url, kind, synced_at, first_seen_at, source_order, enclosures_checked
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        crawled_at, reading_minutes, thumbnail_url, kind, synced_at, first_seen_at, source_order, enclosures_checked, content_normalized
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         feed_id = excluded.feed_id,
         feed_title = excluded.feed_title,
@@ -1070,6 +1117,7 @@ export class PaperDatabase {
         source_domain = excluded.source_domain,
         content_html = excluded.content_html,
         content_text = excluded.content_text,
+        content_normalized = excluded.content_normalized,
         excerpt = excluded.excerpt,
         published_at = excluded.published_at,
         timestamp = excluded.timestamp,
@@ -1098,7 +1146,7 @@ export class PaperDatabase {
       const hasCachedArticles = Boolean(this.db.prepare('SELECT 1 FROM article_cache LIMIT 1').get())
       for (const entry of entries) {
         this.assertImportedIdentity(entry)
-        const contentText = plainText(entry.contentHtml)
+        const contentText = entry.normalizedContentText ?? plainText(entry.contentHtml)
         const canonicalUrl = normalizeUrl(entry.url)
         const initializeState = (entry.read || entry.starred) && !exists.get(entry.id)
         statement.run(
@@ -1108,6 +1156,7 @@ export class PaperDatabase {
           entry.crawledAt || entry.timestamp,
           entry.readingMinutes,
           entry.thumbnailUrl, entry.kind, now, Date.parse(now), entry.sourceOrder || '', entry.enclosures ? 1 : 0,
+          Number(entry.normalizedContentText !== undefined),
         )
         if (initializeState) initialState.run(entry.read ? 1 : 0, entry.starred ? 1 : 0, entry.id)
         if (entry.enclosures) replaceEnclosures(this.db, entry.id, entry.enclosures)
@@ -1191,7 +1240,7 @@ export class PaperDatabase {
 
   pulseCandidates(after: number, before: number, scanned: boolean, limit: number): Entry[] {
     const rows = this.db.prepare(`
-      SELECT ${entryColumns} FROM entries ${stateJoin}
+      SELECT ${this.entryColumns} FROM entries ${stateJoin}
       WHERE kind = 'article' AND (entries.timestamp >= ? OR entries.first_seen_at >= ?) AND entries.timestamp <= ?
         AND entries.feed_id NOT IN (SELECT value FROM json_each(?))
         AND ${scanned ? '' : 'NOT'} EXISTS (SELECT 1 FROM pulse_scanned WHERE entry_id = entries.id)
@@ -1199,7 +1248,7 @@ export class PaperDatabase {
         AND NOT EXISTS (SELECT 1 FROM muted_entries WHERE entry_id = entries.id)
       ORDER BY entries.timestamp DESC, id LIMIT ?
     `).all(after, after, before, JSON.stringify([...this.aiActivity.excludedFeeds()]), limit) as Array<Record<string, string | number>>
-    return rows.map(row => this.numberEntry(entryFromRow(row)))
+    return this.numberStoredEntries(rows.map(entryFromRow))
   }
 
   pulseRelatedCandidates(entries: Entry[], now: number, limit = 80): Entry[] {
@@ -1207,14 +1256,14 @@ export class PaperDatabase {
     const words = [...new Set(entries.flatMap(entry => entry.title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []))].filter(word => !stop.has(word)).slice(0, 180)
     if (!words.length) return []
     const query = words.map(word => `"${word}"`).join(' OR ')
-    const rows = this.db.prepare(`SELECT ${entryColumns} FROM entries_fts JOIN entries ON entries.id = entries_fts.entry_id ${stateJoin}
+    const rows = this.db.prepare(`SELECT ${this.entryColumns} FROM entries_fts JOIN entries ON entries.id = entries_fts.entry_id ${stateJoin}
       WHERE entries_fts MATCH ? AND entries.kind = 'article' AND entries.timestamp >= ? AND entries.timestamp <= ?
       AND entries.feed_id NOT IN (SELECT value FROM json_each(?))
       AND EXISTS (SELECT 1 FROM pulse_scanned WHERE entry_id = entries.id)
       AND NOT EXISTS (SELECT 1 FROM pulse_memberships WHERE entry_id = entries.id)
       AND NOT EXISTS (SELECT 1 FROM muted_entries WHERE entry_id = entries.id)
       ORDER BY bm25(entries_fts), entries.timestamp DESC, entries.id LIMIT ?`).all(query, now - 30 * 86_400_000, now + 60_000, JSON.stringify([...this.aiActivity.excludedFeeds()]), limit) as Array<Record<string, string | number>>
-    return rows.map(row => this.numberEntry(entryFromRow(row)))
+    return this.numberStoredEntries(rows.map(entryFromRow))
   }
 
   briefingEntries(stream: StreamRef, options: BriefingEntryOptions): Entry[] {
@@ -1239,10 +1288,10 @@ export class PaperDatabase {
     }
     const priority = options.followed?.size ? '(entries.id IN (SELECT value FROM json_each(?))) DESC,' : ''
     if (options.followed?.size) parameters.push(JSON.stringify([...options.followed]))
-    const rows = this.db.prepare(`SELECT ${entryColumns} FROM entries ${stateJoin} LEFT JOIN briefing_considered ON briefing_considered.entry_id = entries.id
+    const rows = this.db.prepare(`SELECT ${this.entryColumns} FROM entries ${stateJoin} LEFT JOIN briefing_considered ON briefing_considered.entry_id = entries.id
       WHERE ${clauses.join(' AND ')} ORDER BY ${priority} COALESCE(briefing_considered.considered_at, 0), MAX(entries.timestamp, entries.first_seen_at) DESC, entries.id
       LIMIT ?`).all(...parameters, options.limit || 1000) as Array<Record<string, string | number>>
-    return rows.map(row => this.numberEntry(entryFromRow(row)))
+    return this.numberStoredEntries(rows.map(entryFromRow))
   }
 
   recordBriefingConsidered(ids: string[], at: number) {
@@ -1459,7 +1508,7 @@ export class PaperDatabase {
   coverageTopics(options: { after: Date; before: Date; eligibleIds?: Set<string> }): Topic[] {
     const clusterRows = this.db.prepare('SELECT * FROM coverage_clusters ORDER BY last_published_at DESC, id').all() as Array<Record<string, string>>
     const memberRows = this.db.prepare(`
-      SELECT coverage_cluster_entries.cluster_id, coverage_cluster_entries.position, ${entryColumns}
+      SELECT coverage_cluster_entries.cluster_id, coverage_cluster_entries.position, ${this.entryColumns}
       FROM coverage_cluster_entries
       JOIN entries ON entries.id = coverage_cluster_entries.entry_id ${stateJoin}
       WHERE NOT EXISTS (SELECT 1 FROM muted_entries WHERE muted_entries.entry_id = entries.id)
@@ -1706,21 +1755,23 @@ export class PaperDatabase {
       if (this.pageCursor(stream, options).scope !== scope) throw new Error('This list changed. Refresh to continue.')
       const eligible = new Set(this.matchingEntryIds(stream, options, now))
       let offset = Math.max(0, cursor.offset || 0)
-      const items: Entry[] = []
-      const article = this.db.prepare(`SELECT ${entryColumns} FROM entries ${stateJoin} WHERE entries.id = ?`)
-      const match = search?.match || ''
-      const snippet = match && this.db.prepare(`SELECT snippet(entries_fts, 4, '', '', '…', 32) AS excerpt
-        FROM entries_fts WHERE rowid = (SELECT id FROM entry_search_rows WHERE entry_id = ?) AND entries_fts MATCH ?`)
-      while (offset < ids.length && items.length < limit) {
+      const pageIds: string[] = []
+      while (offset < ids.length && pageIds.length < limit) {
         const id = ids[offset++]
-        if (!eligible.has(id)) continue
-        const row = article.get(id)
-        if (row) {
-          const entry = this.decorateEntry(entryFromRow(row as Record<string, string | number>))
-          entry.searchSnapshot = snapshot
-          entry.searchExcerpt = String((snippet && snippet.get(id, match)?.excerpt) || entry.excerpt)
-          items.push(entry)
-        }
+        if (eligible.has(id)) pageIds.push(id)
+      }
+      const pageJson = JSON.stringify(pageIds)
+      const rows = this.db.prepare(`SELECT ${this.entryColumns} FROM json_each(?) AS page
+        CROSS JOIN entries ON entries.id = page.value ${stateJoin} ORDER BY page.key`)
+        .all(pageJson) as Array<Record<string, string | number>>
+      const match = search?.match || ''
+      const snippets = match && pageIds.length ? new Map(this.db.prepare(`SELECT entry_id, snippet(entries_fts, 4, '', '', '…', 32) AS excerpt
+        FROM entries_fts WHERE rowid IN (SELECT id FROM entry_search_rows WHERE entry_id IN (SELECT value FROM json_each(?)))
+        AND entries_fts MATCH ?`).all(pageJson, match).map(row => [String(row.entry_id), String(row.excerpt)])) : undefined
+      const items = this.decorateEntries(rows.map(entryFromRow))
+      for (const entry of items) {
+        entry.searchSnapshot = snapshot
+        entry.searchExcerpt = snippets?.get(entry.id) || entry.excerpt
       }
       return { items, continuation: ids.slice(offset).some(id => eligible.has(id)) ? encode({ snapshot, offset }) : '' }
     } finally { this.db.exec('ROLLBACK') }
@@ -1748,18 +1799,32 @@ export class PaperDatabase {
         SELECT entries.id, ${scopeTable}.timestamp, entries.crawled_at FROM ${source} ${join} ${where}
         ORDER BY ${scopeTable}.timestamp ${direction}, entries.crawled_at ${direction}, entries.id ${direction} LIMIT ?
       )
-      SELECT ${entryColumns} FROM page JOIN entries ON entries.id = page.id ${stateJoin}
+      SELECT ${this.entryColumns} FROM page JOIN entries ON entries.id = page.id ${stateJoin}
       ORDER BY page.timestamp ${direction}, page.crawled_at ${direction}, page.id ${direction}`)
       .all(...parameters, limit + 1) as Array<Record<string, string | number>>
     const last = rows[Math.min(limit, rows.length) - 1]
-    return { items: rows.slice(0, limit).map(row => this.decorateEntry(entryFromRow(row))), continuation: rows.length > limit ? encode({ boundary: [Number(last.timestamp), Number(last.crawled_at), String(last.id)] }) : '' }
+    return { items: this.decorateEntries(rows.slice(0, limit).map(entryFromRow)), continuation: rows.length > limit ? encode({ boundary: [Number(last.timestamp), Number(last.crawled_at), String(last.id)] }) : '' }
   }
 
-  private decorateEntry(entry: Entry): Entry {
-    const progress = this.db.prepare('SELECT position, updated_at FROM reading_progress WHERE entry_id = ?').get(entry.id)
-    const saved = this.db.prepare(`SELECT saved_at FROM readwise_saves WHERE url = ? OR url IN
-      (SELECT url FROM article_urls WHERE entry_id = ?) ORDER BY saved_at DESC LIMIT 1`).get(entry.url, entry.id)
-    return { ...this.numberEntry(entry), readingPosition: progress ? Number(progress.position) : undefined, lastReadAt: progress ? String(progress.updated_at) : undefined, readwiseSavedAt: saved ? String(saved.saved_at) : undefined }
+  private decorateEntries(entries: Entry[]): Entry[] {
+    if (!entries.length) return entries
+    const ids = JSON.stringify(entries.map(entry => entry.id))
+    const progress = new Map(this.db.prepare(`SELECT entry_id, position, updated_at FROM reading_progress
+      WHERE entry_id IN (SELECT value FROM json_each(?))`).all(ids).map(row => [String(row.entry_id), row]))
+    const saved = new Map(this.db.prepare(`
+      WITH wanted AS (
+        SELECT key AS item, json_extract(value, '$[0]') AS id, json_extract(value, '$[1]') AS url FROM json_each(?)
+      ), urls AS (
+        SELECT item, url FROM wanted
+        UNION ALL SELECT wanted.item, article_urls.url FROM wanted JOIN article_urls ON entry_id = wanted.id
+      )
+      SELECT item, MAX(saved_at) AS saved_at FROM urls JOIN readwise_saves USING (url) GROUP BY item
+    `).all(JSON.stringify(entries.map(entry => [entry.id, entry.url]))).map(row => [Number(row.item), String(row.saved_at)]))
+    return this.numberStoredEntries(entries, ids).map((entry, index) => {
+      const row = progress.get(entry.id)
+      return { ...entry, readingPosition: row ? Number(row.position) : undefined, lastReadAt: row ? String(row.updated_at) : undefined,
+        readwiseSavedAt: saved.get(index) }
+    })
   }
 
   private markEnclosuresChecked(id: string) {
@@ -1799,8 +1864,9 @@ export class PaperDatabase {
   }
 
   recentReading(): Entry[] {
-    return this.db.prepare(`SELECT ${entryColumns} FROM entries ${stateJoin} JOIN reading_progress ON reading_progress.entry_id = entries.id ORDER BY reading_progress.updated_at DESC LIMIT 100`)
-      .all().map(row => this.decorateEntry(entryFromRow(row as Record<string, string | number>)))
+    const rows = this.db.prepare(`SELECT ${this.entryColumns} FROM entries ${stateJoin} JOIN reading_progress ON reading_progress.entry_id = entries.id ORDER BY reading_progress.updated_at DESC LIMIT 100`)
+      .all() as Array<Record<string, string | number>>
+    return this.decorateEntries(rows.map(entryFromRow))
   }
 
   recordReadwiseSave(url: string) {
@@ -1888,7 +1954,7 @@ export class PaperDatabase {
     // Earlier builds also marked SQL-matched ASCII filters done. Reset their
     // checkpoints once so they receive the shared JavaScript matcher too.
     if (!this.getSyncValue('mute_js_v1')) {
-      transaction(this.db, () => {
+      await retryBusy(() => !this.closed && transaction(this.db, () => {
         const rules = this.db.prepare("SELECT id, phrase FROM mute_filters WHERE scope!='query'").all()
         for (const rule of rules) {
           if (/^[\x00-\x7f]*$/.test(String(rule.phrase))) {
@@ -1896,7 +1962,7 @@ export class PaperDatabase {
           }
         }
         this.setSyncValue('mute_js_v1', 'done')
-      })
+      }))
     }
     while (!this.closed) {
       const rule = this.db.prepare(`SELECT id, phrase, scope, feed_id FROM mute_filters
@@ -1919,7 +1985,7 @@ export class PaperDatabase {
       if (this.closed) return
       const batch = this.scanMuteBatch(rule, state.cursor, state.end)
       let exists = false
-      transaction(this.db, () => {
+      await retryBusy(() => !this.closed && transaction(this.db, () => {
         exists = Boolean(this.db.prepare('SELECT 1 FROM mute_filters WHERE id = ?').get(rule.id))
         if (!exists) return
         const insert = this.db.prepare(`INSERT OR IGNORE INTO muted_entries (filter_id, entry_id)
@@ -1933,7 +1999,7 @@ export class PaperDatabase {
           this.recordActivity({ kind: 'filter', origin: 'settings', summary: `Matched mute filter "${rule.phrase}"`, count,
             details: { filterId: rule.id, scope: rule.scope, feedId: rule.feed_id } })
         }
-      })
+      }))
       if (!exists) return
       await new Promise<void>(resolve => setImmediate(resolve))
     } while (state.cursor < state.end)
@@ -1945,15 +2011,15 @@ export class PaperDatabase {
     const limit = Math.min(Math.max(options.limit || 200, 1), 5000)
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
     const id = scopeTable === 'entry_state' ? 'entry_state.entry_id' : 'entries.id'
-    const rows = this.db.prepare(`SELECT ${entryColumns} FROM entries ${stateJoin} ${where}
+    const rows = this.db.prepare(`SELECT ${this.entryColumns} FROM entries ${stateJoin} ${where}
       ORDER BY ${scopeTable}.timestamp DESC, ${id} DESC LIMIT ?`)
       .all(...parameters, limit) as Array<Record<string, string | number>>
-    return rows.map(row => this.numberEntry(entryFromRow(row)))
+    return this.numberStoredEntries(rows.map(entryFromRow))
   }
 
   localEntry(id: string): Entry | null {
-    const row = this.db.prepare(`SELECT ${entryColumns} FROM entries ${stateJoin} WHERE entries.id = ?`).get(id) as Record<string, string | number> | undefined
-    return row ? this.decorateEntry(entryFromRow(row)) : null
+    const row = this.db.prepare(`SELECT ${this.entryColumns} FROM entries ${stateJoin} WHERE entries.id = ?`).get(id) as Record<string, string | number> | undefined
+    return row ? this.decorateEntries([entryFromRow(row)])[0] : null
   }
 
   *headlineCandidates(): IterableIterator<Entry> {
@@ -1964,7 +2030,7 @@ export class PaperDatabase {
       ORDER BY entry_state.read ASC, entries.timestamp DESC LIMIT 1000
     `).all(Date.now() - 7 * 86400_000, JSON.stringify([...this.aiActivity.excludedFeeds()]))
     // Finish the ID query before yielding so background work can checkpoint WAL.
-    const lookup = this.db.prepare(`SELECT ${entryColumns} FROM entries ${stateJoin} WHERE entries.id = ?`)
+    const lookup = this.db.prepare(`SELECT ${this.entryColumns} FROM entries ${stateJoin} WHERE entries.id = ?`)
     for (const candidate of rows) {
       const row = lookup.get(candidate.id) as Record<string, string | number> | undefined
       if (row) yield entryFromRow(row)
@@ -2373,9 +2439,10 @@ export class PaperDatabase {
     if (fileSize(`${this.databasePath}-wal`) <= maxWalBytes) return false
     if (this.checkpointHandler) { this.checkpointHandler(); return true }
     // Opportunistic: skip rather than block the event loop waiting on readers.
+    const timeout = Number(this.db.prepare('PRAGMA busy_timeout').get()!.timeout)
     this.db.exec('PRAGMA busy_timeout = 0')
     try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)') }
-    finally { this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`) }
+    finally { this.db.exec(`PRAGMA busy_timeout = ${timeout}`) }
     return true
   }
 
@@ -2568,9 +2635,24 @@ export class PaperDatabase {
     }
   }
 
-  listBriefings(limit = 50): BriefingRecord[] {
-    const rows = this.db.prepare('SELECT id FROM briefings ORDER BY created_at DESC LIMIT ?').all(Math.min(Math.max(limit, 1), 100)) as Array<{ id: string }>
-    return rows.map(row => this.getBriefing(row.id)).filter((briefing): briefing is BriefingRecord => Boolean(briefing))
+  listBriefings(limit = 50): BriefingSummary[] {
+    return this.db.prepare(`
+      WITH recent AS MATERIALIZED (
+        SELECT id, kind, subject, status, window_start AS windowStart, cutoff, created_at AS createdAt,
+          delivered_at AS deliveredAt, acknowledged_at AS acknowledgedAt
+        FROM briefings ORDER BY created_at DESC LIMIT ?
+      ), counts AS (
+        SELECT briefing_id, COUNT(DISTINCT b.entry_id) AS entryCount,
+          COUNT(DISTINCT CASE WHEN s.read = 0 THEN b.entry_id END) AS unreadCount,
+          COUNT(DISTINCT CASE WHEN s.entry_id IS NULL THEN b.entry_id END) AS missingCount
+        FROM recent JOIN briefing_entries b ON b.briefing_id = recent.id
+        LEFT JOIN entry_state s ON s.entry_id = b.entry_id GROUP BY briefing_id
+      )
+      SELECT recent.*, feedback, coalesce(entryCount, 0) AS entryCount, coalesce(unreadCount, 0) AS unreadCount,
+        coalesce(missingCount, 0) AS missingCount
+      FROM recent LEFT JOIN counts ON counts.briefing_id = recent.id
+      LEFT JOIN briefing_feedback f ON f.briefing_id = recent.id ORDER BY createdAt DESC
+    `).all(Math.min(Math.max(limit, 1), 100)) as unknown as BriefingSummary[]
   }
 
   entryIdsForBriefing(id: string): string[] {
@@ -2653,7 +2735,8 @@ function entryFromRow(row: Record<string, string | number>): Entry {
   const url = String(row.url)
   const feedTitle = displayFeedTitle(decodeHtmlText(String(row.feed_title)))
   const storedContentHtml = String(row.content_html)
-  const contentHtml = normalizeFeedContent({ contentHtml: storedContentHtml, feedTitle, url, title: decodeHtmlText(String(row.title)) })
+  const title = decodeHtmlText(String(row.title))
+  const contentHtml = row.content_normalized ? storedContentHtml : normalizeFeedContent({ contentHtml: storedContentHtml, feedTitle, url, title })
   const contentChanged = contentHtml !== storedContentHtml.trim()
   return {
     id: String(row.id),
@@ -2664,7 +2747,7 @@ function entryFromRow(row: Record<string, string | number>): Entry {
       contentText: String(row.content_text), fullContentText: String(row.full_content_text),
     },
     feedUrl: displayFeedUrl(String(row.feed_url)),
-    title: normalizeFeedTitle({ title: decodeHtmlText(String(row.title)), contentHtml, url, feedTitle }),
+    title: normalizeFeedTitle({ title, contentHtml, url, feedTitle }),
     author: decodeHtmlText(String(row.author)),
     url,
     contentHtml,
@@ -2678,7 +2761,8 @@ function entryFromRow(row: Record<string, string | number>): Entry {
     modifiedAtMs: Number(row.greader_modified_ms),
     enclosuresUnchecked: row.enclosures_checked === 0 || undefined,
     readingMinutes: contentChanged ? readingMinutes(contentHtml) : Number(row.reading_minutes),
-    thumbnailUrl: normalizeFeedThumbnail({ url, thumbnailUrl: String(row.thumbnail_url), contentHtml, originalContentHtml: storedContentHtml }),
+    thumbnailUrl: row.content_normalized ? String(row.thumbnail_url)
+      : normalizeFeedThumbnail({ url, thumbnailUrl: String(row.thumbnail_url), contentHtml, originalContentHtml: storedContentHtml }),
     kind: isEditorialLinkedFeed(String(row.feed_url)) ? 'article' : String(row.kind) as Entry['kind'],
   }
 }

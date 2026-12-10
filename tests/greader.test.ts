@@ -7,6 +7,7 @@ import path from 'node:path'
 import express from 'express'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { request as httpRequest, type Server } from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
 import { PaperDatabase } from '../src/server/db'
 import { ingestFeed } from '../src/server/feed-ingestion'
 import { GreaderAuth } from '../src/server/greader-auth'
@@ -60,6 +61,22 @@ it('defaults to disabled, supports administrator credentials without owner login
 it('round-trips positive signed 64-bit IDs without floating-point conversion', () => {
   for (const n of [1n, 42n, 9007199254740993n, MAX_ID]) expect(itemNumber(longId(n))).toBe(n)
   for (const id of ['0', '-1', '9223372036854775808', '1.2', 'tag:google.com,2005:reader/item/ffffffffffffffff']) expect(() => itemNumber(id)).toThrow()
+})
+it('checkpoints with an active reader and truncates once the reader finishes', async () => {
+  const pool = new GreaderPool(new URL('../src/server/greader-bulk.js', import.meta.url))
+  const reader = new DatabaseSync(db.searchDatabasePath, { readOnly: true })
+  const job = { path: db.searchDatabasePath, kind: 'checkpoint' }
+  const signal = new AbortController().signal
+  try {
+    reader.exec('BEGIN')
+    reader.prepare('SELECT count(*) FROM entries').get()
+    db.setSyncValue('checkpoint_fixture', 'after reader snapshot')
+    expect(await pool.run(job, signal)).toBe('OK')
+    expect(db.storageStatus().walBytes).toBeGreaterThan(0)
+    reader.exec('ROLLBACK')
+    expect(await pool.run(job, signal)).toBe('OK')
+    expect(db.storageStatus().walBytes).toBe(0)
+  } finally { reader.close(); await pool.close() }
 })
 it('clamps pages, binds signed continuations and freezes arrival high water', async () => {
   const p: [string, string][] = [['s', READING], ['n', '10000']]

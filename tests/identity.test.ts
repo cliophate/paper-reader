@@ -361,6 +361,7 @@ describe('v7 migration recovery', () => {
     const before = fs.readFileSync(backup)
     const organizationBackup = `${file}.before-organization-v8`
     expect(fs.statSync(organizationBackup).mode & 0o777).toBe(0o600)
+    expect(fs.statSync(organizationBackup).ino).toBe(fs.statSync(backup).ino)
     const savedOrganization = new DatabaseSync(organizationBackup, { readOnly: true })
     expect(savedOrganization.prepare('PRAGMA user_version').get()?.user_version).toBe(6)
     savedOrganization.close()

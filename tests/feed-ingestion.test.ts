@@ -10,6 +10,7 @@ import { ingestFeed, successfulFeedFetch, type FeedEndpoint } from '../src/serve
 import { explicit } from '../src/server/greader-query.js'
 import { StandaloneBackend } from '../src/server/standalone-backend.js'
 import { escapeHtml } from '../src/server/text.js'
+import * as feedContent from '../src/server/feed-content.js'
 
 let directory: string
 let file: string
@@ -48,6 +49,25 @@ beforeEach(() => {
 afterEach(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }) })
 
 describe('repeatable feed ingestion', () => {
+  it('stores normalized content and still normalizes legacy entries on read', () => {
+    const original = '<article><p>The story.</p><span>Advertisement</span></article>'
+    const link = 'https://aperture.org/new-story/'
+    const id = resolvedId(ingest(rss(item('new', link, 'A story', fetchedAt, original))))
+    const expected = { contentHtml: '<article><p>The story.</p></article>', excerpt: 'The story.', readingMinutes: 1 }
+    expect(sql(c => c.prepare('SELECT content_html, content_text, content_normalized FROM entries WHERE id = ?').get(id)))
+      .toMatchObject({ content_html: expected.contentHtml, content_text: expected.excerpt, content_normalized: 1 })
+    reopen()
+    const normalize = vi.spyOn(feedContent, 'normalizeFeedContent')
+    try {
+      expect(db.localEntriesPage(all).items[0]).toMatchObject(expected)
+      expect(normalize).not.toHaveBeenCalled()
+      sql(c => c.prepare('UPDATE entries SET content_html = ?, content_normalized = 0, excerpt = ?, reading_minutes = 2 WHERE id = ?')
+        .run(original, 'The story. Advertisement', id))
+      expect(db.localEntry(id)).toMatchObject(expected)
+      expect(normalize).toHaveBeenCalledOnce()
+    } finally { normalize.mockRestore() }
+  })
+
   it('backs up pre-enclosure articles and keeps positions across reordering and restart', () => {
     const id = resolvedId(ingest())
     db.saveReadingProgress(id, 0.4)

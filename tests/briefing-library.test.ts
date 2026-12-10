@@ -26,6 +26,28 @@ beforeEach(() => { directory = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-brie
 afterEach(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }) })
 
 describe('briefing acknowledgement', () => {
+  it('lists recent briefings with distinct source counts and feedback without loading their bodies', () => {
+    const record = seed(true)
+    db.createBriefing({ ...record, id: 'later', createdAt: '2026-11-15T08:00:00Z' }, [])
+    db.setBriefingFeedback(record.id, 'useful')
+    db.editLocalEntryState(['one'], 'read')
+    const getBriefing = vi.spyOn(db, 'getBriefing')
+    const feedbackQuery = vi.spyOn(db, 'getBriefingFeedback')
+    const readCountQuery = vi.spyOn(db, 'briefingReadCounts')
+    const library = new BriefingLibraryService(db, async () => {})
+    const summaries = db.listBriefings().map(briefing => library.summary(briefing))
+    expect(summaries).toMatchObject([
+      { id: 'later', feedback: null, entryCount: 0, unreadCount: 0, missingCount: 0 },
+      { id: record.id, feedback: 'useful', entryCount: 3, unreadCount: 1, missingCount: 1 },
+    ])
+    expect(summaries[1]).not.toHaveProperty('html')
+    expect(summaries[1]).not.toHaveProperty('selection')
+    expect(db.listBriefings(1).map(({ id }) => id)).toEqual(['later'])
+    expect(getBriefing).not.toHaveBeenCalled()
+    expect(feedbackQuery).not.toHaveBeenCalled()
+    expect(readCountQuery).not.toHaveBeenCalled()
+  })
+
   it('waits for the source update, deduplicates requests, and leaves background and unrelated stories unread', async () => {
     const record = seed()
     let finish!: () => void

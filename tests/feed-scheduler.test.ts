@@ -269,17 +269,34 @@ describe('standalone collector', () => {
     expect(checkpoint(id)).toEqual(success); expect(db.entryCount()).toBe(1)
   })
 
-  it('cancels in-flight work, persists its retry and releases all HTTP slots', async () => {
+  it('releases an aborted fetch without changing the schedule or marking the feed broken', async () => {
     let received!: () => void
     const arrived = new Promise<void>(resolve => { received = resolve })
     const origin = await server((_req, res) => { res.write('<rss>'); received() })
     const id = save(origin)
+    const before = state(id)
     const controller = new AbortController()
     const work = scheduler(origin).runDue({ signal: controller.signal })
     await arrived; controller.abort()
-    expect(await work).toMatchObject({ failed: 1 })
-    expect(state(id)).toMatchObject({ lastError: 'aborted', leaseToken: '', lastSuccessAt: 0 })
-    expect(sql(c => c.prepare('SELECT COUNT(*) AS count FROM feed_http_slots').get()?.count)).toBe(0)
+    expect(await work).toMatchObject({ stale: 1, failed: 0 })
+    expect(state(id)).toMatchObject({ lastError: before.lastError, failures: before.failures, nextFetchAt: before.nextFetchAt,
+      availableAt: before.availableAt, leaseToken: '', leaseUntil: 0, lastSuccessAt: before.lastSuccessAt })
+    expect(sql(c => c.prepare('SELECT broken FROM feeds WHERE id = ?').get(id)?.broken)).toBe(0)
+    const slot = db.feedFetch.reserveHttp(backend.id, new URL(origin).hostname, Date.now(), Date.now() + 1000, 1, 1)
+    expect(slot).toBeTruthy()
+    db.feedFetch.releaseHttp(slot!)
+  })
+
+  it('polls for due feeds and reserves HTTP slots while another connection holds the write lock', () => {
+    sql(c => {
+      c.exec('BEGIN IMMEDIATE')
+      try {
+        expect(db.feedFetch.claim(backend.id, Date.now(), 1000)).toBeNull()
+        const slot = db.feedFetch.reserveHttp(backend.id, 'example.test', 0, 1000, 1, 1)
+        expect(slot).toBeTruthy()
+        db.feedFetch.releaseHttp(slot!)
+      } finally { c.exec('ROLLBACK') }
+    })
   })
 
   it('queries due work in bounded batches for large subscription lists', async () => {

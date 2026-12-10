@@ -50,10 +50,13 @@ async function params(req: Request, login: boolean, rawBody: boolean) {
   for (const [key, value] of body) query.append(key, value)
   return query
 }
-function jsonResponse(res: Response, value: unknown, limit: number) {
-  const body = JSON.stringify(value)
+function sendJson(res: Response, body: string, limit: number) {
   if (Buffer.byteLength(body) > limit) throw new ReaderError('Response is too large.', 413)
   res.type('json').send(body)
+}
+function sendContents(res: Response, id: string, items: string, continuation?: string) {
+  const header = JSON.stringify({ id, updated: Math.floor(Date.now() / 1000), continuation })
+  sendJson(res, `${header.slice(0, -1)},"items":${items}}`, 20 * 1024 * 1024)
 }
 function integer(value: string | null, fallback = 0) {
   if (value === null) return fallback
@@ -71,7 +74,7 @@ export function greaderRoutes(db: PaperDatabase, auth: GreaderAuth, backend: str
     void writer.run({ path: db.searchDatabasePath, kind: 'checkpoint' }, maintenance.signal).catch(() => {}).finally(() => { checkpointPending = false })
   }
   db.setCheckpointHandler(checkpoint)
-  db.greaderDatabase.exec('PRAGMA busy_timeout = 50; PRAGMA wal_autocheckpoint = 0')
+  db.greaderDatabase.exec('PRAGMA busy_timeout = 250; PRAGMA wal_autocheckpoint = 0')
   const checkpointTimer = setInterval(() => db.checkpointWalIfLarge(), 60000)
   checkpointTimer.unref()
   let discoveries = 0
@@ -131,7 +134,7 @@ export function greaderRoutes(db: PaperDatabase, auth: GreaderAuth, backend: str
         if (!mutation) {
           const r = p.get('r') || 'd'; if (!['d', 'n', 'o'].includes(r)) throw new ReaderError('Invalid order.')
           const body = await reads.run({ path: db.searchDatabasePath, kind: 'contents', backend, articleLabels, ids, order: r === 'o' ? 'ASC' : 'DESC' }, abort.signal, true)
-          jsonResponse(res, { id: READING, updated: Math.floor(Date.now() / 1000), items: JSON.parse(body) }, 20 * 1024 * 1024); return
+          sendContents(res, READING, body); return
         }
         const fields: { read?: boolean; starred?: boolean } = {}
         const labels = new Map<string, boolean>()
@@ -174,10 +177,18 @@ export function greaderRoutes(db: PaperDatabase, auth: GreaderAuth, backend: str
           if (saved.v !== 1 || saved.expires <= Date.now() || saved.binding !== binding || saved.query.backend !== backend) throw new ReaderError('Invalid continuation.')
           q = { ...saved.query, n: Math.min(n, 250) }
         } else q = { backend, stream: resolveStream(sql, streamName), it: raw.it.map(s => resolveStream(sql, s)), xt: raw.xt.map(s => resolveStream(sql, s)), ot: raw.ot, nt: raw.nt, order: order === 'o' ? 'ASC' : 'DESC', n: Math.min(n, 250) }
-        const result = JSON.parse(await reads.run({ path: db.searchDatabasePath, kind: endpoint === 'stream/items/ids' ? 'ids' : 'page', query: q, articleLabels }, abort.signal, true))
+        const idsOnly = endpoint === 'stream/items/ids'
+        const body = await reads.run({ path: db.searchDatabasePath, kind: idsOnly ? 'ids' : 'page', query: q, articleLabels }, abort.signal, true)
+        // The worker serializes { high, values, last }, with string cursors and one array.
+        // Parse just the cursor fields so article bodies can pass through unchanged.
+        const start = idsOnly ? 0 : body.indexOf('[')
+        const end = idsOnly ? 0 : body.lastIndexOf(']') + 1
+        const result = JSON.parse(idsOnly ? body : `${body.slice(0, start)}[]${body.slice(end)}`)
         let continuation: string | undefined
         if (result.last) { const payload = Buffer.from(JSON.stringify({ v: 1, binding, expires: Date.now() + 86400000, query: { ...q, high: result.high, last: result.last } })).toString('base64url'); continuation = `${payload}.${auth.sign('cursor', payload)}` }
-        jsonResponse(res, endpoint === 'stream/items/ids' ? { itemRefs: result.values, ...(continuation ? { continuation } : {}) } : { id: streamName, updated: Math.floor(Date.now() / 1000), items: result.values, ...(continuation ? { continuation } : {}) }, endpoint === 'stream/items/ids' ? 128 * 1024 : 20 * 1024 * 1024); return
+        if (idsOnly) sendJson(res, JSON.stringify({ itemRefs: result.values, continuation }), 128 * 1024)
+        else sendContents(res, streamName, body.slice(start, end), continuation)
+        return
       } else if (['subscription/list', 'tag/list', 'unread-count'].includes(endpoint)) {
         const key = cacheKey(articleLabels)
         if (endpoint === 'unread-count' && countsCache?.key === key && countsCache.expires > Date.now()) { res.type('json').send(countsCache.body); return }

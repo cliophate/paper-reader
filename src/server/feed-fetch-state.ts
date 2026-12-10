@@ -90,6 +90,9 @@ export function migrateFeedFetchState(db: DatabaseSync) {
 }
 
 export class FeedFetchStore {
+  // Schedulers in this process share limits for the same database.
+  private static readonly httpSlots = new Map<string, { database: string | DatabaseSync; backendId: string; hostname: string; expiresAt: number }>()
+
   constructor(private readonly db: DatabaseSync, private readonly assertLocal: (backendId: string) => void) {}
 
   // Called inside saveLocalSubscription's transaction. Metadata-only changes
@@ -112,12 +115,15 @@ export class FeedFetchStore {
   }
 
   claim(backendId: string, now: number, leaseMs: number, subscriptionId?: string): FeedLease | null {
+    this.assertLocal(backendId)
+    const due = this.db.prepare(`SELECT ${projection} FROM feed_fetch_state s
+      WHERE backend_id = ? AND ${subscriptionId === undefined ? 'available_at <= ?' : 'subscription_id = ? AND lease_until <= ? AND retry_after_until <= ? AND (last_attempt_at = 0 OR last_attempt_at <= ?)'} AND EXISTS
+        (SELECT 1 FROM feeds f WHERE f.id = s.subscription_id AND f.active = 1 AND f.url = s.endpoint_url)
+      ORDER BY available_at, subscription_id LIMIT 1`)
+    const args = subscriptionId === undefined ? [backendId, now] : [backendId, subscriptionId, now, now, now - MANUAL_CHECK_COOLDOWN_MS]
+    if (!due.get(...args)) return null
     return transaction(this.db, () => {
-      this.assertLocal(backendId)
-      const row = this.db.prepare(`SELECT ${projection} FROM feed_fetch_state s
-        WHERE backend_id = ? AND ${subscriptionId === undefined ? 'available_at <= ?' : 'subscription_id = ? AND lease_until <= ? AND retry_after_until <= ? AND (last_attempt_at = 0 OR last_attempt_at <= ?)'} AND EXISTS
-          (SELECT 1 FROM feeds f WHERE f.id = s.subscription_id AND f.active = 1 AND f.url = s.endpoint_url)
-        ORDER BY available_at, subscription_id LIMIT 1`).get(...(subscriptionId === undefined ? [backendId, now] : [backendId, subscriptionId, now, now, now - MANUAL_CHECK_COOLDOWN_MS])) as unknown as FeedFetchState | undefined
+      const row = due.get(...args) as unknown as FeedFetchState | undefined
       if (!row) return null
       const leaseToken = randomUUID()
       const leaseUntil = now + leaseMs
@@ -125,6 +131,12 @@ export class FeedFetchStore {
         WHERE backend_id = ? AND subscription_id = ?`).run(leaseToken, leaseUntil, leaseUntil, now, backendId, row.subscriptionId)
       return { ...row, leaseToken, leaseUntil, availableAt: leaseUntil, lastAttemptAt: now }
     })
+  }
+
+  release(lease: FeedLease) {
+    this.db.prepare(`UPDATE feed_fetch_state SET lease_token = '', lease_until = 0,
+      available_at = next_fetch_at WHERE backend_id = ? AND subscription_id = ? AND lease_token = ?`)
+      .run(lease.backendId, lease.subscriptionId, lease.leaseToken)
   }
 
   // The synchronous callback may ingest content, but must never perform I/O.
@@ -186,17 +198,22 @@ export class FeedFetchStore {
   }
 
   reserveHttp(backendId: string, hostname: string, now: number, expiresAt: number, globalLimit: number, hostLimit: number): string | null {
-    return transaction(this.db, () => {
-      this.assertLocal(backendId)
-      this.db.prepare('DELETE FROM feed_http_slots WHERE expires_at <= ?').run(now)
-      const count = this.db.prepare('SELECT COUNT(*) AS count FROM feed_http_slots WHERE backend_id = ?').get(backendId)
-      const perHost = this.db.prepare('SELECT COUNT(*) AS count FROM feed_http_slots WHERE backend_id = ? AND host = ?').get(backendId, hostname)
-      if (Number(count?.count) >= globalLimit || Number(perHost?.count) >= hostLimit) return null
-      const token = randomUUID()
-      this.db.prepare('INSERT INTO feed_http_slots VALUES (?, ?, ?, ?)').run(token, backendId, hostname, expiresAt)
-      return token
-    })
+    this.assertLocal(backendId)
+    const database = this.db.location() || this.db
+    const slots = FeedFetchStore.httpSlots
+    let count = 0, perHost = 0
+    for (const [token, slot] of slots) {
+      if (slot.expiresAt <= now) slots.delete(token)
+      else if (slot.database === database && slot.backendId === backendId) {
+        count++
+        if (slot.hostname === hostname) perHost++
+      }
+    }
+    if (count >= globalLimit || perHost >= hostLimit) return null
+    const token = randomUUID()
+    slots.set(token, { database, backendId, hostname, expiresAt })
+    return token
   }
 
-  releaseHttp(token: string) { this.db.prepare('DELETE FROM feed_http_slots WHERE token = ?').run(token) }
+  releaseHttp(token: string) { FeedFetchStore.httpSlots.delete(token) }
 }
