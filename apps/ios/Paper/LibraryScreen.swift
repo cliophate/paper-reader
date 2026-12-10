@@ -35,16 +35,16 @@ struct LibraryScreen: View {
             .id(active)
             .navigationSplitViewColumnWidth(min: 300, ideal: 356, max: 430)
             .background {
-                InitialColumnVisibility { splitView in
-                    guard !setInitialColumns else { return }
-                    setInitialColumns = true
-                    columnVisibility = .doubleColumn
-                    if width >= 900 {
+                if width >= 900 {
+                    InitialColumnVisibility { splitView in
+                        guard !setInitialColumns else { return }
+                        setInitialColumns = true
+                        columnVisibility = .doubleColumn
                         splitView?.hide(.primary)
                     }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -58,6 +58,11 @@ struct LibraryScreen: View {
             }
         } detail: {
             detailColumn
+                .onGeometryChange(for: Bool.self) { $0.size.width > 0 && width < 900 } action: { hasLayout in
+                    guard hasLayout, !setInitialColumns else { return }
+                    setInitialColumns = true
+                    columnVisibility = .doubleColumn
+                }
         }
         .navigationSplitViewStyle(.balanced)
         .background(theme.bg.ignoresSafeArea())
