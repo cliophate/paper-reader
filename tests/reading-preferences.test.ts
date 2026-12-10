@@ -4,7 +4,7 @@ import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
 import { ReadingPreferenceConflict, ReadingPreferenceStore, migrateReadingPreferences } from '../src/server/reading-preference-store'
 import { ApiError } from '../src/client/api'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ReadingPreferences } from '../src/client/readingPreferences'
+import { currentReadingValue, ReadingPreferences } from '../src/client/readingPreferences'
 import type { ReadingSnapshot, ReadingWrite } from '../src/server/reading-preference-values'
 
 const empty: ReadingSnapshot = { revision: 0, generation: 0, values: {} }
@@ -28,6 +28,17 @@ beforeEach(async () => {
   server = { readingPreferences: vi.fn(async () => empty), saveReadingPreferences: vi.fn() }
 })
 afterEach(() => { disconnect?.(); disconnect = undefined; vi.unstubAllGlobals() })
+
+it('falls back to Literata for unknown saved reader fonts', () => {
+  localStorage.setItem('paper-reader-font', 'unknown')
+  const store = new ReadingPreferences(localStorage, server)
+  expect(store.value('font')).toBe('literata')
+
+  const state = store.getSnapshot()
+  const shared: ReadingSnapshot = { revision: 1, generation: 0, values: { font: { value: 'unknown', revision: 1, token: 'a'.repeat(32) } } }
+  expect(currentReadingValue({ ...state, shared }, 'font')).toBe('literata')
+  expect(currentReadingValue({ ...state, overrides: { font: 'unknown' } }, 'font')).toBe('literata')
+})
 
 it('offers legacy settings once, keeps local choices on decline and never sends article IDs or device settings', async () => {
   localStorage.setItem('paper-reader-font', 'source')
@@ -113,6 +124,20 @@ function liveServer() {
   })
   return { db, store }
 }
+
+it('syncs each new reader font through the revisioned store', async () => {
+  const { db, store } = liveServer()
+  try {
+    const tab = browser()
+    await vi.waitFor(() => expect(tab.getSnapshot().hasSnapshot).toBe(true))
+    for (const [index, font] of ['newsreader', 'source-serif-4', 'atkinson', 'opendyslexic'].entries()) {
+      await tab.set('font', font)
+      expect(tab.value('font')).toBe(font)
+      expect(store.snapshot().values.font).toMatchObject({ value: font, revision: index + 1 })
+    }
+    expect(tab.getSnapshot().pending).toEqual([])
+  } finally { db.close() }
+})
 
 it.each(['reset', 'edit'] as const)('drops an offline width change after a competing %s and refreshes once', async action => {
   const { db, store } = liveServer()

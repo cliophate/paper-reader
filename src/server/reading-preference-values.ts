@@ -1,6 +1,6 @@
 // Used by both the reader and the HTTP endpoint. The first choice is the default.
 export const readingChoices = {
-  font: ['literata', 'source'],
+  font: ['literata', 'newsreader', 'source-serif-4', 'atkinson', 'source', 'opendyslexic'],
   spacing: ['comfortable', 'compact', 'spacious'],
   width: ['standard', 'narrow', 'wide'],
   markRead: ['automatic', 'manual'],
@@ -8,6 +8,7 @@ export const readingChoices = {
 const modeChoices = ['auto', 'always', 'never'] as const
 const learnedChoices = ['off', 'on'] as const
 export type FullTextMode = typeof modeChoices[number]
+export type ReaderFont = typeof readingChoices.font[number]
 export type ReadingKey = keyof typeof readingChoices | `fullText:${string}` | `learned:${string}`
 export type ReadingValues = Partial<Record<ReadingKey, string>>
 
@@ -15,6 +16,11 @@ export function choicesFor(key: string): readonly string[] {
   if (Object.hasOwn(readingChoices, key)) return readingChoices[key as keyof typeof readingChoices]
   if (/^(?:fullText|learned):[^\x00-\x1f\x7f]{1,4096}$/u.test(key)) return key.startsWith('fullText:') ? modeChoices : learnedChoices
   return []
+}
+
+export function readingValueOrDefault(key: ReadingKey, value: string | undefined): string {
+  const choices = choicesFor(key)
+  return value !== undefined && choices.includes(value) ? value : choices[0]
 }
 
 export interface ReadingSnapshot {

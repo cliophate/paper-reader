@@ -23,12 +23,12 @@ import { rememberPosition, useReadingProgress } from './readingProgress'
 import { prepareArticleMedia } from './articleMedia'
 import { clearOffline, downloadPages, inOfflineStream, offlineArticles, offlineNavigation, patchOffline, removeOffline } from './offline'
 import { FeedOverrides } from './components/FeedOverrides'
-import type { FullTextMode } from '../server/reading-preference-values'
+import { readingChoices, type FullTextMode, type ReaderFont } from '../server/reading-preference-values'
 import { PreferenceNotice, ReadingPreferencesProvider, ReadingSettings, useReadingPreferences } from './components/ReadingPreferences'
 import { FeedRepair } from './components/FeedRepair'
 import { WebhookSettingsPanel } from './components/WebhookSettingsPanel'
 import { FeedSettings } from './components/FeedSettings'
-import { isDarkTheme, toggledTheme } from './appearance'
+import { isDarkTheme, readerFontLabels, themes, toggledTheme, uiFonts, type Theme, type UiFont } from './appearance'
 import { articleImageSource, removeBrokenArticleImage, shouldShowArticleLeadImage } from './articleImages'
 import { Icon } from './components/Icon'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -58,7 +58,6 @@ const ArticleNotes = lazy(() => import('./components/Annotations').then(module =
 const Highlights = lazy(() => import('./components/Annotations').then(module => ({ default: module.Highlights })))
 
 type ReaderDestination = SaveDestination | { id: 'readwise'; name: string }
-type ReaderFont = 'literata' | 'source'
 type ReaderSize = 'small' | 'medium' | 'large'
 type ReaderSpacing = 'compact' | 'comfortable' | 'spacious'
 type ReaderWidth = 'narrow' | 'standard' | 'wide'
@@ -201,7 +200,8 @@ function Reader() {
   }, [selectedId, view, discussionTarget])
   const [reportEntry, setReportEntry] = useState<Entry | null>(null)
   const [toast, setToast] = useState<ToastState | null>(null)
-  const [theme, setTheme] = useState(() => localStorage.getItem('paper-theme') || 'system')
+  const [theme, setTheme] = useState(() => storedChoice('paper-theme', themes, 'system'))
+  const [uiFont, setUiFont] = useState(() => storedChoice('paper-ui-font', uiFonts, 'Inter'))
   const readerFont = preferences.value('font') as ReaderFont
   const [readerSize, setReaderSize] = useState<ReaderSize>(() => storedChoice('paper-reader-size', ['small', 'medium', 'large'], 'medium'))
   const readerSpacing = preferences.value('spacing') as ReaderSpacing
@@ -860,8 +860,14 @@ function Reader() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
+    document.getElementById('black-theme-color')?.setAttribute('media', theme === 'black' ? 'all' : 'not all')
     localStorage.setItem('paper-theme', theme)
   }, [theme])
+
+  useEffect(() => {
+    document.documentElement.dataset.uiFont = uiFont
+    localStorage.setItem('paper-ui-font', uiFont)
+  }, [uiFont])
 
   useEffect(() => {
     document.documentElement.dataset.readerFont = readerFont
@@ -2062,7 +2068,7 @@ function Reader() {
       {overlays.settings && <ErrorBoundary fallback={<Modal title="Settings" onClose={closeSettings}><p role="alert">Could not open Settings.</p></Modal>}>
         <Settings backend={status.backend} section={settingsSection} setSection={setSettingsSection} initialFeedId={settingsFeedId} initialFeedView={settingsFeedView} navigation={navigation} onChanged={loadNavigation} onFiltersChanged={reloadFilteredLibrary} onFiltersMatching={setFiltersMatching} notify={notify} onConnectionsChanged={loadStatus} onOpenEntry={id => { setOverlays(closedOverlays); void openTopicEntry(id) }} onClose={closeSettings} />
       </ErrorBoundary>}
-      {overlays.appearance && <AppearancePopover theme={theme} setTheme={setTheme} readerFont={readerFont} setReaderFont={value => preferences.set('font', value)} readerSize={readerSize} setReaderSize={setReaderSize} readerSpacing={readerSpacing} setReaderSpacing={value => preferences.set('spacing', value)} readerWidth={readerWidth} setReaderWidth={value => preferences.set('width', value)} onClose={() => setOverlays(closedOverlays)} />}
+      {overlays.appearance && <AppearancePopover theme={theme} setTheme={setTheme} uiFont={uiFont} setUiFont={setUiFont} readerFont={readerFont} setReaderFont={value => preferences.set('font', value)} readerSize={readerSize} setReaderSize={setReaderSize} readerSpacing={readerSpacing} setReaderSpacing={value => preferences.set('spacing', value)} readerWidth={readerWidth} setReaderWidth={value => preferences.set('width', value)} onClose={() => setOverlays(closedOverlays)} />}
       {reportEntry && <ReportProblemModal entry={reportEntry} onClose={() => setReportEntry(null)} onSaved={() => { setReportEntry(null); notify('Problem reported') }} />}
       {toast && <div className="toast" role="status"><span>{toast.message}</span>{toast.action && <button onClick={() => { toast.action?.(); setToast(null) }}>{toast.actionLabel}</button>}</div>}
     </div>
@@ -2885,9 +2891,11 @@ function Settings({ backend, section, setSection, initialFeedId, initialFeedView
   </Modal>
 }
 
-function AppearancePopover({ theme, setTheme, readerFont, setReaderFont, readerSize, setReaderSize, readerSpacing, setReaderSpacing, readerWidth, setReaderWidth, onClose }: {
-  theme: string
-  setTheme: (value: string) => void
+function AppearancePopover({ theme, setTheme, uiFont, setUiFont, readerFont, setReaderFont, readerSize, setReaderSize, readerSpacing, setReaderSpacing, readerWidth, setReaderWidth, onClose }: {
+  theme: Theme
+  setTheme: (value: Theme) => void
+  uiFont: UiFont
+  setUiFont: (value: UiFont) => void
   readerFont: ReaderFont
   setReaderFont: (value: ReaderFont) => void
   readerSize: ReaderSize
@@ -2907,16 +2915,20 @@ function AppearancePopover({ theme, setTheme, readerFont, setReaderFont, readerS
   }, [onClose])
 
   return <div className="appearance-layer" onMouseDown={event => event.target === event.currentTarget && onClose()}><section ref={dialog} tabIndex={-1} className="appearance-popover" role="dialog" aria-modal="true" aria-label="Appearance">
-    <header><div><h2>Appearance</h2><p>Theme and size stay on this device. Manage shared values and device overrides in Reading &amp; connections.</p></div><button className="icon-button" onClick={onClose} aria-label="Close"><Icon name="close" /></button></header>
+    <header><div><h2>Appearance</h2><p>Theme, interface font and text size stay on this device.</p></div><button className="icon-button" onClick={onClose} aria-label="Close"><Icon name="close" /></button></header>
     <div className="appearance-group">
       <h3>Theme</h3>
-      <ChoiceRow values={['light', 'dark', 'system', 'e-ink']} active={theme} onChange={setTheme} />
+      <ChoiceRow values={themes} active={theme} onChange={setTheme} />
+    </div>
+    <div className="appearance-group" role="group" aria-labelledby="appearance-ui-font">
+      <h3 id="appearance-ui-font">Interface font</h3>
+      <ChoiceRow values={uiFonts} active={uiFont} onChange={setUiFont} />
     </div>
     <div className="appearance-group">
-      <h3>Reading type</h3>
-      <div className="font-choices">
-        <button className={`font-choice literata ${readerFont === 'literata' ? 'active' : ''}`} onClick={() => setReaderFont('literata')}><span>Literata</span><small>Serif text for long articles.</small></button>
-        <button className={`font-choice source ${readerFont === 'source' ? 'active' : ''}`} onClick={() => setReaderFont('source')}><span>Source Sans 3</span><small>A tighter sans serif option.</small></button>
+      <h3 id="appearance-reader-font">Reading type</h3>
+      <div className="font-choices" role="group" aria-labelledby="appearance-reader-font">
+        {readingChoices.font.map(font => <button key={font} data-reader-font={font} className={`font-choice ${readerFont === font ? 'active' : ''}`}
+          aria-pressed={readerFont === font} onClick={() => setReaderFont(font)}>{readerFontLabels[font]}</button>)}
       </div>
       <ReadingChoice label="Size" values={['small', 'medium', 'large']} active={readerSize} onChange={value => setReaderSize(value as ReaderSize)} />
       <ReadingChoice label="Line spacing" values={['compact', 'comfortable', 'spacious']} active={readerSpacing} onChange={value => setReaderSpacing(value as ReaderSpacing)} />
@@ -2925,8 +2937,8 @@ function AppearancePopover({ theme, setTheme, readerFont, setReaderFont, readerS
   </section></div>
 }
 
-function ChoiceRow({ values, active, onChange }: { values: string[]; active: string; onChange: (value: string) => void }) {
-  return <div className="choice-row">{values.map(value => <button key={value} className={active === value ? 'active' : ''} onClick={() => onChange(value)}>{value}</button>)}</div>
+function ChoiceRow<T extends string>({ values, active, onChange }: { values: readonly T[]; active: T; onChange: (value: T) => void }) {
+  return <div className="choice-row">{values.map(value => <button key={value} className={active === value ? 'active' : ''} aria-pressed={active === value} onClick={() => onChange(value)}>{value}</button>)}</div>
 }
 
 function ReadingChoice({ label, values, active, onChange }: { label: string; values: string[]; active: string; onChange: (value: string) => void }) {
