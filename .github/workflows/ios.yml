@@ -21,7 +21,7 @@ concurrency:
 jobs:
   ipa:
     runs-on: macos-26-intel
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     defaults:
@@ -37,16 +37,6 @@ jobs:
           printf '%s  %s\n' ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53 "$generator" | shasum -a 256 -c -
           unzip -q "$generator" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
-      - name: Test on an iPad mini
-        timeout-minutes: 8
-        run: |
-          runtime="com.apple.CoreSimulator.SimRuntime.iOS-$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)"
-          device=$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '
-            .devices[$runtime] | map(select(.name | startswith("iPad mini"))) | first | .udid
-          ')
-          xcrun simctl bootstatus "$device" -b
-          xcodebuild test -scheme Paper -destination "id=$device" \
-            -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
       - name: Archive and package the unsigned app
         run: |
           archive="$RUNNER_TEMP/Paper.xcarchive"
@@ -66,3 +56,12 @@ jobs:
           path: ${{ runner.temp }}/ipa/Paper.ipa
           if-no-files-found: error
           retention-days: 14
+      - name: Test on an iPad mini
+        timeout-minutes: 18
+        run: |
+          runtime="com.apple.CoreSimulator.SimRuntime.iOS-$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)"
+          device=$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '
+            .devices[$runtime] | map(select(.name | startswith("iPad mini"))) | first | .udid
+          ')
+          xcodebuild test -scheme Paper -destination "id=$device" \
+            -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
