@@ -37,7 +37,7 @@ struct PaperTheme {
     static let dark = PaperTheme(
         bg: 0x151514, panel: 0x1c1c1a, panelStrong: 0x232321,
         soft: 0x252522, hover: 0x2b2b28, selected: 0x32322e,
-        ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0x9a9991, line: 0x353530,
+        ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0x9b9a92, line: 0x353530,
         signal: 0xe69a90, accentInk: 0x171716, isDark: true
     )
 

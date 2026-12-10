@@ -67,6 +67,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Test on an iPad mini
+        id: simulator
         timeout-minutes: 18
         run: |
           runtime="com.apple.CoreSimulator.SimRuntime.iOS-$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)"
@@ -77,10 +78,13 @@ jobs:
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/PaperTests.xcresult" \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
       - name: Export simulator screenshots
+        id: screenshots
+        if: ${{ !cancelled() && steps.simulator.outcome != 'skipped' }}
         run: |
           xcrun xcresulttool export attachments \
             --path "$RUNNER_TEMP/PaperTests.xcresult" --output-path "$RUNNER_TEMP/ipad-screenshots"
       - name: Upload simulator screenshots
+        if: ${{ !cancelled() && steps.screenshots.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Paper-iPad-mini-screenshots

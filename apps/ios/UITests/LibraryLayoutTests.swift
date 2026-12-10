@@ -24,7 +24,9 @@ final class LibraryLayoutTests: XCTestCase {
         }
 
         try await verifyColumns(in: app, width: 744, orientation: "Portrait")
+        app.terminate()
         XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
         try await verifyColumns(in: app, width: 1133, orientation: "Landscape")
     }
 
