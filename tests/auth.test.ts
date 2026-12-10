@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { AuthError, AuthStore, ABSOLUTE_MS, IDLE_MS, SETUP_MS, digest } from '../src/server/auth-store'
-import { APP_TOKENS_VERSION, migrateAppTokens, migrateAuth } from '../src/server/auth-schema'
+import { DATABASE_VERSION, migrateAppTokens, migrateAuth } from '../src/server/auth-schema'
 import { PaperDatabase } from '../src/server/db'
 import { modelEnvironment } from '../src/server/model-process'
 
@@ -52,7 +52,7 @@ it('backs up v34 and preserves all Reader credential fields during the v35 upgra
     const upgraded = new PaperDatabase(file)
     try {
       const sql = upgraded.greaderDatabase
-      expect(sql.prepare('PRAGMA user_version').get()?.user_version).toBe(APP_TOKENS_VERSION)
+      expect(sql.prepare('PRAGMA user_version').get()?.user_version).toBe(DATABASE_VERSION)
       expect(sql.prepare('SELECT * FROM auth_apps ORDER BY id').all()).toEqual(rows)
       const backup = new DatabaseSync(file + '.before-app-tokens-v35', { readOnly: true })
       try {

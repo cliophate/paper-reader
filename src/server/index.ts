@@ -18,6 +18,9 @@ import { withRequestSignal } from './request-signal.js'
 import { AI_UNAVAILABLE, warnUnsafeAi } from './ai-client.js'
 import { StateConflictError, UndoExpiredError } from './state-errors.js'
 import { organizationRouter } from './organization-routes.js'
+import { sendConditionalJson } from './response-headers.js'
+import { openApi, serverVersion } from './openapi.js'
+import { ACTIVE_WINDOW, ARCHIVE_AFTER } from './pulse-rules.js'
 import crypto from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -162,6 +165,9 @@ const pulseModel = (feature: 'grouping' | 'catchUp'): PulseModel => (prompt, inp
 const groupingModel = pulseModel('grouping')
 const pulse = new PulseService(database, groupingModel, providerConfigured(config) && config.collections.enabled,
   Date.now, groupingModel, pulseModel('catchUp'))
+const pulseInstance = crypto.randomUUID()
+let pulseRevision = 0
+pulse.onUpdated(() => { pulseRevision++ })
 const topics = new TopicService(database, entriesSource, () => storedPulseCollections(database).collections)
 const briefings = new BriefingService(config, database, entriesSource, reader, topics)
 const briefingDelivery = new BriefingDelivery(config, database, briefings)
@@ -280,7 +286,7 @@ app.post('/api/discussion/message', (request, response) => {
 })
 app.post('/api/discussion/stop', (request, response) => { discussions.stop(String(request.body?.entryId || '')); response.json({ ok: true }) })
 app.delete('/api/discussion', (request, response) => {
-  try { discussions.remove(String(request.body?.entryId || '')); response.json({ ok: true }) }
+  try { discussions.remove(String(request.body?.entryId || request.query.entryId || '')); response.json({ ok: true }) }
   catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : 'Could not delete discussion' }) }
 })
 
@@ -308,6 +314,18 @@ app.post('/api/discussion/collection/:id/suggestions', collectionDiscussionRoute
 app.post('/api/discussion/collection/:id/answer', collectionDiscussionRoute('answer'))
 
 app.get('/api/status', (_request, response) => response.json({
+  apiVersion: 1,
+  serverVersion,
+  auth: { enabled: database.auth.enabled(), bearerTokens: true, pkceDeviceFlow: true },
+  features: {
+    pulse: providerConfigured(config) && config.collections.enabled,
+    briefings: providerConfigured(config) && config.ai.briefingsEnabled,
+    discussions: discussionEnabled(),
+    retention: true,
+    feedChecks: !!standalone,
+    articleLabels: !!standalone,
+    readerApi: readerAuth.enabled(),
+  },
   publicUrl: process.env.PUBLIC_URL ? new URL(config.publicUrl).origin : '',
   backend: backend.identity.kind,
   backendInstance: backend.identity.id,
@@ -327,9 +345,10 @@ app.get('/api/status', (_request, response) => response.json({
   openReports: database.openArticleReportCount(),
   headlines: headlines.status(),
 }))
+app.get('/api/openapi.json', (_request, response) => response.type('json').send(openApi))
 
-app.get('/api/settings/reading', (_request, response) => {
-  response.set('Cache-Control', 'no-store').json(database.readingPreferences.snapshot())
+app.get('/api/settings/reading', (request, response) => {
+  sendConditionalJson(request, response, database.readingPreferencesRevision(), () => database.readingPreferences.snapshot())
 })
 app.patch('/api/settings/reading', (request, response) => {
   if (!validReadingWrite(request.body)) return response.status(400).json({ error: 'Invalid reading preference.' })
@@ -460,7 +479,7 @@ app.patch('/api/annotations/:id', (request, response) => {
   response.json({ ok: true })
 })
 app.delete('/api/annotations/:id', (request, response) => {
-  database.annotations.change(Number(request.params.id), request.body?.revision)
+  database.annotations.change(Number(request.params.id), deleteRevision(request))
   response.json({ ok: true })
 })
 
@@ -469,8 +488,13 @@ app.use('/api/feed-checks', feedCheckRouter(database, backend.identity, synchron
 
 app.use('/api/organization', organizationRouter({ database, backend, synchronizer, navigation: () => entriesSource.navigation() }))
 
-app.get('/api/navigation', asyncRoute(async (_request, response) => {
-  response.json({ ...database.numberNavigation(await entriesSource.navigation()), savedViews: database.savedViews.list() })
+app.get('/api/navigation', asyncRoute(async (request, response) => {
+  if (localReadsActive) {
+    return sendConditionalJson(request, response, database.snapshotRevision('navigation'),
+      () => ({ ...database.numberNavigation(database.localNavigation()), savedViews: database.savedViews.list() }))
+  }
+  const payload = { ...database.numberNavigation(await entriesSource.navigation()), savedViews: database.savedViews.list() }
+  sendConditionalJson(request, response, undefined, () => payload)
 }))
 
 app.post('/api/reload', asyncRoute(async (_request, response) => {
@@ -489,6 +513,24 @@ app.get('/api/sync/parity', asyncRoute(async (_request, response) => {
 
 app.get('/api/sync/history', (request, response) => {
   response.json(database.syncAudit(Number(request.query.limit) || 100))
+})
+
+app.get('/api/sync/changes', (request, response) => {
+  const { since = '0', afterLinkNumber = '0' } = request.query
+  const timestamp = typeof since === 'string' && /^\d+$/.test(since) ? Number(since) : NaN
+  const linkNumber = typeof afterLinkNumber === 'string' && /^\d+$/.test(afterLinkNumber) ? Number(afterLinkNumber) : NaN
+  if (!Number.isSafeInteger(timestamp) || timestamp > 253402300799999 || !Number.isSafeInteger(linkNumber)) {
+    return response.status(400).json({ error: 'Invalid change cursor.' })
+  }
+  const changes = database.mobileChanges(timestamp, linkNumber, queryLimit(request.query.limit, 200, 500))
+  const now = changes.serverTimeMs
+  const revisions = {
+    organization: revisionHash([standalone ? database.organization.revision(backend.identity.id) : database.getSyncValue('navigation_synced_at'),
+      database.savedViews.list()]),
+    readingPreferences: database.readingPreferencesRevision(),
+    pulse: revisionHash([pulseInstance, pulseRevision, database.pulseSourceRevision(now, now - ACTIVE_WINDOW, now - ARCHIVE_AFTER, now + 60_000)]),
+  }
+  response.json({ ...changes, revisions })
 })
 
 app.get('/api/activity', (request, response) => {
@@ -520,7 +562,7 @@ app.patch('/api/views/:id', (request, response) => {
 })
 
 app.delete('/api/views/:id', (request, response) => {
-  database.savedViews.remove(request.params.id, request.body?.revision)
+  database.savedViews.remove(request.params.id, deleteRevision(request))
   viewsChanged()
   response.json({ ok: true })
 })
@@ -612,6 +654,29 @@ app.post('/api/playback', (request, response) => {
   response.json(result)
 })
 
+interface PlaybackReplayItem {
+  entryId: string
+  url: string
+  position: number
+  duration?: number
+  updatedAt?: number
+}
+
+app.post('/api/playback/batch', (request, response) => {
+  const items: PlaybackReplayItem[] = request.body?.items
+  if (!Array.isArray(items) || items.length > 200 || items.some(item => !item || typeof item.entryId !== 'string' || !item.entryId
+    || typeof item.url !== 'string' || !item.url || !Number.isFinite(item.position) || item.position < 0
+    || (item.duration !== undefined && (!Number.isFinite(item.duration) || item.duration < 0))
+    || (item.updatedAt !== undefined && (!Number.isSafeInteger(item.updatedAt) || item.updatedAt < 0)))) {
+    return response.status(400).json({ error: 'Send up to 200 valid playback positions.' })
+  }
+  const results = database.transaction(() => items.map(({ entryId, url, position, duration, updatedAt }) => {
+    const current = database.savePlaybackPosition(entryId, url, position, updatedAt ?? Date.now(), duration)
+    return { entryId, url, status: current ? 'ok' : 'missing', position: current?.position ?? null, updatedAt: current?.updatedAt ?? null }
+  }))
+  response.json({ results })
+})
+
 app.get('/api/reading', (_request, response) => response.json(database.recentReading()))
 app.post('/api/reading', (request, response) => {
   const position = Number(request.body?.position)
@@ -629,7 +694,45 @@ app.post('/api/reading/offline', (request, response) => {
   response.json(database.saveReadingProgress(id, position, base))
 })
 
+interface ReadingReplayItem {
+  id: string
+  position: number
+  updatedAt: string
+  base: string | null
+}
+
+app.post('/api/reading/batch', (request, response) => {
+  const items: ReadingReplayItem[] = request.body?.items
+  if (!Array.isArray(items) || items.length > 200 || items.some(item => !item || typeof item.id !== 'string' || !item.id
+    || !Number.isFinite(item.position) || item.position < 0 || item.position > 1 || typeof item.updatedAt !== 'string'
+    || !Number.isFinite(Date.parse(item.updatedAt)) || !(item.base === null || typeof item.base === 'string'))) {
+    return response.status(400).json({ error: 'Send up to 200 valid reading positions.' })
+  }
+  const results = database.transaction(() => items.map(({ id, position, base }) => {
+    const result = database.saveReadingProgress(id, position, base)
+    const status = { saved: 'saved', superseded: 'conflict', removed: 'missing' }[result.outcome]
+    return { id, status, position: result.current.readingPosition ?? null, updatedAt: result.current.lastReadAt ?? null }
+  }))
+  response.json({ results })
+})
+
 app.post('/api/entries/offline-state', asyncRoute(async (request, response) => {
+  const ids = request.body?.ids
+  if (ids !== undefined) {
+    if (!Array.isArray(ids) || ids.length > 500 || ids.some(id => typeof id !== 'string' || !id)) {
+      return response.status(400).json({ error: 'Send up to 500 valid article IDs.' })
+    }
+    const uniqueIds = [...new Set<string>(ids)]
+    const local = new Map(uniqueIds.map(id => [id, database.offlineState(id)]))
+    if (standalone) return response.json({ states: Object.fromEntries(uniqueIds.map(id => [id, local.get(id) ?? null])) })
+    const entries = await withRequestSignal(request, response, signal => backend.entriesByIds(uniqueIds, signal))
+    const current = new Map(entries.map(({ id, read, starred }) => {
+      const state = local.get(id)
+      const matches = state && state.read === read && state.starred === starred
+      return [id, { read, starred, stateRevision: matches ? state.stateRevision : null, modifiedAtMs: matches ? state.modifiedAtMs : null }]
+    }))
+    return response.json({ states: Object.fromEntries(uniqueIds.map(id => [id, current.get(id) ?? null])) })
+  }
   const id = request.body?.id
   if (typeof id !== 'string' || !id) return response.status(400).json({ error: 'Missing article ID.' })
   if (standalone) return response.json({ state: database.offlineState(id) ?? null })
@@ -669,8 +772,8 @@ app.patch('/api/reports/:id', (request, response) => {
   response.json({ ok: true })
 })
 
-app.get('/api/briefings', (_request, response) => {
-  response.json(database.listBriefings().map(briefing => briefingLibrary.summary(briefing)))
+app.get('/api/briefings', (request, response) => {
+  sendConditionalJson(request, response, database.snapshotRevision('briefings'), () => database.listBriefings())
 })
 
 app.get('/api/topics', asyncRoute(async (request, response) => {
@@ -679,7 +782,8 @@ app.get('/api/topics', asyncRoute(async (request, response) => {
 
 // Tabs loaded before the collections update use the hours query and old payload.
 app.get('/api/pulse', asyncRoute(async (request, response) => {
-  response.json(request.query.hours !== undefined ? await topics.list(Number(request.query.hours) || 24) : pulse.list())
+  const payload = request.query.hours !== undefined ? await topics.list(Number(request.query.hours) || 24) : pulse.list()
+  sendConditionalJson(request, response, undefined, () => payload)
 }))
 
 app.post('/api/pulse/choice', (request, response) => {
@@ -698,7 +802,11 @@ app.post('/api/pulse/briefing-settings', (request, response) => {
 })
 
 app.post('/api/pulse/visit', (request, response) => {
-  try { response.json(pulse.visit(String(request.body?.collectionId || ''), Number(request.body?.sequence))) }
+  try {
+    const result = pulse.visit(String(request.body?.collectionId || ''), Number(request.body?.sequence))
+    pulseRevision++
+    response.json(result)
+  }
   catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : 'Could not save visit' }) }
 })
 
@@ -756,6 +864,13 @@ app.post('/api/streams/order', (request, response) => {
 
 app.get('/api/entries', asyncRoute(async (request, response) => {
   const stream = parseStream(request)
+  const limit = queryLimit(request.query.limit, ENTRY_PAGE_SIZE, 250)
+  const slim = request.query.includeContent === '0' || request.query.includeContent === 'false'
+  const listPage = <T extends { items: Entry[] }>(page: T): T => {
+    const decorated = headlines.page(page)
+    if (slim) decorated.items = decorated.items.map(entry => ({ ...entry, contentHtml: '' }))
+    return decorated
+  }
   const useIndex = localReadsActive || stream.kind === 'view'
   const unreadOnly = (stream.kind !== 'starred' || Boolean(request.query.q)) && request.query.unread !== '0'
   const rawQuery = String(request.query.q || '')
@@ -783,7 +898,7 @@ app.get('/api/entries', asyncRoute(async (request, response) => {
     try {
       const options = {
         unreadOnly,
-        limit: ENTRY_PAGE_SIZE,
+        limit,
         reverse,
         continuation,
         query,
@@ -794,13 +909,13 @@ app.get('/api/entries', asyncRoute(async (request, response) => {
       if (response.destroyed) return
       if (database.streamOrder(stream) !== order) return response.status(409).json({ error: 'Article order changed. Refresh this list to continue.' })
       const cursor = page.continuation ? `${order}|${page.continuation}` : ''
-      const decorated = headlines.page(page)
+      const decorated = listPage(page)
       return response.json({ ...decorated, order, items: reverse ? decorated.items.reverse() : decorated.items, continuation: reverse ? '' : cursor, previousContinuation: reverse ? cursor : '' })
     } finally { response.removeListener('close', disconnected) }
   }
   if (!query) {
-    const page = await backend.entriesPage(stream, { unreadOnly, limit: ENTRY_PAGE_SIZE, continuation, reverse })
-    return response.json({ ...headlines.page({ ...page, items: database.numberEntries(reverse ? page.items.reverse() : page.items) }), continuation: reverse ? '' : page.continuation, previousContinuation: reverse ? page.continuation : '' })
+    const page = await backend.entriesPage(stream, { unreadOnly, limit, continuation, reverse })
+    return response.json({ ...listPage({ ...page, items: database.numberEntries(reverse ? page.items.reverse() : page.items) }), continuation: reverse ? '' : page.continuation, previousContinuation: reverse ? page.continuation : '' })
   }
 
   const items: Entry[] = []
@@ -819,8 +934,8 @@ app.get('/api/entries', asyncRoute(async (request, response) => {
   const matches = evaluator.remoteMatcher(parsed, Date.now())
   try {
     const seenContinuations = new Set<string>()
-    for (let pages = 0; pages < 10 && items.length < ENTRY_PAGE_SIZE; pages += 1) {
-      const page = await backend.entriesPage(stream, { unreadOnly, limit: SEARCH_SCAN_SIZE, continuation })
+    for (let pages = 0; pages < 10 && items.length < limit; pages += 1) {
+      const page = await backend.entriesPage(stream, { unreadOnly, limit: Math.min(SEARCH_SCAN_SIZE, limit - items.length), continuation })
       items.push(...page.items.filter(entry => matches(entry, feeds?.get(entry.feedId)?.categories, folderIds.get(entry.feedId))))
       if (!page.continuation || page.continuation === continuation || seenContinuations.has(page.continuation)) {
         continuation = ''
@@ -830,7 +945,7 @@ app.get('/api/entries', asyncRoute(async (request, response) => {
       continuation = page.continuation
     }
   } finally { evaluator.close() }
-  response.json(headlines.page({ items: database.numberEntries(items), continuation }))
+  response.json(listPage({ items: database.numberEntries(items), continuation }))
 }))
 
 const enclosureChecks = new Map<string, Promise<void>>()
@@ -1140,9 +1255,12 @@ app.patch('/api/feeds', asyncRoute(async (request, response) => {
 }))
 
 app.delete('/api/feeds', asyncRoute(async (request, response) => {
-  const id = String(request.body?.id || '').trim()
-  backend.validateFeedId(id, 'remove')
-  await synchronizer.removeFeed(id)
+  const query = request.query.id
+  const ids = request.body?.id !== undefined || query === undefined
+    ? [String(request.body?.id || '').trim()]
+    : [...new Set((Array.isArray(query) ? query : [query]).flatMap(value => String(value).split(',').map(id => id.trim())))]
+  for (const id of ids) backend.validateFeedId(id, 'remove')
+  for (const id of ids) await synchronizer.removeFeed(id)
   response.json({ ok: true })
 }))
 
@@ -1314,6 +1432,23 @@ function logMemory(stage: string) {
 
 function parseStream(request: Request): StreamRef {
   return parseStreamBody({ kind: request.query.kind, id: request.query.id, title: request.query.title })
+}
+
+function queryLimit(value: unknown, fallback: number, max: number) {
+  const limit = typeof value === 'string' && value.trim() ? Number(value) : NaN
+  return Number.isFinite(limit) ? Math.min(max, Math.max(1, Math.trunc(limit))) : fallback
+}
+
+function revisionHash(value: unknown) {
+  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
+function deleteRevision(request: Request) {
+  if (request.body?.revision !== undefined) return request.body.revision
+  const query = request.query.revision
+  if (query !== undefined) return typeof query === 'string' && /^\d+$/.test(query) ? Number(query) : undefined
+  const header = /^(?:(?:W\/)?"(\d+)"|(\d+))$/.exec(request.get('If-Match')?.trim() || '')
+  return header ? Number(header[1] ?? header[2]) : undefined
 }
 
 function parseStreamBody(input: Record<string, unknown> | undefined) {

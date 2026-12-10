@@ -4,6 +4,8 @@ import type { PaperDatabase } from './db.js'
 import { BackendValidationError, type ReaderBackend } from './backend.js'
 import type { BackendSynchronizer } from './sync.js'
 import { OrganizationError } from './organization.js'
+import { sendConditionalJson } from './response-headers.js'
+import type { NavigationPayload } from './types.js'
 import type { OrganizationCapabilities, OrganizationCommand, OrganizationCommandResult, OrganizationRequest, OrganizationResponse, OrganizationView } from '../shared/organization.js'
 
 const capability: Record<OrganizationCommand['type'], keyof OrganizationCapabilities> = {
@@ -51,26 +53,31 @@ export function organizationRouter({ database, backend, synchronizer, navigation
   synchronizer?: Pick<BackendSynchronizer, 'applyOrganizationCommand' | 'refreshNavigation'>
 }) {
   const router = Router()
-  const snapshot = async (cached = false): Promise<OrganizationView> => {
-    const data = backend.identity.kind === 'standalone'
-      ? database.organization.snapshot(backend.identity.id)
-      : { revision: null, navigation: database.numberNavigation(await (cached && navigation ? navigation() : backend.navigation())) }
-    return { backend: backend.identity.kind, capabilities: backend.organizationCapabilities, ...data,
-      navigation: { ...data.navigation, savedViews: database.savedViews.list() } }
+  const local = backend.identity.kind === 'standalone'
+  const withViews = (revision: number | null, navigation: NavigationPayload): OrganizationView =>
+    ({ backend: backend.identity.kind, capabilities: backend.organizationCapabilities, revision,
+      navigation: { ...navigation, savedViews: database.savedViews.list() } })
+  const localSnapshot = () => {
+    const data = database.organization.snapshot(backend.identity.id)
+    return withViews(data.revision, data.navigation)
   }
+  const snapshot = async (cached = false): Promise<OrganizationView> => local
+    ? localSnapshot()
+    : withViews(null, database.numberNavigation(await (cached && navigation ? navigation() : backend.navigation())))
   router.use((_request, response, next) => { response.set('Cache-Control', 'no-store'); next() })
   router.get('/', asyncRoute(async (request, response) => {
     try {
+      if (local) return sendConditionalJson(request, response, database.snapshotRevision('organization'), localSnapshot)
       const refresh = request.query.refresh === '1'
-      if (refresh && backend.identity.kind !== 'standalone') await synchronizer?.refreshNavigation()
-      response.json(await snapshot(!refresh))
+      if (refresh) await synchronizer?.refreshNavigation()
+      const payload = await snapshot(!refresh)
+      sendConditionalJson(request, response, undefined, () => payload)
     }
     catch { response.status(503).json({ code: 'unavailable', error: 'Could not load organization. Check the connection and reload.' }) }
   }))
   router.post('/commands', asyncRoute(async (request, response) => {
     try {
       const { expectedRevision, commands } = parseOrganizationRequest(request.body)
-      const local = backend.identity.kind === 'standalone'
       if (local && expectedRevision === null) throw new OrganizationError('invalid', 'Reload organization before making changes.')
       if (!local && expectedRevision !== null) throw new OrganizationError('invalid', 'This backend does not support revision-checked writes.')
       // Do not pass unsupported operations to either persistence implementation.

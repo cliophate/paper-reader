@@ -1,0 +1,246 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
+import { afterAll, beforeAll, expect, it } from 'vitest'
+import { MOBILE_SYNC_VERSION } from '../src/server/auth-schema'
+import { PaperDatabase } from '../src/server/db'
+import { ingestFeed } from '../src/server/feed-ingestion'
+
+const media = 'https://example.test/episode.mp3'
+const fixtureTime = Date.now() - 10_000
+let directory: string, databasePath: string, child: ChildProcess, base: string, authorization: string
+let entryId: string, feedIds: string[]
+let entryChanges: Array<{ id: string; linkNumber: number }>
+
+function request(route: string, options: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) {
+  const { method, body, headers } = options
+  return fetch(base + route, {
+    method,
+    headers: { Authorization: authorization, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+}
+
+async function json(response: Promise<Response>, status = 200) {
+  const result = await response
+  expect(result.status).toBe(status)
+  return result.json()
+}
+
+beforeAll(async () => {
+  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-mobile-sync-'))
+  databasePath = path.join(directory, 'paper.sqlite')
+  const db = new PaperDatabase(databasePath)
+  try {
+    const backend = db.bindStandalone()
+    feedIds = [1, 2, 3, 4].map(number => db.saveLocalSubscription(backend.id, { url: `https://example.test/rss/${number}`, title: `Fixture ${number}` }))
+    const fetchedAt = new Date(fixtureTime).toISOString()
+    ingestFeed(db, {
+      backendId: backend.id, subscriptionId: feedIds[0], endpointGeneration: 'fixture',
+      requestUrl: 'https://example.test/rss/1', responseUrl: 'https://example.test/rss/1', fetchedAt,
+      xml: `<rss version="2.0"><channel><title>Fixture</title>${['One', 'Two', 'Three'].map(title =>
+        `<item><guid>${title}</guid><title>${title}</title><link>https://example.test/${title}</link>
+        <description>&lt;p&gt;An article with a body.&lt;/p&gt;</description>
+        <enclosure url="${media}" type="audio/mpeg" length="1000"/></item>`).join('')}</channel></rss>`,
+    })
+    db.greaderDatabase.prepare('UPDATE entry_state SET greader_modified_ms = ?').run(fixtureTime)
+    entryChanges = db.greaderDatabase.prepare('SELECT entry_id AS id, arrival_sequence AS linkNumber FROM entry_state ORDER BY arrival_sequence')
+      .all() as typeof entryChanges
+    entryId = entryChanges[0].id
+    db.createBriefing({ id: 'edition', kind: 'morning', windowStart: fetchedAt, cutoff: fetchedAt, subject: 'Fixture edition',
+      html: '<p>Fixture edition</p>', text: 'Fixture edition', status: 'generated', tokenHash: '',
+      selection: { news: [], worthNoticing: [], social: [] }, createdAt: fetchedAt, deliveredAt: null, acknowledgedAt: null }, [{ id: entryId, section: 'news' }])
+    await db.auth.setup(db.auth.setupCode(), 'owner', 'synthetic mobile sync password')
+    const session = db.auth.newSession('', 'Mobile fixture')
+    const { password } = await db.auth.createApp('Mobile test', session, { scope: 'paper-app' })
+    authorization = 'Bearer ' + password
+  } finally { db.close() }
+
+  child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], { env: {
+    PATH: process.env.PATH, HOME: directory, STATE_DIR: directory, PAPER_BACKEND: 'standalone', PORT: '0',
+    HOST: '127.0.0.1', PUBLIC_URL: 'http://localhost', PAPER_SYNC_ENABLED: 'false', PAPER_AI_PROVIDER: 'none',
+  }, stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  child.stdout!.on('data', chunk => { output += String(chunk) })
+  child.stderr!.on('data', chunk => { output += String(chunk) })
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const match = /Paper is listening on port (\d+)/.exec(output)
+    if (match) { base = `http://127.0.0.1:${match[1]}`; return }
+    if (child.exitCode !== null) break
+    await delay(25)
+  }
+  throw new Error('Synthetic Paper process did not start.\n' + output)
+}, 15000)
+
+afterAll(async () => {
+  if (child?.exitCode === null) {
+    child.kill('SIGTERM')
+    await once(child, 'exit')
+  }
+  if (directory) fs.rmSync(directory, { recursive: true, force: true })
+})
+
+it('discovers capabilities and serves the spec only after authentication', async () => {
+  expect((await fetch(base + '/api/openapi.json')).status).toBe(401)
+  const spec = await json(request('/api/openapi.json'))
+  expect(spec.openapi).toBe('3.1.0')
+  expect(spec.paths['/api/sync/changes'].get.operationId).toBe('getChanges')
+  expect(await json(request('/api/status'))).toMatchObject({
+    apiVersion: 1, serverVersion: JSON.parse(fs.readFileSync('package.json', 'utf8')).version,
+    auth: { enabled: true, bearerTokens: true, pkceDeviceFlow: true },
+    features: { pulse: false, briefings: false, discussions: false, retention: true, feedChecks: true, articleLabels: true, readerApi: false },
+  })
+})
+
+it('limits full and slim article pages and keeps the continuation', async () => {
+  const full = await json(request('/api/entries?limit=1'))
+  expect(full.items).toHaveLength(1)
+  expect(full.items[0].contentHtml).toContain('An article with a body.')
+  for (const includeContent of ['0', 'false']) {
+    const slim = await json(request(`/api/entries?limit=0&includeContent=${includeContent}`))
+    expect(slim).toEqual({ ...full, items: [{ ...full.items[0], contentHtml: '' }] })
+    expect(slim.items[0]).toMatchObject({ excerpt: expect.any(String), thumbnailUrl: expect.any(String), readingMinutes: expect.any(Number),
+      stateRevision: expect.any(Number), modifiedAtMs: fixtureTime, linkNumber: expect.any(Number), enclosures: [{ url: media }] })
+  }
+  const next = await json(request(`/api/entries?limit=250&includeContent=0&continuation=${encodeURIComponent(full.continuation)}`))
+  expect(next.items).toHaveLength(2)
+  expect(next.items.every((item: { contentHtml: string }) => item.contentHtml === '')).toBe(true)
+})
+
+it('pages entries with the same millisecond timestamp without gaps', async () => {
+  const seen = []
+  let since = fixtureTime
+  let afterLinkNumber = 0
+  for (let page = 0; page < 4; page++) {
+    const changes = await json(request(`/api/sync/changes?since=${since}&afterLinkNumber=${afterLinkNumber}&limit=1`))
+    expect(changes.hasMore).toBe(page < 3)
+    if (changes.hasMore) {
+      expect(changes.cursor).toBe(fixtureTime)
+      expect(changes.cursorLinkNumber).toBe(changes.entries[0].linkNumber)
+    } else {
+      expect(changes.entries).toEqual([])
+      expect(changes.cursor).toBe(changes.serverTimeMs)
+      expect(changes.cursorLinkNumber).toBe(0)
+    }
+    seen.push(...changes.entries)
+    since = changes.cursor
+    afterLinkNumber = changes.cursorLinkNumber
+  }
+  expect(seen).toEqual(entryChanges.map(item => ({ ...item, feedId: feedIds[0], read: false, starred: false, stateRevision: 0, modifiedAtMs: fixtureTime })))
+  expect((await request('/api/sync/changes?since=-1')).status).toBe(400)
+  expect((await request('/api/sync/changes?since=1.5')).status).toBe(400)
+})
+
+it('replays batches in order and includes reading, playback, state and briefing changes', async () => {
+  const cursor = (await json(request('/api/sync/changes'))).cursor
+  const post = (route: string, body: unknown) => request(route, { method: 'POST', body })
+  const single = await json(post('/api/entries/offline-state', { id: entryId }))
+  const batch = await json(post('/api/entries/offline-state', { ids: [entryId, 'missing', '__proto__'] }))
+  expect(batch.states[entryId]).toEqual(single.state)
+  expect(batch.states.missing).toBeNull()
+  expect(Object.hasOwn(batch.states, '__proto__')).toBe(true)
+  expect((await post('/api/entries/offline-state', { ids: Array(501).fill(entryId) })).status).toBe(400)
+
+  const item = { id: entryId, position: 0.3, updatedAt: new Date(fixtureTime).toISOString(), base: null }
+  expect((await post('/api/reading/batch', { items: [item, { ...item, position: 2 }] })).status).toBe(400)
+  const { results: [saved, conflict, missing] } = await json(post('/api/reading/batch', {
+    items: [item, { ...item, position: 0.8 }, { ...item, id: 'missing' }],
+  }))
+  expect(saved).toMatchObject({ id: entryId, status: 'saved', position: 0.3, updatedAt: expect.any(String) })
+  expect(conflict).toEqual({ ...saved, status: 'conflict' })
+  expect(missing).toEqual({ id: 'missing', status: 'missing', position: null, updatedAt: null })
+  expect((await post('/api/reading/batch', { items: Array(201).fill(item) })).status).toBe(400)
+
+  const playback = { entryId, url: media, position: 20, duration: 90, updatedAt: fixtureTime }
+  const playbackResult = await json(post('/api/playback/batch', {
+    items: [playback, { ...playback, position: 3, updatedAt: fixtureTime - 1 }, { ...playback, entryId: 'missing' }],
+  }))
+  expect(playbackResult.results).toEqual([
+    { entryId, url: media, status: 'ok', position: 20, updatedAt: fixtureTime },
+    { entryId, url: media, status: 'ok', position: 20, updatedAt: fixtureTime },
+    { entryId: 'missing', url: media, status: 'missing', position: null, updatedAt: null },
+  ])
+  expect((await post('/api/playback/batch', { items: Array(201).fill(playback) })).status).toBe(400)
+  await json(post('/api/entries/state', { ids: [entryId], operation: 'star', expectedRevisions: { [entryId]: single.state.stateRevision } }))
+  await json(post('/api/briefings/edition/feedback', { feedback: 'useful' }))
+  const changes = await json(request(`/api/sync/changes?since=${cursor}`))
+  expect(changes.readingProgress).toContainEqual({ entryId, position: 0.3, updatedAt: saved.updatedAt })
+  expect(changes.playback).toContainEqual(playback)
+  expect(changes.entries).toContainEqual(expect.objectContaining({ id: entryId, starred: true, stateRevision: 1 }))
+  expect(changes.briefings).toContainEqual(expect.objectContaining({ id: 'edition', feedback: 'useful' }))
+})
+
+it('reports edited notes and cascaded annotation deletions', async () => {
+  const since = (await json(request('/api/sync/changes'))).cursor
+  const { id: highlight } = await json(request('/api/annotations', { method: 'POST', body: { entryId, anchor: {
+    body: 'feed', quote: { exact: 'An article', prefix: '', suffix: ' with a body.' }, position: { start: 0, end: 10 },
+  } } }), 201)
+  const { id: note } = await json(request('/api/annotations', { method: 'POST', body: { entryId, parentId: highlight, note: 'First note' } }), 201)
+  await json(request(`/api/annotations/${note}`, { method: 'PATCH', body: { revision: 1, note: 'Edited note' } }))
+  const before = (await json(request(`/api/sync/changes?since=${since}`))).annotations
+  expect(before.updated).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: highlight, revision: 3 }), expect.objectContaining({ id: note, revision: 2, note: 'Edited note' }),
+  ]))
+  expect((await request(`/api/annotations/${highlight}?revision=2`, { method: 'DELETE' })).status).toBe(409)
+  await json(request(`/api/annotations/${highlight}?revision=3`, { method: 'DELETE' }))
+  const after = (await json(request(`/api/sync/changes?since=${since}`))).annotations
+  expect(after.updated).toEqual([])
+  expect(after.deleted).toEqual([highlight, note].map(id => ({ id, entryId, deletedAtMs: expect.any(Number) })))
+})
+
+it('revalidates private snapshots and invalidates navigation when views change', async () => {
+  let navigationTag = ''
+  for (const route of ['/api/organization', '/api/navigation', '/api/pulse', '/api/settings/reading', '/api/briefings']) {
+    const first = await request(route)
+    expect(first.headers.get('cache-control')).toBe('private, no-cache')
+    const tag = first.headers.get('etag')!
+    expect(tag).toMatch(/^W\/"[^"]+"$/)
+    await first.json()
+    const unchanged = await request(route, { headers: { 'If-None-Match': `"old", ${tag.slice(2)}` } })
+    expect(unchanged.status, route).toBe(304)
+    expect(unchanged.headers.get('etag')).toBe(tag)
+    expect(unchanged.headers.get('cache-control')).toBe('private, no-cache')
+    expect(await unchanged.text()).toBe('')
+    if (route === '/api/navigation') navigationTag = tag
+  }
+  const { id } = await json(request('/api/views', { method: 'POST', body: { title: 'Fixture view', query: 'article' } }), 201)
+  const changed = await request('/api/navigation', { headers: { 'If-None-Match': navigationTag } })
+  expect(changed.status).toBe(200)
+  expect((await changed.json()).savedViews).toContainEqual(expect.objectContaining({ id }))
+  await json(request(`/api/views/${id}`, { method: 'DELETE', headers: { 'If-Match': '"1"' } }))
+})
+
+it('accepts bodyless feed and discussion deletes and retains JSON delete bodies', async () => {
+  const query = new URLSearchParams([['id', feedIds[1]], ['id', `${feedIds[2]},${feedIds[3]}`]])
+  await json(request(`/api/feeds?${query}`, { method: 'DELETE' }))
+  const navigation = await json(request('/api/navigation'))
+  expect(navigation.uncategorized.map((feed: { id: string }) => feed.id)).toEqual([feedIds[0]])
+  await json(request(`/api/discussion?${new URLSearchParams({ entryId })}`, { method: 'DELETE' }))
+  const { id } = await json(request('/api/views', { method: 'POST', body: { title: 'Old client', query: 'article' } }), 201)
+  await json(request(`/api/views/${id}`, { method: 'DELETE', body: { revision: 1 } }))
+})
+
+it('backs up v35 and backfills existing annotation timestamps', () => {
+  const migrationPath = path.join(directory, 'migration.sqlite')
+  const live = new DatabaseSync(databasePath, { readOnly: true })
+  try { live.prepare('VACUUM INTO ?').run(migrationPath) }
+  finally { live.close() }
+  const original = new PaperDatabase(migrationPath)
+  try {
+    original.greaderDatabase.exec('DROP INDEX annotations_updated; ALTER TABLE annotations DROP COLUMN updated_at_ms; DROP TABLE annotation_deletions; PRAGMA user_version = 35')
+    original.greaderDatabase.prepare('INSERT INTO annotations(entry_id, note, created_at) VALUES (?, ?, ?)')
+      .run(entryId, 'Existing note', '2026-01-02T03:04:05.678Z')
+  } finally { original.close() }
+  const upgraded = new PaperDatabase(migrationPath)
+  try {
+    expect(upgraded.greaderDatabase.prepare('PRAGMA user_version').get()?.user_version).toBe(MOBILE_SYNC_VERSION)
+    expect(upgraded.greaderDatabase.prepare('SELECT updated_at_ms FROM annotations').get()?.updated_at_ms).toBe(Date.parse('2026-01-02T03:04:05Z'))
+  } finally { upgraded.close() }
+  const backup = new DatabaseSync(migrationPath + '.before-mobile-sync-v36', { readOnly: true })
+  try { expect(backup.prepare('PRAGMA user_version').get()?.user_version).toBe(35) }
+  finally { backup.close() }
+})

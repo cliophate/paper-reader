@@ -233,6 +233,13 @@ preserve the current data directory. In a separate copy, restore the backup as
 `paper.sqlite` without the newer WAL and SHM files, then start the v34 build
 against that copy.
 
+Schema v36 timestamps annotation edits and records deleted annotation IDs,
+including child notes. It also tracks when Paper accepted playback writes so
+another device can sync positions saved offline. Paper backs up existing
+databases to `paper.sqlite.before-mobile-sync-v36`.
+
+The [mobile API spec](openapi.json) is also available at `/api/openapi.json`.
+
 Use Node 24 or newer. From the repository root:
 
 ```sh

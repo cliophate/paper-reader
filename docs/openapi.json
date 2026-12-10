@@ -1,0 +1,849 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Paper API", "version": "1"},
+  "servers": [{"url": "/"}],
+  "security": [{"bearer": []}, {"session": []}],
+  "paths": {
+    "/api/auth/status": {
+      "get": {
+        "operationId": "getAuthStatus",
+        "responses": {"200": {"description": "Owner login status.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AuthStatus"}}}}, "default": {"$ref": "#/components/responses/Error"}},
+        "security": []
+      }
+    },
+    "/api/auth/device/start": {
+      "post": {
+        "operationId": "startDeviceSignIn",
+        "responses": {"200": {"description": "Open authorizeUrl in the owner's browser. The URL is relative to the Paper instance.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeviceAuthorization"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}},
+        "security": [],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeviceStart"}}}}
+      }
+    },
+    "/api/auth/device/request/{id}": {
+      "get": {
+        "operationId": "getDeviceRequest",
+        "responses": {"200": {"description": "Pending sign-in request for the owner.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeviceRequest"}}}}, "default": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
+        "security": [{"session": []}]
+      }
+    },
+    "/api/auth/device/approve": {
+      "post": {
+        "operationId": "approveDeviceSignIn",
+        "responses": {"200": {"description": "Owner approval. The browser can open redirectUrl or show the code for manual entry.", "content": {"application/json": {"schema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}, "redirectUrl": {"type": "string"}}}}}}, "default": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}},
+        "security": [{"session": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["requestId"], "properties": {"requestId": {"type": "string"}}}}}}
+      }
+    },
+    "/api/auth/device/exchange": {
+      "post": {
+        "operationId": "exchangeDeviceCode",
+        "responses": {"200": {"description": "Exchange the one-time authorization code and verifier for a Paper app token.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AppToken"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}},
+        "security": [],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["code", "codeVerifier"], "properties": {"code": {"type": "string"}, "codeVerifier": {"type": "string"}}}}}}
+      }
+    },
+    "/api/status": {
+      "get": {
+        "operationId": "getStatus",
+        "responses": {"200": {"description": "Server version, backend, and available features.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Status"}}}}, "default": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "operationId": "getOpenApi",
+        "responses": {"200": {"description": "This OpenAPI document.", "content": {"application/json": {"schema": {"type": "object"}}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/sync/changes": {
+      "get": {
+        "operationId": "getChanges",
+        "responses": {"200": {"description": "Changes in Paper's local index. Retrying a page can repeat rows. Apply entries and annotations by ID, playback by article and URL, and reading progress by article ID. When hasMore is true, pass cursor as since and cursorLinkNumber as afterLinkNumber. When caught up, persist cursor and omit afterLinkNumber on the next poll. The entry limit applies only to entries. Remote changes appear after Paper imports them.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Changes"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "query", "name": "since", "schema": {"type": "integer", "format": "int64", "minimum": 0, "maximum": 253402300799999, "default": 0}}, {"in": "query", "name": "afterLinkNumber", "schema": {"type": "integer", "format": "int64", "minimum": 0, "default": 0}}, {"in": "query", "name": "limit", "schema": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200}, "description": "Values outside the range are clamped."}]
+      }
+    },
+    "/api/entries": {
+      "get": {
+        "operationId": "listEntries",
+        "responses": {"200": {"description": "An article page. Use its continuation with the same stream and filters.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EntryPage"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "query", "name": "kind", "schema": {"type": "string", "enum": ["all", "starred", "category", "feed", "view"], "default": "all"}}, {"in": "query", "name": "id", "schema": {"type": "string"}}, {"in": "query", "name": "unread", "schema": {"type": "string", "enum": ["0", "1"]}}, {"in": "query", "name": "limit", "schema": {"type": "integer", "minimum": 1, "maximum": 250, "default": 80}, "description": "Values outside the range are clamped."}, {"in": "query", "name": "includeContent", "schema": {"type": "string", "enum": ["0", "false", "1", "true"], "default": "1"}, "description": "Set to 0 or false for empty contentHtml."}, {"in": "query", "name": "continuation", "schema": {"type": "string"}}, {"in": "query", "name": "reverse", "schema": {"type": "string", "enum": ["0", "1"]}}, {"in": "query", "name": "q", "schema": {"type": "string"}}, {"in": "query", "name": "after", "schema": {"type": "string", "format": "date-time"}}, {"in": "query", "name": "before", "schema": {"type": "string", "format": "date-time"}}]
+      }
+    },
+    "/api/entries/item": {
+      "post": {
+        "operationId": "getEntry",
+        "responses": {"200": {"description": "Full article by ID.", "content": {"application/json": {"schema": {"type": "object", "required": ["entry"], "properties": {"entry": {"$ref": "#/components/schemas/Entry"}}}}}}, "default": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}}}}
+      }
+    },
+    "/api/entries/number/{number}": {
+      "get": {
+        "operationId": "getEntryByNumber",
+        "responses": {"200": {"description": "Full article by link number.", "content": {"application/json": {"schema": {"type": "object", "required": ["entry"], "properties": {"entry": {"$ref": "#/components/schemas/Entry"}}}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "410": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "path", "name": "number", "required": true, "schema": {"type": "integer", "format": "int64"}}]
+      }
+    },
+    "/api/entries/state": {
+      "post": {
+        "operationId": "writeEntryState",
+        "responses": {"200": {"description": "Apply an explicit read or star operation. Standalone supports expected revisions.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/StateResult"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/StateWrite"}}}}
+      }
+    },
+    "/api/entries/offline-state": {
+      "post": {
+        "operationId": "getOfflineState",
+        "responses": {"200": {"description": "Current state by ID. Missing articles have null state. Remote state may lack a local revision and modification timestamp.", "content": {"application/json": {"schema": {"oneOf": [{"type": "object", "required": ["state"], "properties": {"state": {"anyOf": [{"$ref": "#/components/schemas/EntryState"}, {"type": "null"}]}}}, {"type": "object", "required": ["states"], "properties": {"states": {"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/components/schemas/EntryState"}, {"type": "null"}]}}}}]}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"oneOf": [{"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}, {"type": "object", "required": ["ids"], "properties": {"ids": {"type": "array", "items": {"type": "string"}, "maxItems": 500}}}]}}}}
+      }
+    },
+    "/api/reading/batch": {
+      "post": {
+        "operationId": "replayReading",
+        "responses": {"200": {"description": "Replay reading positions in input order. A conflict returns the current server position and timestamp, if any.", "content": {"application/json": {"schema": {"type": "object", "required": ["results"], "properties": {"results": {"type": "array", "items": {"$ref": "#/components/schemas/ReadingReplayResult"}}}}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/ReadingReplayItem"}, "maxItems": 200}}}}}}
+      }
+    },
+    "/api/playback/batch": {
+      "post": {
+        "operationId": "replayPlayback",
+        "responses": {"200": {"description": "Replay playback positions in input order. An ok result returns the stored position and timestamp, including when a newer write won. Omitted timestamps use the server clock.", "content": {"application/json": {"schema": {"type": "object", "required": ["results"], "properties": {"results": {"type": "array", "items": {"$ref": "#/components/schemas/PlaybackReplayResult"}}}}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/PlaybackReplayItem"}, "maxItems": 200}}}}}}
+      }
+    },
+    "/api/navigation": {
+      "get": {
+        "operationId": "getNavigation",
+        "responses": {"200": {"description": "Folders, feeds, counts, and saved views.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Navigation"}}}, "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}}}}, "default": {"$ref": "#/components/responses/Error"}, "304": {"$ref": "#/components/responses/NotModified"}},
+        "parameters": [{"$ref": "#/components/parameters/IfNoneMatch"}]
+      }
+    },
+    "/api/organization": {
+      "get": {
+        "operationId": "getOrganization",
+        "responses": {"200": {"description": "Organization snapshot and backend capabilities.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Organization"}}}, "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}}}}, "default": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}, "304": {"$ref": "#/components/responses/NotModified"}},
+        "parameters": [{"in": "query", "name": "refresh", "schema": {"type": "string", "enum": ["0", "1"]}}, {"$ref": "#/components/parameters/IfNoneMatch"}]
+      }
+    },
+    "/api/settings/reading": {
+      "get": {
+        "operationId": "getReadingPreferences",
+        "responses": {"200": {"description": "Shared reading preferences.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadingPreferences"}}}, "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}}}}, "default": {"$ref": "#/components/responses/Error"}, "304": {"$ref": "#/components/responses/NotModified"}},
+        "parameters": [{"$ref": "#/components/parameters/IfNoneMatch"}]
+      },
+      "patch": {
+        "operationId": "writeReadingPreferences",
+        "responses": {"200": {"description": "Write shared reading preferences.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadingPreferences"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadingPreferencesWrite"}}}}
+      }
+    },
+    "/api/pulse": {
+      "get": {
+        "operationId": "getPulse",
+        "responses": {"200": {"description": "Story collections and their sources.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Pulse"}}}, "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}}}}, "default": {"$ref": "#/components/responses/Error"}, "304": {"$ref": "#/components/responses/NotModified"}},
+        "parameters": [{"$ref": "#/components/parameters/IfNoneMatch"}]
+      }
+    },
+    "/api/briefings": {
+      "get": {
+        "operationId": "listBriefings",
+        "responses": {"200": {"description": "Recent briefing summaries.", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/BriefingSummary"}}}}, "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}}}}, "default": {"$ref": "#/components/responses/Error"}, "304": {"$ref": "#/components/responses/NotModified"}},
+        "parameters": [{"$ref": "#/components/parameters/IfNoneMatch"}]
+      }
+    },
+    "/api/briefings/{id}": {
+      "get": {
+        "operationId": "getBriefing",
+        "responses": {"200": {"description": "Briefing with stories and rendered content.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BriefingDetail"}}}}, "default": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}]
+      }
+    },
+    "/api/briefings/{id}/read": {
+      "post": {
+        "operationId": "markBriefingRead",
+        "responses": {"200": {"description": "Mark the available source articles as read.", "content": {"application/json": {"schema": {"type": "object", "required": ["briefing", "sourceIds"], "properties": {"briefing": {"$ref": "#/components/schemas/BriefingDetail"}, "sourceIds": {"type": "array", "items": {"type": "string"}}}}}}}, "default": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}]
+      }
+    },
+    "/api/briefings/{id}/feedback": {
+      "post": {
+        "operationId": "rateBriefing",
+        "responses": {"200": {"description": "Save briefing feedback.", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "feedback"], "properties": {"ok": {"type": "boolean"}, "feedback": {"type": "string", "enum": ["useful", "too_broad", "missed"]}}}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["feedback"], "properties": {"feedback": {"type": "string", "enum": ["useful", "too_broad", "missed"]}}}}}}
+      }
+    },
+    "/api/annotations": {
+      "get": {
+        "operationId": "listAnnotations",
+        "responses": {"200": {"description": "Annotation page, newest ID first.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AnnotationPage"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "query", "name": "entryId", "schema": {"type": "string"}}, {"in": "query", "name": "before", "schema": {"type": "integer", "format": "int64"}}, {"in": "query", "name": "limit", "schema": {"type": "integer", "minimum": 1, "maximum": 50, "default": 50}}]
+      },
+      "post": {
+        "operationId": "createAnnotation",
+        "responses": {"201": {"description": "Create a highlight or note.", "content": {"application/json": {"schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer", "format": "int64"}}}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewAnnotation"}}}}
+      }
+    },
+    "/api/annotations/articles": {
+      "get": {
+        "operationId": "listAnnotatedArticles",
+        "responses": {"200": {"description": "A page of up to 50 distinct annotated article IDs.", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "string"}}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "query", "name": "after", "schema": {"type": "string"}}]
+      }
+    },
+    "/api/annotations/{id}": {
+      "patch": {
+        "operationId": "editAnnotation",
+        "responses": {"200": {"description": "Edit a note using its current revision.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ok"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "integer", "format": "int64"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["note", "revision"], "properties": {"note": {"type": "string"}, "revision": {"type": "integer", "format": "int64"}}}}}}
+      },
+      "delete": {
+        "operationId": "deleteAnnotation",
+        "responses": {"200": {"description": "Deleted. Supply the revision in the query, If-Match header, or JSON body.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ok"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "integer", "format": "int64"}}, {"in": "query", "name": "revision", "schema": {"type": "integer", "format": "int64"}}, {"$ref": "#/components/parameters/IfMatch"}],
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "required": ["revision"], "properties": {"revision": {"type": "integer", "format": "int64"}}}}}}
+      }
+    },
+    "/api/discussion": {
+      "get": {
+        "operationId": "getDiscussion",
+        "responses": {"200": {"description": "Saved article discussion and provider status.", "content": {"application/json": {"schema": {"type": "object", "required": ["discussion", "enabled", "provider"], "properties": {"discussion": {"anyOf": [{"$ref": "#/components/schemas/Discussion"}, {"type": "null"}]}, "enabled": {"type": "boolean"}, "provider": {"type": "object", "required": ["provider", "model"], "properties": {"provider": {"type": "string", "enum": ["none", "codex", "openai"]}, "model": {"type": "string"}}}}}}}}, "default": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "query", "name": "entryId", "schema": {"type": "string"}}]
+      },
+      "post": {
+        "operationId": "createDiscussion",
+        "responses": {"200": {"description": "Start or resume an article discussion.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Discussion"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["entryId"], "properties": {"entryId": {"type": "string"}, "fullText": {"type": "boolean"}}}}}}
+      },
+      "delete": {
+        "operationId": "deleteDiscussion",
+        "responses": {"200": {"description": "Delete an article discussion. Supply the article ID in the query or JSON body.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ok"}}}}, "default": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "query", "name": "entryId", "schema": {"type": "string"}}],
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "required": ["entryId"], "properties": {"entryId": {"type": "string"}}}}}}
+      }
+    },
+    "/api/discussion/message": {
+      "post": {
+        "operationId": "sendDiscussionMessage",
+        "responses": {"200": {"description": "Send a question. Use discussion events for reply updates.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Discussion"}}}}, "default": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["entryId", "requestId", "question"], "properties": {"entryId": {"type": "string"}, "requestId": {"type": "string"}, "question": {"type": "string"}, "quote": {"type": "string"}}}}}}
+      }
+    },
+    "/api/discussion/stop": {
+      "post": {
+        "operationId": "stopDiscussion",
+        "responses": {"200": {"description": "Stop a running reply.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ok"}}}}, "default": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["entryId"], "properties": {"entryId": {"type": "string"}}}}}}
+      }
+    },
+    "/api/discussion/events": {
+      "get": {
+        "operationId": "streamDiscussion",
+        "responses": {"200": {"description": "Server-sent events with discussion snapshots and delta events.", "content": {"text/event-stream": {"schema": {"type": "string"}}}}, "default": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "query", "name": "entryId", "schema": {"type": "string"}}]
+      }
+    },
+    "/api/views": {
+      "post": {
+        "operationId": "createView",
+        "responses": {"201": {"description": "Create a saved view. Read saved views from navigation.", "content": {"application/json": {"schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["title", "query"], "properties": {"title": {"type": "string"}, "query": {"type": "string"}}}}}}
+      }
+    },
+    "/api/views/{id}": {
+      "patch": {
+        "operationId": "editView",
+        "responses": {"200": {"description": "Edit a saved view using its current revision.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ok"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["title", "query", "revision"], "properties": {"title": {"type": "string"}, "query": {"type": "string"}, "revision": {"type": "integer", "format": "int64"}}}}}}
+      },
+      "delete": {
+        "operationId": "deleteView",
+        "responses": {"200": {"description": "Deleted. Supply the revision in the query, If-Match header, or JSON body.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ok"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}, {"in": "query", "name": "revision", "schema": {"type": "integer", "format": "int64"}}, {"$ref": "#/components/parameters/IfMatch"}],
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "required": ["revision"], "properties": {"revision": {"type": "integer", "format": "int64"}}}}}}
+      }
+    },
+    "/api/views/counts": {
+      "get": {
+        "operationId": "getViewCounts",
+        "responses": {"200": {"description": "Unread counts by saved view ID.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/SavedViewCount"}}}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/feeds": {
+      "delete": {
+        "operationId": "deleteFeeds",
+        "responses": {"200": {"description": "Unsubscribe from feeds. Send a single ID in JSON or one or more IDs in the query.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ok"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "query", "name": "id", "schema": {"type": "array", "items": {"type": "string"}}, "style": "form", "explode": true, "description": "Repeat the parameter or separate IDs with commas."}],
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}}}}
+      }
+    },
+    "/api/events": {
+      "get": {
+        "operationId": "streamEvents",
+        "responses": {"200": {"description": "Server-sent events named sync, state, pulse, connections, and navigation.", "content": {"text/event-stream": {"schema": {"type": "string"}}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {"type": "http", "scheme": "bearer", "description": "Paper app token from device sign-in."},
+      "session": {"type": "apiKey", "in": "cookie", "name": "paper_session"}
+    },
+    "parameters": {
+      "IfNoneMatch": {"name": "If-None-Match", "in": "header", "schema": {"type": "string"}, "description": "ETag from a previous response."},
+      "IfMatch": {"name": "If-Match", "in": "header", "schema": {"type": "string"}, "description": "Quoted numeric revision."}
+    },
+    "responses": {
+      "Error": {"description": "Request failed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "NotModified": {"description": "The snapshot is unchanged.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}}}}
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {"type": "string"},
+          "code": {"type": "string"}
+        }
+      },
+      "Ok": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {"const": true, "type": "boolean"}
+        }
+      },
+      "AuthStatus": {
+        "type": "object",
+        "required": ["enabled", "authenticated", "passwordEnabled", "passkeys"],
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "authenticated": {"type": "boolean"},
+          "passwordEnabled": {"type": "boolean"},
+          "passkeys": {"type": "boolean"},
+          "setup": {"type": "string", "enum": ["freshrss", "miniflux"]}
+        }
+      },
+      "DeviceStart": {
+        "type": "object",
+        "required": ["name", "codeChallenge"],
+        "properties": {
+          "name": {"type": "string"},
+          "codeChallenge": {"type": "string", "description": "Base64url SHA-256 digest of the PKCE verifier.", "minLength": 43, "maxLength": 128},
+          "redirectUri": {"type": "string"},
+          "state": {"type": "string"}
+        }
+      },
+      "DeviceAuthorization": {
+        "type": "object",
+        "required": ["requestId", "authorizeUrl", "expiresAt"],
+        "properties": {
+          "requestId": {"type": "string"},
+          "authorizeUrl": {"type": "string"},
+          "expiresAt": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "DeviceRequest": {
+        "type": "object",
+        "required": ["id", "name", "redirectUri", "expiresAt"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "redirectUri": {"type": ["string", "null"]},
+          "expiresAt": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "AppToken": {
+        "type": "object",
+        "required": ["id", "name", "token", "scope"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "token": {"type": "string"},
+          "scope": {"type": "string", "enum": ["paper-app"]}
+        }
+      },
+      "Status": {
+        "type": "object",
+        "required": ["apiVersion", "serverVersion", "backend", "backendInstance", "publicUrl", "auth", "features"],
+        "properties": {
+          "apiVersion": {"type": "integer", "const": 1},
+          "serverVersion": {"type": "string"},
+          "backend": {"type": "string", "enum": ["standalone", "freshrss", "miniflux"]},
+          "backendInstance": {"type": "string"},
+          "publicUrl": {"type": "string"},
+          "auth": {"type": "object", "required": ["enabled", "bearerTokens", "pkceDeviceFlow"], "properties": {"enabled": {"type": "boolean"}, "bearerTokens": {"type": "boolean"}, "pkceDeviceFlow": {"type": "boolean"}}},
+          "features": {"type": "object", "required": ["pulse", "briefings", "discussions", "retention", "feedChecks", "articleLabels", "readerApi"], "properties": {"pulse": {"type": "boolean"}, "briefings": {"type": "boolean"}, "discussions": {"type": "boolean"}, "retention": {"type": "boolean"}, "feedChecks": {"type": "boolean"}, "articleLabels": {"type": "boolean"}, "readerApi": {"type": "boolean"}}}
+        }
+      },
+      "Changes": {
+        "type": "object",
+        "required": ["serverTimeMs", "cursor", "cursorLinkNumber", "hasMore", "revisions", "entries", "readingProgress", "playback", "annotations", "briefings"],
+        "properties": {
+          "serverTimeMs": {"type": "integer", "format": "int64", "minimum": 0},
+          "cursor": {"type": "integer", "format": "int64", "minimum": 0},
+          "cursorLinkNumber": {"type": "integer", "format": "int64"},
+          "hasMore": {"type": "boolean"},
+          "revisions": {"type": "object", "required": ["organization", "readingPreferences", "pulse"], "properties": {"organization": {"type": "string"}, "readingPreferences": {"type": "string"}, "pulse": {"type": "string"}}},
+          "entries": {"type": "array", "items": {"$ref": "#/components/schemas/EntryChange"}},
+          "readingProgress": {"type": "array", "items": {"$ref": "#/components/schemas/ReadingProgress"}},
+          "playback": {"type": "array", "items": {"$ref": "#/components/schemas/PlaybackChange"}},
+          "annotations": {"type": "object", "required": ["updated", "deleted"], "properties": {"updated": {"type": "array", "items": {"$ref": "#/components/schemas/Annotation"}}, "deleted": {"type": "array", "items": {"$ref": "#/components/schemas/AnnotationDeletion"}}}},
+          "briefings": {"type": "array", "items": {"$ref": "#/components/schemas/BriefingSummary"}}
+        }
+      },
+      "EntryChange": {
+        "type": "object",
+        "required": ["id", "linkNumber", "feedId", "read", "starred", "stateRevision", "modifiedAtMs"],
+        "properties": {
+          "id": {"type": "string"},
+          "linkNumber": {"type": "integer", "format": "int64"},
+          "feedId": {"type": "string"},
+          "read": {"type": "boolean"},
+          "starred": {"type": "boolean"},
+          "stateRevision": {"type": "integer", "format": "int64"},
+          "modifiedAtMs": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "Entry": {
+        "type": "object",
+        "required": ["id", "feedId", "feedTitle", "feedUrl", "title", "author", "url", "excerpt", "thumbnailUrl", "contentHtml", "publishedAt", "timestamp", "read", "starred", "readingMinutes", "kind"],
+        "properties": {
+          "id": {"type": "string"},
+          "feedId": {"type": "string"},
+          "feedTitle": {"type": "string"},
+          "feedUrl": {"type": "string"},
+          "title": {"type": "string"},
+          "author": {"type": "string"},
+          "url": {"type": "string"},
+          "excerpt": {"type": "string"},
+          "thumbnailUrl": {"type": "string"},
+          "contentHtml": {"type": "string", "description": "Empty when includeContent is 0 or false."},
+          "publishedAt": {"type": "string"},
+          "timestamp": {"type": "integer", "format": "int64", "minimum": 0},
+          "read": {"type": "boolean"},
+          "starred": {"type": "boolean"},
+          "stateRevision": {"type": "integer", "format": "int64"},
+          "modifiedAtMs": {"type": "integer", "format": "int64", "minimum": 0},
+          "readingMinutes": {"type": "integer", "format": "int64"},
+          "kind": {"type": "string", "enum": ["article", "x", "instagram", "threads", "bluesky", "mastodon", "youtube"]},
+          "linkNumber": {"type": "integer", "format": "int64"},
+          "readingPosition": {"type": "number", "format": "double", "minimum": 0, "maximum": 1},
+          "lastReadAt": {"type": "string", "format": "date-time"},
+          "displayTitle": {"type": "string"},
+          "searchExcerpt": {"type": "string"},
+          "enclosures": {"type": "array", "items": {"$ref": "#/components/schemas/Enclosure"}}
+        }
+      },
+      "EntryPage": {
+        "type": "object",
+        "required": ["items", "continuation"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/Entry"}},
+          "continuation": {"type": "string"},
+          "previousContinuation": {"type": "string"},
+          "order": {"type": "string", "enum": ["newest", "oldest"]}
+        }
+      },
+      "EntryState": {
+        "type": "object",
+        "required": ["read", "starred"],
+        "properties": {
+          "read": {"type": "boolean"},
+          "starred": {"type": "boolean"},
+          "stateRevision": {"type": ["integer", "null"], "format": "int64"},
+          "modifiedAtMs": {"type": ["integer", "null"], "format": "int64", "minimum": 0}
+        }
+      },
+      "StateWrite": {
+        "type": "object",
+        "required": ["ids", "operation"],
+        "properties": {
+          "ids": {"type": "array", "items": {"type": "string"}, "maxItems": 1000},
+          "operation": {"type": "string", "enum": ["read", "unread", "star", "unstar"]},
+          "expectedRevisions": {"type": "object", "additionalProperties": {"type": "integer", "format": "int64"}},
+          "undo": {"type": "boolean"},
+          "origin": {"type": "string", "enum": ["reader", "pulse", "automatic"]}
+        }
+      },
+      "StateResult": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {"type": "boolean"},
+          "ids": {"type": "array", "items": {"type": "string"}},
+          "operation": {"type": "string", "enum": ["read", "unread", "star", "unstar"]},
+          "revisions": {"type": "object", "additionalProperties": {"type": "integer", "format": "int64"}},
+          "undoToken": {"type": "string"},
+          "modifiedAtMs": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "Enclosure": {
+        "type": "object",
+        "required": ["url", "type"],
+        "properties": {
+          "url": {"type": "string"},
+          "type": {"type": "string"},
+          "size": {"type": "integer", "format": "int64"},
+          "duration": {"type": "number", "format": "double", "minimum": 0},
+          "position": {"type": "number", "format": "double", "minimum": 0},
+          "updatedAt": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "ReadingProgress": {
+        "type": "object",
+        "required": ["entryId", "position", "updatedAt"],
+        "properties": {
+          "entryId": {"type": "string"},
+          "position": {"type": "number", "format": "double", "minimum": 0, "maximum": 1},
+          "updatedAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "ReadingReplayItem": {
+        "type": "object",
+        "required": ["id", "position", "updatedAt", "base"],
+        "properties": {
+          "id": {"type": "string"},
+          "position": {"type": "number", "format": "double", "minimum": 0, "maximum": 1},
+          "updatedAt": {"type": "string", "format": "date-time", "description": "Client timestamp. The server assigns the saved timestamp."},
+          "base": {"type": ["string", "null"], "format": "date-time", "description": "Last server timestamp for the article, or null if none."}
+        }
+      },
+      "ReadingReplayResult": {
+        "type": "object",
+        "required": ["id", "status", "position", "updatedAt"],
+        "properties": {
+          "id": {"type": "string"},
+          "status": {"type": "string", "enum": ["saved", "conflict", "missing"]},
+          "position": {"type": ["number", "null"], "format": "double", "minimum": 0, "maximum": 1},
+          "updatedAt": {"type": ["string", "null"], "format": "date-time"}
+        }
+      },
+      "PlaybackChange": {
+        "type": "object",
+        "required": ["entryId", "url", "position", "duration", "updatedAt"],
+        "properties": {
+          "entryId": {"type": "string"},
+          "url": {"type": "string"},
+          "position": {"type": "number", "format": "double", "minimum": 0},
+          "duration": {"type": ["number", "null"], "format": "double", "minimum": 0},
+          "updatedAt": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "PlaybackReplayItem": {
+        "type": "object",
+        "required": ["entryId", "url", "position"],
+        "properties": {
+          "entryId": {"type": "string"},
+          "url": {"type": "string"},
+          "position": {"type": "number", "format": "double", "minimum": 0},
+          "duration": {"type": "number", "format": "double", "minimum": 0},
+          "updatedAt": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "PlaybackReplayResult": {
+        "type": "object",
+        "required": ["entryId", "url", "status", "position", "updatedAt"],
+        "properties": {
+          "entryId": {"type": "string"},
+          "url": {"type": "string"},
+          "status": {"type": "string", "enum": ["ok", "missing"]},
+          "position": {"type": ["number", "null"], "format": "double", "minimum": 0},
+          "updatedAt": {"type": ["integer", "null"], "format": "int64", "minimum": 0}
+        }
+      },
+      "Feed": {
+        "type": "object",
+        "required": ["id", "title", "url", "siteUrl", "iconUrl", "categories", "unread", "lastPublishedAt", "lastCheckedAt", "lastErrorAt", "broken"],
+        "properties": {
+          "id": {"type": "string"},
+          "title": {"type": "string"},
+          "url": {"type": "string"},
+          "siteUrl": {"type": "string"},
+          "iconUrl": {"type": "string"},
+          "categories": {"type": "array", "items": {"type": "string"}},
+          "unread": {"type": "integer", "format": "int64"},
+          "lastPublishedAt": {"type": ["string", "null"], "format": "date-time"},
+          "lastCheckedAt": {"type": ["string", "null"], "format": "date-time"},
+          "lastErrorAt": {"type": ["string", "null"], "format": "date-time"},
+          "broken": {"type": "boolean"},
+          "linkNumber": {"type": "integer", "format": "int64"}
+        }
+      },
+      "Folder": {
+        "type": "object",
+        "required": ["id", "title", "unread", "feeds"],
+        "properties": {
+          "id": {"type": "string"},
+          "title": {"type": "string"},
+          "unread": {"type": "integer", "format": "int64"},
+          "feeds": {"type": "array", "items": {"$ref": "#/components/schemas/Feed"}},
+          "linkNumber": {"type": "integer", "format": "int64"}
+        }
+      },
+      "Navigation": {
+        "type": "object",
+        "required": ["unread", "starred", "folders", "uncategorized", "savedViews"],
+        "properties": {
+          "unread": {"type": "integer", "format": "int64"},
+          "starred": {"type": "integer", "format": "int64"},
+          "folders": {"type": "array", "items": {"$ref": "#/components/schemas/Folder"}},
+          "uncategorized": {"type": "array", "items": {"$ref": "#/components/schemas/Feed"}},
+          "savedViews": {"type": "array", "items": {"$ref": "#/components/schemas/SavedView"}}
+        }
+      },
+      "Organization": {
+        "type": "object",
+        "required": ["backend", "capabilities", "revision", "navigation"],
+        "properties": {
+          "backend": {"type": "string", "enum": ["standalone", "freshrss", "miniflux"]},
+          "capabilities": {"type": "object", "required": ["stableFolderIds", "createEmptyFolder", "renameFolder", "removeFolder", "atomicMerge", "orderFolders", "orderFeeds", "multipleMemberships", "conditionalWrites", "renameFeed", "moveFeed", "unsubscribe"], "properties": {"stableFolderIds": {"type": "boolean"}, "createEmptyFolder": {"type": "boolean"}, "renameFolder": {"type": "boolean"}, "removeFolder": {"type": "boolean"}, "atomicMerge": {"type": "boolean"}, "orderFolders": {"type": "boolean"}, "orderFeeds": {"type": "boolean"}, "multipleMemberships": {"type": "boolean"}, "conditionalWrites": {"type": "boolean"}, "renameFeed": {"type": "boolean"}, "moveFeed": {"type": "boolean"}, "unsubscribe": {"type": "boolean"}}},
+          "revision": {"type": ["integer", "null"], "format": "int64"},
+          "navigation": {"$ref": "#/components/schemas/Navigation"}
+        }
+      },
+      "ReadingPreferences": {
+        "type": "object",
+        "required": ["revision", "generation", "values"],
+        "properties": {
+          "storeId": {"type": "string"},
+          "revision": {"type": "integer", "format": "int64"},
+          "generation": {"type": "integer", "format": "int64"},
+          "values": {"type": "object", "additionalProperties": {"type": "object", "required": ["value", "revision", "token"], "properties": {"value": {"type": "string"}, "revision": {"type": "integer", "format": "int64"}, "token": {"type": "string"}}}}
+        }
+      },
+      "ReadingPreferencesWrite": {
+        "type": "object",
+        "required": ["device", "writer", "sequence", "generation", "base", "action", "values"],
+        "properties": {
+          "storeId": {"type": "string"},
+          "knownRevision": {"type": "integer", "format": "int64"},
+          "device": {"type": "string"},
+          "writer": {"type": "string"},
+          "sequence": {"type": "integer", "format": "int64"},
+          "generation": {"type": "integer", "format": "int64"},
+          "base": {"type": "object", "additionalProperties": {"type": "string"}},
+          "action": {"type": "string", "enum": ["edit", "reset", "import"]},
+          "values": {"type": "object", "additionalProperties": {"type": "string"}}
+        }
+      },
+      "Pulse": {
+        "type": "object",
+        "required": ["collections", "revision", "status", "useStoryChoicesInBriefings", "storyChoices"],
+        "properties": {
+          "collections": {"type": "array", "items": {"$ref": "#/components/schemas/PulseCollection"}},
+          "revision": {"type": "string"},
+          "status": {"type": "object", "required": ["enabled", "running", "failed", "lastCompletedAt"], "properties": {"enabled": {"type": "boolean"}, "running": {"type": "boolean"}, "failed": {"type": "boolean"}, "lastCompletedAt": {"type": ["string", "null"], "format": "date-time"}}},
+          "useStoryChoicesInBriefings": {"type": "boolean"},
+          "storyChoices": {"type": "array", "items": {"type": "object", "required": ["id", "headline", "choice"], "properties": {"id": {"type": "string"}, "headline": {"type": "string"}, "choice": {"type": "object", "required": ["kind"], "properties": {"kind": {"type": "string", "enum": ["follow", "mute", "snooze"]}, "until": {"type": "integer", "format": "int64", "minimum": 0}}}}}},
+          "collectionAliases": {"type": "array", "items": {"type": "object", "required": ["id", "targetId"], "properties": {"id": {"type": "string"}, "linkNumber": {"type": "integer", "format": "int64"}, "targetId": {"type": "string"}}}}
+        }
+      },
+      "PulseCollection": {
+        "type": "object",
+        "required": ["id", "headline", "scope", "latestPublishedAt", "createdAt", "updatedAt", "seenThrough", "revision", "articleCount", "publicationCount", "recentArticleCount", "recentPublicationCount", "newCount", "unreadCount", "active", "archived", "quiet", "sources"],
+        "properties": {
+          "id": {"type": "string"},
+          "headline": {"type": "string"},
+          "scope": {"type": "string"},
+          "latestPublishedAt": {"type": "string"},
+          "questionsRevision": {"type": "string"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "updatedAt": {"type": "string", "format": "date-time"},
+          "seenThrough": {"type": "integer", "format": "int64"},
+          "revision": {"type": "integer", "format": "int64"},
+          "articleCount": {"type": "integer", "format": "int64"},
+          "publicationCount": {"type": "integer", "format": "int64"},
+          "recentArticleCount": {"type": "integer", "format": "int64"},
+          "recentPublicationCount": {"type": "integer", "format": "int64"},
+          "newCount": {"type": "integer", "format": "int64"},
+          "unreadCount": {"type": "integer", "format": "int64"},
+          "active": {"type": "boolean"},
+          "archived": {"type": "boolean"},
+          "quiet": {"type": "boolean"},
+          "followed": {"type": "boolean"},
+          "linkNumber": {"type": "integer", "format": "int64"},
+          "sources": {"type": "array", "items": {"$ref": "#/components/schemas/PulseSource"}},
+          "catchUp": {"type": "object", "required": ["latest", "background"], "properties": {"latest": {"type": "array", "items": {"$ref": "#/components/schemas/PulseLine"}}, "background": {"type": "array", "items": {"$ref": "#/components/schemas/PulseLine"}}}}
+        }
+      },
+      "PulseSource": {
+        "type": "object",
+        "required": ["id", "feedId", "publication", "domain", "title", "url", "author", "publishedAt", "thumbnailUrl", "timestamp", "addedAt", "read", "isNew", "sequence"],
+        "properties": {
+          "id": {"type": "string"},
+          "feedId": {"type": "string"},
+          "publication": {"type": "string"},
+          "domain": {"type": "string"},
+          "title": {"type": "string"},
+          "url": {"type": "string"},
+          "author": {"type": "string"},
+          "publishedAt": {"type": "string"},
+          "thumbnailUrl": {"type": "string"},
+          "development": {"type": "string"},
+          "timestamp": {"type": "integer", "format": "int64", "minimum": 0},
+          "addedAt": {"type": "string", "format": "date-time"},
+          "read": {"type": "boolean"},
+          "isNew": {"type": "boolean"},
+          "sequence": {"type": "integer", "format": "int64"},
+          "linkNumber": {"type": "integer", "format": "int64"},
+          "stateRevision": {"type": "integer", "format": "int64"}
+        }
+      },
+      "PulseLine": {
+        "type": "object",
+        "required": ["text", "entryIds"],
+        "properties": {
+          "text": {"type": "string"},
+          "entryIds": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "BriefingSummary": {
+        "type": "object",
+        "required": ["id", "kind", "subject", "status", "windowStart", "cutoff", "createdAt", "deliveredAt", "acknowledgedAt", "feedback", "entryCount", "unreadCount", "missingCount"],
+        "properties": {
+          "id": {"type": "string"},
+          "kind": {"type": "string", "enum": ["morning", "evening"]},
+          "subject": {"type": "string"},
+          "status": {"type": "string"},
+          "windowStart": {"type": "string", "format": "date-time"},
+          "cutoff": {"type": "string", "format": "date-time"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "deliveredAt": {"type": ["string", "null"], "format": "date-time"},
+          "acknowledgedAt": {"type": ["string", "null"], "format": "date-time"},
+          "feedback": {"type": ["string", "null"], "enum": ["useful", "too_broad", "missed", null]},
+          "entryCount": {"type": "integer", "format": "int64"},
+          "unreadCount": {"type": "integer", "format": "int64"},
+          "missingCount": {"type": "integer", "format": "int64"}
+        }
+      },
+      "BriefingDetail": {
+        "type": "object",
+        "required": ["id", "kind", "subject", "status", "windowStart", "cutoff", "createdAt", "deliveredAt", "acknowledgedAt", "feedback", "entryCount", "unreadCount", "missingCount", "sourceIds", "html", "text", "selection", "sources"],
+        "properties": {
+          "id": {"type": "string"},
+          "kind": {"type": "string", "enum": ["morning", "evening"]},
+          "subject": {"type": "string"},
+          "status": {"type": "string"},
+          "windowStart": {"type": "string", "format": "date-time"},
+          "cutoff": {"type": "string", "format": "date-time"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "deliveredAt": {"type": ["string", "null"], "format": "date-time"},
+          "acknowledgedAt": {"type": ["string", "null"], "format": "date-time"},
+          "feedback": {"type": ["string", "null"], "enum": ["useful", "too_broad", "missed", null]},
+          "entryCount": {"type": "integer", "format": "int64"},
+          "unreadCount": {"type": "integer", "format": "int64"},
+          "missingCount": {"type": "integer", "format": "int64"},
+          "sourceIds": {"type": "array", "items": {"type": "string"}},
+          "html": {"type": "string"},
+          "text": {"type": "string"},
+          "selection": {"type": "object", "additionalProperties": true},
+          "sources": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url", "feedTitle", "author", "thumbnailUrl", "kind", "text", "read"], "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "url": {"type": "string"}, "feedTitle": {"type": "string"}, "author": {"type": "string"}, "thumbnailUrl": {"type": "string"}, "kind": {"type": "string"}, "text": {"type": "string"}, "read": {"type": "boolean"}}}}
+        }
+      },
+      "PassageAnchor": {
+        "type": "object",
+        "required": ["body", "quote", "position"],
+        "properties": {
+          "body": {"type": "string", "enum": ["feed", "full"]},
+          "quote": {"type": "object", "required": ["exact", "prefix", "suffix"], "properties": {"exact": {"type": "string"}, "prefix": {"type": "string"}, "suffix": {"type": "string"}}},
+          "position": {"type": "object", "required": ["start", "end"], "properties": {"start": {"type": "integer", "format": "int64"}, "end": {"type": "integer", "format": "int64"}}}
+        }
+      },
+      "Annotation": {
+        "type": "object",
+        "required": ["id", "entryId", "parentId", "anchor", "note", "revision", "createdAt", "title", "author", "url", "publishedAt", "linkNumber"],
+        "properties": {
+          "id": {"type": "integer", "format": "int64"},
+          "entryId": {"type": "string"},
+          "parentId": {"type": ["integer", "null"], "format": "int64"},
+          "anchor": {"anyOf": [{"$ref": "#/components/schemas/PassageAnchor"}, {"type": "null"}]},
+          "note": {"type": "string"},
+          "revision": {"type": "integer", "format": "int64"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "title": {"type": "string"},
+          "author": {"type": "string"},
+          "url": {"type": "string"},
+          "publishedAt": {"type": "string"},
+          "linkNumber": {"type": "integer", "format": "int64"}
+        }
+      },
+      "AnnotationDeletion": {
+        "type": "object",
+        "required": ["id", "entryId", "deletedAtMs"],
+        "properties": {
+          "id": {"type": "integer", "format": "int64"},
+          "entryId": {"type": "string"},
+          "deletedAtMs": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "AnnotationPage": {
+        "type": "object",
+        "required": ["items", "parents", "next"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/Annotation"}},
+          "parents": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/PassageAnchor"}},
+          "next": {"type": ["integer", "null"], "format": "int64"}
+        }
+      },
+      "NewAnnotation": {
+        "oneOf": [{"type": "object", "required": ["entryId", "anchor"], "properties": {"entryId": {"type": "string"}, "anchor": {"$ref": "#/components/schemas/PassageAnchor"}}}, {"type": "object", "required": ["entryId", "note"], "properties": {"entryId": {"type": "string"}, "note": {"type": "string"}, "parentId": {"type": "integer", "format": "int64"}}}]
+      },
+      "Discussion": {
+        "type": "object",
+        "required": ["entryId", "revision", "source", "messages"],
+        "properties": {
+          "entryId": {"type": "string"},
+          "revision": {"type": "integer", "format": "int64"},
+          "source": {"$ref": "#/components/schemas/DiscussionSource"},
+          "messages": {"type": "array", "items": {"$ref": "#/components/schemas/DiscussionMessage"}}
+        }
+      },
+      "DiscussionSource": {
+        "type": "object",
+        "required": ["title", "author", "url", "warning", "kind", "paragraphs"],
+        "properties": {
+          "title": {"type": "string"},
+          "author": {"type": "string"},
+          "url": {"type": "string"},
+          "warning": {"type": "string"},
+          "kind": {"type": "string", "enum": ["feed", "fulltext"]},
+          "paragraphs": {"type": "array", "items": {"type": "object", "required": ["id", "text"], "properties": {"id": {"type": "string"}, "text": {"type": "string"}}}}
+        }
+      },
+      "DiscussionMessage": {
+        "type": "object",
+        "required": ["id", "text", "role", "status"],
+        "properties": {
+          "id": {"type": "string"},
+          "text": {"type": "string"},
+          "quote": {"type": "string"},
+          "error": {"type": "string"},
+          "role": {"type": "string", "enum": ["user", "assistant"]},
+          "status": {"type": "string", "enum": ["complete", "running", "stopped", "error"]}
+        }
+      },
+      "SavedView": {
+        "type": "object",
+        "required": ["id", "title", "query", "revision"],
+        "properties": {
+          "id": {"type": "string"},
+          "title": {"type": "string"},
+          "query": {"type": "string"},
+          "revision": {"type": "integer", "format": "int64"}
+        }
+      },
+      "SavedViewCount": {
+        "type": "object",
+        "required": ["count", "capped"],
+        "properties": {
+          "count": {"type": "integer", "format": "int64"},
+          "capped": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}
