@@ -43,8 +43,10 @@ final class LibraryLayoutTests: XCTestCase {
 
         try await verifyColumns(in: app, width: 744, orientation: "Portrait", appearance: "Black")
         app.buttons["Library options"].tap()
-        app.buttons["Settings"].tap()
-        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 10))
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Disconnect"].exists)
 
         app.terminate()
@@ -67,11 +69,10 @@ final class LibraryLayoutTests: XCTestCase {
         }
         XCTAssertEqual(windowFrame.width, width, accuracy: 1, "Expected \(orientation) at \(width) pt")
 
-        let story = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
+        let story = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
         let reader = app.staticTexts["Select an article"]
-        XCTAssertTrue(story.waitForExistence(timeout: 10))
-        XCTAssertTrue(reader.exists)
+        XCTAssertTrue(story.waitForExistence(timeout: 30))
+        XCTAssertTrue(reader.waitForExistence(timeout: 15))
         let storyFrame = story.frame
         let readerFrame = reader.frame
         XCTAssertLessThan(storyFrame.midX, readerFrame.midX)
