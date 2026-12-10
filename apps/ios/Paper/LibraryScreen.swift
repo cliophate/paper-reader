@@ -1,10 +1,10 @@
 import SwiftUI
+import UIKit
 
 struct LibraryScreen: View {
     @Environment(\.paperTheme) private var theme
     @State private var stream: Stream? = .all
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
-    @State private var setInitialColumns = false
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var selectedEntry: String?
     @State private var detail: Entry?
@@ -33,6 +33,11 @@ struct LibraryScreen: View {
             )
             .id(active)
             .navigationSplitViewColumnWidth(min: 300, ideal: 356, max: 430)
+            .background {
+                InitialColumnVisibility { columnVisibility = .doubleColumn }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -45,12 +50,6 @@ struct LibraryScreen: View {
             }
         } detail: {
             detailColumn
-                .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { hasLayout in
-                    guard hasLayout, !setInitialColumns else { return }
-                    // Apply the two-column preference once the split view has laid out its detail column.
-                    setInitialColumns = true
-                    columnVisibility = .doubleColumn
-                }
         }
         .navigationSplitViewStyle(.balanced)
         .background(theme.bg.ignoresSafeArea())
@@ -206,6 +205,31 @@ struct LibraryScreen: View {
 
     private func refresh() async {
         await model.refresh(onExpired: onExpired)
+    }
+}
+
+// UIKit restores the split view's display mode before its content appears.
+private struct InitialColumnVisibility: UIViewControllerRepresentable {
+    let applyVisibility: @MainActor () -> Void
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.applyVisibility = applyVisibility
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        var applyVisibility: (@MainActor () -> Void)?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let applyVisibility else { return }
+            self.applyVisibility = nil
+            applyVisibility()
+            splitViewController?.hide(.primary)
+        }
     }
 }
 
