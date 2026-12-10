@@ -33,11 +33,14 @@ interface CollectionScope {
   model: CollectionDiscussionModel
 }
 
+interface DiscussionDelta { entryId: string; revision: number; messageId: string; delta: string }
+type DiscussionListener = (value: Discussion | DiscussionDelta | null) => void
+
 export class DiscussionService {
   private pending = new Set<Promise<unknown>>()
   async drain() { this.stopAll(); await Promise.allSettled([...this.pending]) }
-  private running = new Map<string, AbortController>()
-  private listeners = new Map<string, Set<(value: Discussion | null) => void>>()
+  private running = new Map<string, { controller: AbortController; discussion: Discussion }>()
+  private listeners = new Map<string, Set<DiscussionListener>>()
   private collectionAnswer?: AbortController
   private suggestionRuns = new Map<string, { controller: AbortController; task: Promise<string[]> }>()
   private suggestions = new Map<string, { revision: string; questions: string[]; refreshedAt?: number }>()
@@ -49,8 +52,8 @@ export class DiscussionService {
     return task
   }
 
-  get(id: string) { return this.db.discussion(id) }
-  subscribe(id: string, callback: (value: Discussion | null) => void) {
+  get(id: string) { return this.running.get(id)?.discussion ?? this.db.discussion(id) }
+  subscribe(id: string, callback: DiscussionListener) {
     const set = this.listeners.get(id) || new Set()
     set.add(callback); this.listeners.set(id, set)
     return () => { set.delete(callback); if (!set.size) this.listeners.delete(id) }
@@ -67,9 +70,9 @@ export class DiscussionService {
     this.publish(discussion)
     return discussion
   }
-  stop(id: string) { this.running.get(id)?.abort() }
+  stop(id: string) { this.running.get(id)?.controller.abort() }
   stopAll() {
-    for (const controller of this.running.values()) controller.abort()
+    for (const { controller } of this.running.values()) controller.abort()
     this.collectionAnswer?.abort()
     for (const { controller } of this.suggestionRuns.values()) controller.abort()
   }
@@ -90,20 +93,29 @@ export class DiscussionService {
     if (discussion.messages.length >= 40) throw new Error('This discussion has reached 20 questions. Start a new discussion to continue.')
     if (discussion.messages.reduce((n, m) => n + m.text.length + (m.quote?.length || 0), 0) > 80000) throw new Error('This discussion has reached its context limit. Start a new discussion to continue.')
     const controller = new AbortController()
-    this.running.set(entryId, controller)
     discussion.messages.push({ id: requestId, role: 'user', text: question, quote, status: 'complete' })
     const reply: Discussion['messages'][number] = { id: `${requestId}-reply`, role: 'assistant', text: '', status: 'running' }
     const input = { source: discussion.source, conversation: discussion.messages.filter(m => m.status === 'complete').map(({ role, text, quote }) => ({ role, text, quote })) }
     discussion.messages.push(reply); this.publish(discussion)
+    this.running.set(entryId, { controller, discussion })
     const task = (async () => {
-      let lastUpdate = 0
+      let lastDelta = 0, lastSaved = Date.now(), latest = ''
       try {
         reply.text = await this.model(input, controller.signal, text => {
+          latest = text
+          const now = Date.now()
+          if (now - lastDelta < 100 || text.length <= reply.text.length) return
+          const delta = text.slice(reply.text.length)
           reply.text = text
-          if (Date.now() - lastUpdate >= 100) { this.publish(discussion); lastUpdate = Date.now() }
+          lastDelta = now
+          const revision = ++discussion.revision
+          if (now - lastSaved >= 2000) { this.db.saveDiscussion(discussion); lastSaved = now }
+          this.listeners.get(entryId)?.forEach(callback => callback({ entryId, revision, messageId: reply.id, delta }))
         })
+        controller.signal.throwIfAborted()
         reply.status = 'complete'
       } catch (error) {
+        reply.text = latest
         reply.status = controller.signal.aborted ? 'stopped' : 'error'
         reply.error = controller.signal.aborted ? 'Response stopped.' : error instanceof Error ? error.message : 'Could not generate a reply.'
       } finally { this.running.delete(entryId); this.publish(discussion) }

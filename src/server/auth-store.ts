@@ -119,8 +119,9 @@ export class AuthStore {
   }
   session(token: string, touch = false): Session | undefined {
     if (!token) return undefined
-    const row = this.db.prepare('SELECT id, created, seen, agent FROM auth_sessions WHERE hash = ? AND created > ? AND seen > ?').get(digest(token), this.now() - ABSOLUTE_MS, this.now() - IDLE_MS) as unknown as Session | undefined
-    if (row && touch) this.db.prepare('UPDATE auth_sessions SET seen = ? WHERE hash = ?').run(this.now(), digest(token))
+    const now = this.now(), hash = digest(token)
+    const row = this.db.prepare('SELECT id, created, seen, agent FROM auth_sessions WHERE hash = ? AND created > ? AND seen > ?').get(hash, now - ABSOLUTE_MS, now - IDLE_MS) as unknown as Session | undefined
+    if (row && touch && now - row.seen >= 60_000) this.db.prepare('UPDATE auth_sessions SET seen = ? WHERE hash = ? AND seen <= ?').run(now, hash, now - 60_000)
     return row
   }
   requireSession(token: string) { if (!this.session(token)) throw new AuthError('Sign in first.', 401) }

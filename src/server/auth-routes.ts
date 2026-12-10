@@ -40,10 +40,10 @@ export function routeAccess(method: string, pathname: string, feedIconsEnabled =
 }
 export function authGate(store: AuthStore, connections = new AuthConnections(store), feedIconsEnabled = false) {
   return (request: Request, response: Response, next: NextFunction) => {
-    if (store.enabled()) response.set('Cache-Control', 'no-store')
-    const token = cookie(request)
     if (routeAccess(request.method, request.path, feedIconsEnabled) !== 'session') return next()
-    if (store.enabled() && !store.session(token, true)) {
+    const enabled = store.enabled(), token = cookie(request)
+    if (enabled) response.set('Cache-Control', 'no-store')
+    if (enabled && !store.session(token, true)) {
       if (/^\/api(?:\/|$)/i.test(request.path) || !['GET', 'HEAD'].includes(request.method)) return response.status(401).json({ error: 'Sign in to Paper.', code: 'login-required' })
       return response.redirect(303, request.path === '/subscribe' ? `/login?returnTo=${encodeURIComponent(request.originalUrl)}` : '/login')
     }

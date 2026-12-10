@@ -31,7 +31,7 @@ function inventory(extra = '') {
   for (const [file, receiver, prefix] of files) {
     let inlineCount = 0
     const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8') + (receiver === 'app' ? extra : ''), ts.ScriptTarget.Latest, true)
-    const middleware = new Set(['preventFraming', 'requireAllowedHost', 'requireSameOrigin', 'authGate', 'express.json', 'express.urlencoded', 'json'])
+    const middleware = new Set(['preventFraming', 'requireAllowedHost', 'requireSameOrigin', 'authGate', 'compression', 'express.json', 'express.urlencoded', 'json'])
     const fail = (node: ts.Node): never => { throw new Error(`Unclassified Express declaration in ${file}: ${node.getText(source)}`) }
     const rootedAtReceiver = (node: ts.Node): boolean => {
       if (ts.isIdentifier(node)) return node.text === receiver
@@ -53,6 +53,7 @@ function inventory(extra = '') {
             const name = ts.isCallExpression(arg) ? arg.expression.getText(source) : arg.getText(source)
             if (name === 'greader.handler') routes.push('USE /api/greader.php')
             else if (name === 'express.static') routes.push('STATIC /*')
+            else if (name === 'denySourceMaps') routes.push('USE *.map')
             else if (!middleware.has(name)) fail(arg)
           }
         } else {
@@ -134,10 +135,33 @@ it('leaves only health, login assets and exact self-authenticating routes outsid
   expect((await fetch(base + '/health')).status).toBe(200)
   expect((await fetch(base + '/api/auth/status')).status).toBe(200)
   expect((await fetch(base + '/api/internal/briefings/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(401)
-  for (const method of ['GET', 'POST']) expect((await fetch(base + '/briefings/fixture/confirm', { method, body: method === 'POST' ? '' : undefined })).status).toBe(404)
+  for (const method of ['GET', 'POST']) {
+    const response = await fetch(base + '/briefings/fixture/confirm', { method, body: method === 'POST' ? '' : undefined })
+    expect(response.status).toBe(404)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+  }
   expect((await fetch(base + '/api/internal/briefings/fixture/extra', { method: 'POST' })).status).toBe(401)
   expect((await fetch(base + '/api/new-unclassified-endpoint')).status).toBe(401)
   expect((await fetch(base + '/_offline/articles/private', { redirect: 'manual' })).status).toBe(303)
+})
+
+it('returns safe errors for malformed JSON, missing bodies and unexpected failures', async () => {
+  const db = new PaperDatabase(path.join(directory, 'paper.sqlite'))
+  const token = db.auth.newSession('', 'HTTP errors fixture')
+  try {
+    const headers = { cookie: `paper_session=${token}`, 'Content-Type': 'application/json' }
+    const malformed = await fetch(base + '/api/views/count', { method: 'POST', headers, body: '{invalid' })
+    expect(malformed.status).toBe(400)
+    expect(await malformed.json()).toEqual({ error: 'Invalid JSON body.' })
+    for (const route of ['/api/views/count', '/api/rules']) {
+      const missing = await fetch(base + route, { method: 'POST', headers })
+      expect(missing.status).toBe(400)
+      expect(await missing.json()).toEqual({ error: 'Enter a search query.' })
+    }
+    const failure = await fetch(base + '/api/x/media?url=invalid', { headers })
+    expect(failure.status).toBe(500)
+    expect(await failure.json()).toEqual({ error: 'Internal server error.' })
+  } finally { db.auth.logout(token); db.close() }
 })
 it('serves only canonical standalone icon URLs without an owner session', async () => {
   const pathname = new URL(iconUrl).pathname
