@@ -1,3 +1,4 @@
+import { ArticleLabels } from './greader-labels.js'
 import { SavedViews, migrateSavedViews, SAVED_VIEWS_VERSION } from './saved-views.js'
 import type { ArticleRule, RuleAction } from '../shared/article-rules.js'
 import { hasRegexRules, migrateRegexRules, REGEX_RULES_VERSION, REGEX_FAILURE_LIMIT, RuleRegexWorker } from './rule-regex.js'
@@ -208,6 +209,7 @@ export class PaperDatabase {
   private readonly db: DatabaseSync
   private readonly databasePath: string
   readonly savedViews: SavedViews
+  readonly labels: ArticleLabels
   readonly rules: ArticleRules
   readonly annotations: AnnotationStore
   readonly retention: RetentionStore
@@ -396,6 +398,7 @@ export class PaperDatabase {
       const normalized = !options.readOnly || this.db.prepare(hasNormalizedContent).get()
       this.entryColumns = normalized ? `${entryColumns}, entries.content_normalized` : entryColumns
       this.savedViews = new SavedViews(this.db)
+      this.labels = new ArticleLabels(this.db)
       this.rules = new ArticleRules(this)
       this.db.function('checked_url_match', { directOnly: true }, matched => {
         const now = performance.now()
@@ -1701,6 +1704,10 @@ export class PaperDatabase {
       clauses.push(`${scopeTable}.feed_id IN (SELECT feed_id FROM feed_folders WHERE folder_id = ?)`)
       parameters.push(stream.id)
     }
+    if (stream.kind === 'label') {
+      clauses.push('entries.id IN (SELECT a.entry_id FROM entry_labels m JOIN article_arrivals a USING (sequence) WHERE m.label_id = ?)')
+      parameters.push(stream.id)
+    }
     if (options.unreadOnly) clauses.push('entry_state.read = 0')
     for (const [value, comparison] of [[options.after, '>='], [options.before, '<']] as const) {
       if (value) {
@@ -1908,10 +1915,11 @@ export class PaperDatabase {
       )
       SELECT item, MAX(saved_at) AS saved_at FROM urls JOIN readwise_saves USING (url) GROUP BY item
     `).all(JSON.stringify(entries.map(entry => [entry.id, entry.url]))).map(row => [Number(row.item), String(row.saved_at)]))
+    const labels = this.labels.forEntries(ids)
     return this.numberStoredEntries(entries, ids).map((entry, index) => {
       const row = progress.get(entry.id)
       return { ...entry, readingPosition: row ? Number(row.position) : undefined, lastReadAt: row ? String(row.updated_at) : undefined,
-        readwiseSavedAt: saved.get(index) }
+        labels: labels.get(entry.id) ?? [], readwiseSavedAt: saved.get(index) }
     })
   }
 
@@ -2070,7 +2078,7 @@ export class PaperDatabase {
 
   private async backfillMuteFilter(rule: MuteRule & { id: string }) {
     const key = `mute_unicode_v1:${rule.id}`
-    const progress = this.getSyncValue(key)
+    let progress = this.getSyncValue(key)
     if (progress === 'done') return
     const state = progress ? JSON.parse(progress) as { cursor: number; end: number } : { cursor: 0, end: this.muteScanEnd() }
     do {
@@ -2078,14 +2086,16 @@ export class PaperDatabase {
       const batch = this.scanMuteBatch(rule, state.cursor, state.end)
       let exists = false
       await retryBusy(() => !this.closed && transaction(this.db, () => {
-        exists = Boolean(this.db.prepare('SELECT 1 FROM mute_filters WHERE id = ?').get(rule.id))
+        exists = this.getSyncValue(key) === progress && Boolean(this.db.prepare(
+          'SELECT 1 FROM mute_filters WHERE id=? AND phrase=? AND scope=? AND feed_id=?').get(rule.id, rule.phrase, rule.scope, rule.feed_id))
         if (!exists) return
         const insert = this.db.prepare(`INSERT OR IGNORE INTO muted_entries (filter_id, entry_id)
           SELECT ?, id FROM entries WHERE id = ?`)
         for (const match of batch.matches) insert.run(rule.id, match.id)
         state.cursor = batch.cursor
         const done = state.cursor >= state.end
-        this.setSyncValue(key, done ? 'done' : JSON.stringify(state))
+        progress = done ? 'done' : JSON.stringify(state)
+        this.setSyncValue(key, progress)
         if (done) {
           const count = Number(this.db.prepare('SELECT COUNT(*) AS count FROM muted_entries WHERE filter_id = ?').get(rule.id)!.count)
           this.recordActivity({ kind: 'filter', origin: 'settings', summary: `Matched mute filter "${rule.phrase}"`, count,
@@ -2158,6 +2168,10 @@ export class PaperDatabase {
     if (stream.kind === 'feed') { clauses.push('feed_id = ?'); parameters.push(stream.id) }
     if (stream.kind === 'category') {
       clauses.push('EXISTS (SELECT 1 FROM feed_folders WHERE feed_folders.feed_id = entry_state.feed_id AND feed_folders.folder_id = ?)')
+      parameters.push(stream.id)
+    }
+    if (stream.kind === 'label') {
+      clauses.push('arrival_sequence IN (SELECT sequence FROM entry_labels WHERE label_id = ?)')
       parameters.push(stream.id)
     }
     if (unreadOnly) clauses.push('read = 0')

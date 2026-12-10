@@ -2,10 +2,11 @@ import { parseSearch, usesRegex, REGEX_ACTION_HINT } from '../../server/search-q
 import type { WebhookTarget } from '../../shared/webhooks'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
-import type { ActivityRecord, ArticleReport, MuteFilter } from '../types'
+import type { ActivityRecord, ArticleReport, Feed, MuteFilter } from '../types'
 import { Icon } from './Icon'
 
-export function FiltersSettings({ onOpenEntry, onChanged, notify, onMatchingChange }: {
+export function FiltersSettings({ feeds = [], onOpenEntry, onChanged, notify, onMatchingChange }: {
+  feeds?: Feed[]
   onOpenEntry: (id: string) => void
   onChanged: () => Promise<unknown>
   notify: (message: string) => void
@@ -15,6 +16,9 @@ export function FiltersSettings({ onOpenEntry, onChanged, notify, onMatchingChan
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.previewRule>> | null>(null)
   const [previewing, setPreviewing] = useState(false)
   const [phrase, setPhrase] = useState('')
+  const [editing, setEditing] = useState<string>()
+  const [scope, setScope] = useState<MuteFilter['scope']>('query')
+  const [feedId, setFeedId] = useState('')
   const [actions, setActions] = useState<MuteFilter['actions']>(['hide'])
   const [applyExisting, setApplyExisting] = useState(false)
   const [targets, setTargets] = useState<WebhookTarget[]>([])
@@ -51,32 +55,60 @@ export function FiltersSettings({ onOpenEntry, onChanged, notify, onMatchingChan
     return () => { cancelled = true; clearTimeout(timer) }
   }, [filters, onChanged])
 
-  useEffect(() => { setPreview(null) }, [phrase])
+  useEffect(() => { setPreview(null) }, [phrase, scope, feedId, editing])
   const queryError = useMemo(() => {
+    if (scope !== 'query') return phrase.trim().length === 1 ? 'Enter at least two characters.' : undefined
     try {
       const { root, hint } = parseSearch(phrase, 'rule')
       if (hint) return hint.replace(' Searching as plain terms.', '')
       if (usesRegex(root) && (actions.length !== 1 || actions[0] !== 'hide')) return REGEX_ACTION_HINT
     } catch (reason) { return reason instanceof Error ? reason.message : 'Invalid rule query.' }
-  }, [phrase, actions])
+  }, [phrase, actions, scope])
   const check = async () => {
     setBusy(true); setPreviewing(true); setError('')
-    try { setPreview(await api.previewRule(phrase.trim())) }
+    try {
+      if (scope === 'query') setPreview(await api.previewRule(phrase.trim()))
+      else {
+        const { count, items, truncated } = await api.previewFilter(phrase.trim(), scope, feedId)
+        setPreview({ count, items, capped: truncated })
+      }
+    }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not preview filter') }
     finally { setBusy(false); setPreviewing(false) }
   }
-  const add = async (event: React.FormEvent) => {
+  const startEditing = (rule?: MuteFilter) => {
+    setEditing(rule?.id)
+    setPhrase(rule?.phrase ?? '')
+    setScope(rule?.scope ?? 'query')
+    setFeedId(rule?.feedId ?? '')
+    setActions(rule?.actions ?? ['hide'])
+    setTargetId(rule?.targetId ?? '')
+    setApplyExisting(false)
+    setPreview(null)
+    setError('')
+    if (rule?.actions.includes('notify')) void loadTargets()
+  }
+  async function loadTargets() {
+    try { setTargets((await api.webhooks()).targets) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load notification targets.') }
+  }
+
+  const save = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!phrase.trim() || queryError || busy || !preview || !actions.length || (actions.includes('notify') && !targetId)) return
+    if (!phrase.trim() || queryError || busy || (!editing && !preview) || !actions.length || (actions.includes('notify') && !targetId)) return
     setBusy(true); setError('')
     try {
-      const filter = await api.addRule(phrase.trim(), actions, targetId, applyExisting)
-      setPhrase(''); setApplyExisting(false)
-      setFilters(current => [filter, ...current])
+      const match = scope === 'query' ? { query: phrase.trim() } : { phrase: phrase.trim(), scope, feedId }
+      const filter = editing
+        ? await api.editRule(editing, match, actions, targetId, applyExisting)
+        : await api.addRule(phrase.trim(), actions, targetId, applyExisting)
+      startEditing()
+      setHidden(null)
+      setFilters(current => editing ? current.map(item => item.id === editing ? filter : item) : [filter, ...current])
       await onChanged()
       notify(filter.matching ? 'Rule saved. Checking existing articles.' : 'Rule saved.')
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Paper could not add the filter')
+      setError(reason instanceof Error ? reason.message : 'Paper could not save the rule')
     } finally { setBusy(false) }
   }
 
@@ -95,10 +127,7 @@ export function FiltersSettings({ onOpenEntry, onChanged, notify, onMatchingChan
 
   const toggle = async (action: MuteFilter['actions'][number], checked: boolean) => {
     setActions(current => checked ? [...current, action] : current.filter(item => item !== action))
-    if (action === 'notify' && checked) {
-      try { setTargets((await api.webhooks()).targets) }
-      catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load notification targets.') }
-    }
+    if (action === 'notify' && checked) await loadTargets()
   }
   const showHidden = async (id: string, after = '') => {
     setBusy(true); setError('')
@@ -114,37 +143,56 @@ export function FiltersSettings({ onOpenEntry, onChanged, notify, onMatchingChan
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not undo the state changes.') }
     finally { await load(); await onChanged(); setBusy(false) }
   }
-  return <section className="settings-page filters-settings">
-    <header><h3>Article rules</h3><p>Use a search query to act on incoming articles. Hide keeps articles in your archive. Mark read and Star change reading state. Rules never discard articles. To browse matches without applying actions, create a saved view in the sidebar.</p></header>
-    <form className="filter-form rule-form" onSubmit={add}>
-      <label className="filter-phrase"><span>Search query</span><input disabled={busy} autoFocus placeholder={'title:"new episode" OR feed:podcast'} value={phrase} onChange={event => setPhrase(event.target.value)} /></label>
-      <small>Hide rules accept <code>title~/weekly/i</code>, <code>author~/Lee/</code>, <code>url~/news/</code> and <code>text~/weekly/</code>. A bare <code>~/weekly/</code> checks the title and article text. An article may appear briefly before a regex rule hides it.</small>
+  const editor = <>
+    <form className="filter-form rule-form" onSubmit={save}>
+      {editing && <label><span>Match mode</span><select aria-label="Match mode" disabled={busy} value={scope} onChange={event => {
+        const next = event.target.value as MuteFilter['scope']
+        setScope(next)
+        if (next !== 'query') setActions(['hide'])
+      }}><option value="query">Search query</option><option value="title">Title contains phrase</option>
+        <option value="content">Article text contains phrase</option><option value="any">Title or text contains phrase</option>
+      </select></label>}
+      {scope !== 'query' && <label><span>Feed</span><select aria-label="Feed" disabled={busy} value={feedId} onChange={event => setFeedId(event.target.value)}>
+        <option value="">All feeds</option>{feeds.map(feed => <option key={feed.id} value={feed.id}>{feed.title}</option>)}
+        {feedId && !feeds.some(feed => feed.id === feedId) && <option value={feedId}>Previous feed</option>}
+      </select></label>}
+      <label className="filter-phrase"><span>{scope === 'query' ? 'Search query' : 'Phrase'}</span><input disabled={busy} autoFocus maxLength={scope === 'query' ? undefined : 240}
+        placeholder={scope === 'query' ? 'title:"new episode" OR feed:podcast' : undefined} value={phrase} onChange={event => setPhrase(event.target.value)} /></label>
+      {scope === 'query' && <><small>Hide rules accept <code>title~/weekly/i</code>, <code>author~/Lee/</code>, <code>url~/news/</code> and <code>text~/weekly/</code>. A bare <code>~/weekly/</code> checks the title and article text. An article may appear briefly before a regex rule hides it.</small>
       <fieldset disabled={busy}><legend>Actions</legend>{ruleActions.map(([action, label]) =>
-        <label key={action}><input type="checkbox" checked={actions.includes(action)} onChange={event => void toggle(action, event.target.checked)} />{label}</label>)}</fieldset>
+        <label key={action}><input type="checkbox" checked={actions.includes(action)} onChange={event => void toggle(action, event.target.checked)} />{label}</label>)}</fieldset></>}
       {actions.includes('notify') && <label><span>Notification target</span><select disabled={busy} value={targetId} onChange={event => setTargetId(event.target.value)}>
         <option value="">Choose a target</option>{targets.map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
       </select><small>Add targets in Reading &amp; connections.</small></label>}
       <label className="rule-existing"><input type="checkbox" disabled={busy} checked={applyExisting} onChange={event => setApplyExisting(event.target.checked)} />Also apply to existing matches</label>
       <button type="button" disabled={busy || Boolean(queryError) || !phrase.trim()} onClick={() => void check()}>{previewing ? 'Checking...' : 'Preview matches'}</button>
-      <button type="submit" disabled={busy || Boolean(queryError) || !preview || !actions.length || (actions.includes('notify') && !targetId)}>Save rule</button>
+      <button type="submit" disabled={busy || !phrase.trim() || Boolean(queryError) || (!editing && !preview) || !actions.length || (actions.includes('notify') && !targetId)}>Save rule</button>
+      {editing && <button type="button" disabled={busy} onClick={() => startEditing()}>Cancel</button>}
     </form>
-    {preview && <div className="filter-preview" role="status"><p>{preview.count} matching {preview.count === 1 ? 'article' : 'articles'}{preview.capped ? ' in the latest 1,024 arrivals' : ''}.</p><ul>{preview.items.map(entry => <li key={entry.id}>{entry.title} <small>{entry.feedTitle}</small></li>)}</ul></div>}
+    {preview && <div className="filter-preview" role="status"><p>{preview.count} matching {preview.count === 1 ? 'article' : 'articles'}{preview.capped ? scope === 'query' ? ' in the latest 1,024 arrivals' : ' in the preview' : ''}.</p><ul>{preview.items.map(entry => <li key={entry.id}>{entry.title} <small>{entry.feedTitle}</small></li>)}</ul></div>}
     {(queryError || error) && <p className="form-error" role="alert">{queryError || error}</p>}
+  </>
+  return <section className="settings-page filters-settings">
+    <header><h3>Article rules</h3><p>Use a search query to act on incoming articles. Hide keeps articles in your archive. Mark read and Star change reading state. Rules never discard articles. To browse matches without applying actions, create a saved view in the sidebar.</p></header>
+    {!editing && editor}
     <div className="settings-list">
       {filters.map(filter => <article className="settings-list-row rule-row" key={filter.id}>
-        <div><strong>{filter.phrase}</strong><span>{filter.scope === 'query' ? ruleActions.filter(([action]) => filter.actions.includes(action)).map(([action, label]) => action === 'notify' && filter.targetName ? `Notify ${filter.targetName}` : label).join(', ')
-          : `Contains this phrase in ${scopeLabel(filter.scope)}${filter.feedTitle ? ' in ' + filter.feedTitle : ''}`}
-          {filter.actions.includes('notify') && !filter.targetId && ' · Notification target removed'}
-          {filter.disabled && ' · Disabled · See Activity for details'}
-          {filter.matching && ' · Matching...'}</span></div>
-        {filter.actions.includes('hide') && (!filter.matching || filter.matchCount > 0) && <button disabled={busy} onClick={() => void showHidden(filter.id)}>{filter.matchCount} hidden</button>}
-        {!filter.matching && filter.undoTokens.length > 0 && <button disabled={busy} onClick={() => void undo(filter)}>Undo state changes</button>}
-        <button onClick={() => void remove(filter)} disabled={busy} aria-label={`Remove rule ${filter.phrase}`}><Icon name="close" /> Remove</button>
-        {hidden?.id === filter.id && <div className="hidden-articles"><strong>Hidden articles</strong>
-          {hidden.items.map(item => <button key={item.id} onClick={() => onOpenEntry(item.id)}>{item.title}</button>)}
-          {!hidden.items.length && <span>No hidden articles.</span>}
-          {hidden.next && <button disabled={busy} onClick={() => void showHidden(filter.id, hidden.next)}>Show more</button>}
-          <button onClick={() => setHidden(null)}>Close list</button></div>}
+        {editing === filter.id ? <div className="rule-editor">{editor}</div> : <>
+          <div><strong>{filter.phrase}</strong><span>{filter.scope === 'query' ? ruleActions.filter(([action]) => filter.actions.includes(action)).map(([action, label]) => action === 'notify' && filter.targetName ? `Notify ${filter.targetName}` : label).join(', ')
+            : `Contains this phrase in ${scopeLabel(filter.scope)}${filter.feedTitle ? ' in ' + filter.feedTitle : ''}`}
+            {filter.actions.includes('notify') && !filter.targetId && ' · Notification target removed'}
+            {filter.disabled && ' · Disabled · See Activity for details'}
+            {filter.matching && ' · Matching...'}</span></div>
+          {filter.actions.includes('hide') && (!filter.matching || filter.matchCount > 0) && <button disabled={busy} onClick={() => void showHidden(filter.id)}>{filter.matchCount} hidden</button>}
+          {!filter.matching && filter.undoTokens.length > 0 && <button disabled={busy} onClick={() => void undo(filter)}>Undo state changes</button>}
+          <button onClick={() => startEditing(filter)} disabled={busy} aria-label={`Edit rule ${filter.phrase}`}><Icon name="edit" /> Edit</button>
+          <button onClick={() => void remove(filter)} disabled={busy} aria-label={`Remove rule ${filter.phrase}`}><Icon name="close" /> Remove</button>
+          {hidden?.id === filter.id && <div className="hidden-articles"><strong>Hidden articles</strong>
+            {hidden.items.map(item => <button key={item.id} onClick={() => onOpenEntry(item.id)}>{item.title}</button>)}
+            {!hidden.items.length && <span>No hidden articles.</span>}
+            {hidden.next && <button disabled={busy} onClick={() => void showHidden(filter.id, hidden.next)}>Show more</button>}
+            <button onClick={() => setHidden(null)}>Close list</button></div>}
+        </>}
       </article>)}
       {!filters.length && <div className="settings-empty">No article rules yet.</div>}
     </div>

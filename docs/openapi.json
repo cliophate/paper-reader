@@ -62,11 +62,65 @@
         "parameters": [{"in": "query", "name": "since", "schema": {"type": "integer", "format": "int64", "minimum": 0, "maximum": 253402300799999, "default": 0}}, {"in": "query", "name": "afterLinkNumber", "schema": {"type": "integer", "format": "int64", "minimum": 0, "default": 0}}, {"in": "query", "name": "limit", "schema": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200}, "description": "Values outside the range are clamped."}]
       }
     },
+    "/api/labels": {
+      "get": {
+        "operationId": "listLabels",
+        "responses": {"200": {"description": "Labels sorted by title.", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/LabelSummary"}}}}}, "default": {"$ref": "#/components/responses/Error"}}
+      },
+      "post": {
+        "operationId": "createLabel",
+        "requestBody": {"$ref": "#/components/requestBodies/LabelName"},
+        "responses": {"201": {"$ref": "#/components/responses/Label"}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/labels/{id}": {
+      "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "integer", "minimum": 1}}],
+      "patch": {
+        "operationId": "renameLabel",
+        "requestBody": {"$ref": "#/components/requestBodies/LabelName"},
+        "responses": {"200": {"$ref": "#/components/responses/Label"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      },
+      "delete": {
+        "operationId": "deleteLabel",
+        "responses": {"200": {"description": "Deleted the label and its assignments.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ok"}}}}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/entries/{id}/labels": {
+      "post": {
+        "operationId": "attachLabel",
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"labelId": {"type": "integer", "minimum": 1}, "title": {"$ref": "#/components/schemas/LabelTitle"}}, "oneOf": [{"required": ["labelId"]}, {"required": ["title"]}]}}}},
+        "responses": {"200": {"$ref": "#/components/responses/EntryLabels"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/entries/{id}/labels/{labelId}": {
+      "delete": {
+        "operationId": "detachLabel",
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}, {"in": "path", "name": "labelId", "required": true, "schema": {"type": "integer", "minimum": 1}}],
+        "responses": {"200": {"$ref": "#/components/responses/EntryLabels"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/rules": {
+      "post": {
+        "operationId": "createRule",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/RuleEdit"}, {"required": ["actions"], "oneOf": [{"required": ["query"]}, {"required": ["phrase", "scope"]}]}]}}}},
+        "responses": {"201": {"$ref": "#/components/responses/ArticleRule"}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/rules/{id}": {
+      "patch": {
+        "operationId": "editRule",
+        "description": "Update a rule from GET /api/filters. Matching changes remove this rule's old hidden memberships. Set applyExisting to run the updated rule against the archive. Earlier read, star, and notification actions remain in effect.",
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RuleEdit"}}}},
+        "responses": {"200": {"$ref": "#/components/responses/ArticleRule"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
     "/api/entries": {
       "get": {
         "operationId": "listEntries",
-        "responses": {"200": {"description": "An article page. Use its continuation with the same stream and filters.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EntryPage"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
-        "parameters": [{"in": "query", "name": "kind", "schema": {"type": "string", "enum": ["all", "starred", "category", "feed", "view"], "default": "all"}}, {"in": "query", "name": "id", "schema": {"type": "string"}}, {"in": "query", "name": "unread", "schema": {"type": "string", "enum": ["0", "1"]}}, {"in": "query", "name": "limit", "schema": {"type": "integer", "minimum": 1, "maximum": 250, "default": 80}, "description": "Values outside the range are clamped."}, {"in": "query", "name": "includeContent", "schema": {"type": "string", "enum": ["0", "false", "1", "true"], "default": "1"}, "description": "Set to 0 or false for empty contentHtml."}, {"in": "query", "name": "continuation", "schema": {"type": "string"}}, {"in": "query", "name": "reverse", "schema": {"type": "string", "enum": ["0", "1"]}}, {"in": "query", "name": "q", "schema": {"type": "string"}}, {"in": "query", "name": "after", "schema": {"type": "string", "format": "date-time"}}, {"in": "query", "name": "before", "schema": {"type": "string", "format": "date-time"}}]
+        "responses": {"200": {"description": "An article page. Use its continuation with the same stream and filters.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EntryPage"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"in": "query", "name": "kind", "schema": {"type": "string", "enum": ["all", "starred", "category", "feed", "view", "label"], "default": "all"}}, {"in": "query", "name": "id", "schema": {"type": "string"}}, {"in": "query", "name": "label", "schema": {"type": "integer", "minimum": 1}, "description": "Label ID. Shorthand for kind=label and id."}, {"in": "query", "name": "unread", "schema": {"type": "string", "enum": ["0", "1"]}}, {"in": "query", "name": "limit", "schema": {"type": "integer", "minimum": 1, "maximum": 250, "default": 80}, "description": "Values outside the range are clamped."}, {"in": "query", "name": "includeContent", "schema": {"type": "string", "enum": ["0", "false", "1", "true"], "default": "1"}, "description": "Set to 0 or false for empty contentHtml."}, {"in": "query", "name": "continuation", "schema": {"type": "string"}}, {"in": "query", "name": "reverse", "schema": {"type": "string", "enum": ["0", "1"]}}, {"in": "query", "name": "q", "schema": {"type": "string"}}, {"in": "query", "name": "after", "schema": {"type": "string", "format": "date-time"}}, {"in": "query", "name": "before", "schema": {"type": "string", "format": "date-time"}}]
       }
     },
     "/api/entries/item": {
@@ -336,7 +390,13 @@
       "IfNoneMatch": {"name": "If-None-Match", "in": "header", "schema": {"type": "string"}, "description": "ETag from a previous response."},
       "IfMatch": {"name": "If-Match", "in": "header", "schema": {"type": "string"}, "description": "Quoted numeric revision."}
     },
+    "requestBodies": {
+      "LabelName": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["title"], "properties": {"title": {"$ref": "#/components/schemas/LabelTitle"}}}}}}
+    },
     "responses": {
+      "Label": {"description": "Saved label.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LabelSummary"}}}},
+      "EntryLabels": {"description": "Updated labels on the article.", "content": {"application/json": {"schema": {"type": "object", "required": ["labels"], "properties": {"labels": {"type": "array", "items": {"$ref": "#/components/schemas/ArticleLabel"}}}}}}},
+      "ArticleRule": {"description": "Saved rule. While matching is true, the archive pass is still running.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ArticleRule"}}}},
       "Error": {"description": "Request failed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
       "NotModified": {"description": "The snapshot is unchanged.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}}}}
     },
@@ -471,6 +531,48 @@
           "modifiedAtMs": {"type": "integer", "format": "int64", "minimum": 0}
         }
       },
+      "LabelTitle": {"type": "string", "minLength": 1, "maxLength": 120, "description": "A unique name without surrounding spaces or control characters. Folder names are reserved."},
+      "ArticleLabel": {
+        "type": "object",
+        "required": ["id", "title"],
+        "properties": {"id": {"type": "integer", "minimum": 1}, "title": {"$ref": "#/components/schemas/LabelTitle"}}
+      },
+      "LabelSummary": {
+        "allOf": [{"$ref": "#/components/schemas/ArticleLabel"}, {"type": "object", "required": ["count", "unreadCount"], "properties": {"count": {"type": "integer", "minimum": 0}, "unreadCount": {"type": "integer", "minimum": 0, "description": "Unread articles visible in the label stream."}}}]
+      },
+      "RuleScope": {"type": "string", "enum": ["query", "title", "content", "any"]},
+      "RuleActions": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["hide", "read", "star", "notify"]}},
+      "RuleEdit": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "description": "A Paper search query. Use feedid or folderid for an exact feed or folder. Regex queries accept only the hide action."},
+          "phrase": {"type": "string", "description": "A literal match with title, content, or any scope. These scopes accept only the hide action."},
+          "scope": {"$ref": "#/components/schemas/RuleScope"},
+          "feedId": {"type": "string", "description": "Feed for a literal phrase rule. Use an empty string for all feeds."},
+          "actions": {"$ref": "#/components/schemas/RuleActions"},
+          "targetId": {"type": "string", "description": "Required when adding the notify action."},
+          "applyExisting": {"type": "boolean", "default": false}
+        }
+      },
+      "ArticleRule": {
+        "type": "object",
+        "required": ["id", "phrase", "scope", "feedId", "feedTitle", "matchCount", "matching", "createdAt", "actions", "targetId", "targetName", "undoTokens"],
+        "properties": {
+          "id": {"type": "string"},
+          "phrase": {"type": "string"},
+          "scope": {"$ref": "#/components/schemas/RuleScope"},
+          "feedId": {"type": "string"},
+          "feedTitle": {"type": "string"},
+          "matchCount": {"type": "integer", "minimum": 0},
+          "matching": {"type": "boolean"},
+          "disabled": {"type": "boolean"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "actions": {"$ref": "#/components/schemas/RuleActions"},
+          "targetId": {"type": "string"},
+          "targetName": {"type": "string"},
+          "undoTokens": {"type": "array", "items": {"type": "string"}}
+        }
+      },
       "Entry": {
         "type": "object",
         "required": ["id", "feedId", "feedTitle", "feedUrl", "title", "author", "url", "excerpt", "thumbnailUrl", "contentHtml", "publishedAt", "timestamp", "read", "starred", "readingMinutes", "kind"],
@@ -498,6 +600,7 @@
           "lastReadAt": {"type": "string", "format": "date-time"},
           "displayTitle": {"type": "string"},
           "searchExcerpt": {"type": "string"},
+          "labels": {"type": "array", "items": {"$ref": "#/components/schemas/ArticleLabel"}},
           "enclosures": {"type": "array", "items": {"$ref": "#/components/schemas/Enclosure"}}
         }
       },
@@ -649,13 +752,14 @@
       },
       "Navigation": {
         "type": "object",
-        "required": ["unread", "starred", "folders", "uncategorized", "savedViews"],
+        "required": ["unread", "starred", "folders", "uncategorized", "savedViews", "labels"],
         "properties": {
           "unread": {"type": "integer", "format": "int64"},
           "starred": {"type": "integer", "format": "int64"},
           "folders": {"type": "array", "items": {"$ref": "#/components/schemas/Folder"}},
           "uncategorized": {"type": "array", "items": {"$ref": "#/components/schemas/Feed"}},
-          "savedViews": {"type": "array", "items": {"$ref": "#/components/schemas/SavedView"}}
+          "savedViews": {"type": "array", "items": {"$ref": "#/components/schemas/SavedView"}},
+          "labels": {"type": "array", "items": {"$ref": "#/components/schemas/LabelSummary"}}
         }
       },
       "Organization": {

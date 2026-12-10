@@ -1,10 +1,11 @@
 import { ViewConflict } from './saved-views.js'
-import { ruleQuery } from './article-rules.js'
+import { ArticleRuleError, ruleQuery } from './article-rules.js'
 import { displayFeedUrl, displayFeedTitle } from './feed-url-display.js'
 import { ReadingPreferenceConflict } from './reading-preference-store.js'
 import { validReadingWrite } from './reading-preference-values.js'
 import { AiLimitError, AiPolicyError } from './ai-activity.js'
-import { GreaderAuth } from './greader-auth.js'
+import { labelId } from './greader-labels.js'
+import { GreaderAuth, ReaderError } from './greader-auth.js'
 import { greaderRoutes } from './greader-routes.js'
 import { RetentionService } from './retention.js'
 import { AnnotationError } from './annotations.js'
@@ -572,9 +573,9 @@ app.use('/api/organization', organizationRouter({ database, backend, synchronize
 app.get('/api/navigation', asyncRoute(async (request, response) => {
   if (localReadsActive) {
     return sendConditionalJson(request, response, database.snapshotRevision('navigation'),
-      () => ({ ...database.numberNavigation(database.localNavigation()), savedViews: database.savedViews.list() }))
+      () => ({ ...database.numberNavigation(database.localNavigation()), savedViews: database.savedViews.list(), labels: database.labels.list() }))
   }
-  const payload = { ...database.numberNavigation(await entriesSource.navigation()), savedViews: database.savedViews.list() }
+  const payload = { ...database.numberNavigation(await entriesSource.navigation()), savedViews: database.savedViews.list(), labels: database.labels.list() }
   sendConditionalJson(request, response, undefined, () => payload)
 }))
 
@@ -655,6 +656,45 @@ app.post('/api/views/:id/move', (request, response) => {
   response.json({ ok: true })
 })
 
+function labelsChanged() {
+  if (standalone) standalone.state.invalidate()
+  else viewsChanged()
+}
+
+app.get('/api/labels', (_request, response) => {
+  response.json(database.labels.list())
+})
+
+app.post('/api/labels', (request, response) => {
+  const label = database.labels.save(request.body?.title)
+  labelsChanged()
+  response.status(201).json(label)
+})
+
+app.patch('/api/labels/:id', (request, response) => {
+  const label = database.labels.save(request.body?.title, labelId(request.params.id))
+  labelsChanged()
+  response.json(label)
+})
+
+app.delete('/api/labels/:id', (request, response) => {
+  database.labels.remove(labelId(request.params.id))
+  labelsChanged()
+  response.json({ ok: true })
+})
+
+app.post('/api/entries/:id/labels', (request, response) => {
+  const labels = database.labels.edit(request.params.id, request.body ?? {}, true)
+  labelsChanged()
+  response.json({ labels })
+})
+
+app.delete('/api/entries/:id/labels/:labelId', (request, response) => {
+  const labels = database.labels.edit(request.params.id, { labelId: request.params.labelId }, false)
+  labelsChanged()
+  response.json({ labels })
+})
+
 app.get('/api/views/counts', asyncRoute(async (request, response) => {
   response.json(await withRequestSignal(request, response, signal => search.savedViewCounts(signal)))
 }))
@@ -683,8 +723,18 @@ app.post('/api/rules/preview', asyncRoute(async (request, response) => {
 app.post('/api/rules', asyncRoute(async (request, response) => {
   const input = request.body || {}
   const id = await withRequestSignal(request, response, signal => database.rules.save(input, query => previewRule(query, signal)))
-  if (input.applyExisting) runRuleBackfill()
-  response.status(201).json(database.muteFilters(id)[0])
+  const rule = database.muteFilters(id)[0]
+  if (rule.matching) runRuleBackfill()
+  response.status(201).json(rule)
+}))
+
+app.patch('/api/rules/:id', asyncRoute(async (request, response) => {
+  const id = await withRequestSignal(request, response, signal => database.rules.save(
+    request.body ?? {}, query => previewRule(query, signal), String(request.params.id)))
+  const rule = database.muteFilters(id)[0]
+  if (rule.matching) runRuleBackfill()
+  else standalone?.state.invalidate()
+  response.json(rule)
 }))
 
 app.get('/api/rules/:id/hidden', (request, response) => {
@@ -966,10 +1016,10 @@ app.post('/api/briefings/:id/feedback', (request, response) => {
 
 app.post('/api/streams/order', (request, response) => {
   const input = request.body?.stream
-  if (!input || !['all', 'starred', 'feed', 'category', 'view'].includes(input.kind) || typeof input.id !== 'string' || !input.id || input.id.length > 512) return response.status(400).json({ error: 'Choose a feed or folder' })
+  if (!input || !['all', 'starred', 'feed', 'category', 'view', 'label'].includes(input.kind) || typeof input.id !== 'string' || !input.id || input.id.length > 512) return response.status(400).json({ error: 'Choose a feed or folder' })
   const order = request.body?.order
   if (!['newest', 'oldest'].includes(order)) return response.status(400).json({ error: 'Unknown article order' })
-  if (!localReadsActive && input.kind !== 'view') return response.status(409).json({ error: 'Article ordering needs the local Paper index' })
+  if (!localReadsActive && input.kind !== 'view' && input.kind !== 'label') return response.status(409).json({ error: 'Article ordering needs the local Paper index' })
   database.setStreamOrder(parseStreamBody(input), order)
   response.json({ ok: true, order })
 })
@@ -983,7 +1033,7 @@ app.get('/api/entries', asyncRoute(async (request, response) => {
     if (slim) decorated.items = decorated.items.map(entry => ({ ...entry, contentHtml: '' }))
     return decorated
   }
-  const useIndex = localReadsActive || stream.kind === 'view'
+  const useIndex = localReadsActive || stream.kind === 'view' || stream.kind === 'label'
   const unreadOnly = (stream.kind !== 'starred' || Boolean(request.query.q)) && request.query.unread !== '0'
   const rawQuery = String(request.query.q || '')
   checkSearchSize(rawQuery)
@@ -1123,25 +1173,26 @@ interface BulkPreview {
   ids: string[]
   expires: number
   revisions?: Record<string, number>
-  view?: { stream: StreamRef; revision: number; options: { query: string; after: string; before: string } }
+  scope?: { stream: StreamRef; viewRevision?: number; options: { query: string; after: string; before: string } }
 }
 const bulkPreviews = new Map<string, BulkPreview>()
 app.post('/api/streams/preview-read', asyncRoute(async (request, response) => {
   const input = request.body || {}
   const stream = parseStreamBody(input.stream)
-  if (!localReadsActive && stream.kind !== 'view' && (input.query || input.after || input.before)) return response.status(409).json({ error: 'Search actions need the local Paper index.' })
+  if (!localReadsActive && stream.kind !== 'view' && stream.kind !== 'label' && (input.query || input.after || input.before)) return response.status(409).json({ error: 'Search actions need the local Paper index.' })
   const query = String(input.query || '')
   checkSearchSize(query)
   const options = { query, after: String(input.after || ''), before: String(input.before || '') }
-  const view = stream.kind === 'view' ? { stream, revision: stream.revision, options } : undefined
-  const selection = localReadsActive || stream.kind === 'view'
+  const scope = stream.kind === 'view' || stream.kind === 'label'
+    ? { stream, viewRevision: stream.kind === 'view' ? stream.revision : undefined, options } : undefined
+  const selection = localReadsActive || stream.kind === 'view' || stream.kind === 'label'
     ? await withRequestSignal(request, response, signal => search.select(stream, options, { kind: 'preview', withRevisions: Boolean(standalone) }, signal))
     : { ids: await backend.entryIds(stream, true) }
   const now = Date.now()
   for (const [key, preview] of bulkPreviews) if (preview.expires <= now) bulkPreviews.delete(key)
   if (bulkPreviews.size >= 64) bulkPreviews.delete(bulkPreviews.keys().next().value!)
   const token = crypto.randomUUID()
-  bulkPreviews.set(token, { ...selection, view, expires: now + 60000 })
+  bulkPreviews.set(token, { ...selection, scope, expires: now + 60000 })
   response.json({ token, count: selection.ids.length })
 }))
 app.post('/api/streams/confirm-read', asyncRoute(async (request, response) => {
@@ -1149,13 +1200,17 @@ app.post('/api/streams/confirm-read', asyncRoute(async (request, response) => {
   const preview = bulkPreviews.get(token)
   if (!preview || preview.expires < Date.now()) return response.status(409).json({ error: 'The preview expired. Check the count again.' })
   const { count, undoToken } = await markReadWithUndo(async () => {
-    const view = preview.view
+    const scope = preview.scope
     let ids = preview.ids
-    if (view) database.savedViews.get(view.stream.id, view.revision)
-    if (view || (localReadsActive && !standalone)) {
-      const stream = view?.stream ?? { kind: 'all', id: 'all', title: 'All' }
+    const checkScope = () => {
+      if (scope?.stream.kind === 'view') database.savedViews.get(scope.stream.id, scope.viewRevision)
+      if (scope?.stream.kind === 'label') database.labels.require(labelId(scope.stream.id))
+    }
+    checkScope()
+    if (scope || (localReadsActive && !standalone)) {
+      const stream = scope?.stream ?? { kind: 'all', id: 'all', title: 'All' }
       // Search previews can include unsubscribed feeds. Recheck those IDs across the archive.
-      const options = view?.options ?? { includeMuted: true, includeInactive: true }
+      const options = scope?.options ?? { includeMuted: true, includeInactive: true }
       ids = (await withRequestSignal(request, response, signal => search.select(stream, options,
         { kind: 'preview', withRevisions: false, ids }, signal))).ids
     }
@@ -1164,7 +1219,7 @@ app.post('/api/streams/confirm-read', asyncRoute(async (request, response) => {
         backend.entryIds({ kind: 'all', id: 'all', title: 'All' }, true, signal)))
       ids = ids.filter(id => unread.has(id))
     }
-    if (view) database.savedViews.get(view.stream.id, view.revision)
+    checkScope()
     if (!bulkPreviews.delete(token) || preview.expires < Date.now())
       throw new SearchSnapshotError('The preview expired. Check the count again.')
     return { ids, revisions: preview.revisions }
@@ -1175,8 +1230,8 @@ app.post('/api/streams/confirm-read', asyncRoute(async (request, response) => {
 app.post('/api/streams/mark-read', asyncRoute(async (request, response) => {
   const { count, undoToken } = await markReadWithUndo(async () => {
     const stream = parseStreamBody(request.body)
-    const remoteIds = standalone || stream.kind === 'view' ? [] : await backend.entryIds(stream, true)
-    const localIds = localReadsActive || stream.kind === 'view'
+    const remoteIds = standalone || stream.kind === 'view' || stream.kind === 'label' ? [] : await backend.entryIds(stream, true)
+    const localIds = localReadsActive || stream.kind === 'view' || stream.kind === 'label'
       ? (await withRequestSignal(request, response, signal => search.select(stream, {}, { kind: 'preview', withRevisions: false }, signal))).ids
       : []
     return { ids: [...new Set([...remoteIds, ...localIds])] }
@@ -1201,7 +1256,7 @@ app.post('/api/streams/mark-relative-read', asyncRoute(async (request, response)
         throw new SearchSnapshotError('Article order changed. Refresh before marking above or below.')
     }
     checkOrder()
-    if (localReadsActive || stream.kind === 'view') {
+    if (localReadsActive || stream.kind === 'view' || stream.kind === 'label') {
       const unreadOnly = (stream.kind !== 'starred' || Boolean(query)) && input.unreadOnly !== false
       const options = { unreadOnly, query, after: String(input.after || ''), before: String(input.before || '') }
       const snapshot = String(input.snapshot || '')
@@ -1447,6 +1502,7 @@ app.use((error: Error & { type?: string; status?: number }, request: Request, re
   if ([5, 6].includes((error as Error & { errcode?: number }).errcode || 0)) return response.status(503).set('Retry-After', '1').json({ error: 'The library is busy. Try again.' })
   if (error instanceof SearchSnapshotError) return response.status(409).json({ error: error.message })
   if (error instanceof ViewConflict) return response.status(409).json({ error: error.message })
+  if (error instanceof ReaderError || error instanceof ArticleRuleError) return response.status(error.status).json({ error: error.message })
   if (error instanceof SearchLimitError) return response.status(400).json({ error: error.message })
   if (error instanceof AnnotationError) return response.status(error.status).json({ error: error.message })
   if (error instanceof AiLimitError) return response.status(429).json({ error: error.message })
@@ -1547,6 +1603,7 @@ function logMemory(stage: string) {
 }
 
 function parseStream(request: Request): StreamRef {
+  if (request.query.label !== undefined) return parseStreamBody({ kind: 'label', id: request.query.label })
   return parseStreamBody({ kind: request.query.kind, id: request.query.id, title: request.query.title })
 }
 
@@ -1569,7 +1626,7 @@ function deleteRevision(request: Request) {
 
 function parseStreamBody(input: Record<string, unknown> | undefined) {
   const kind = String(input?.kind || 'all') as StreamKind
-  if (!['all', 'starred', 'category', 'feed', 'view'].includes(kind)) throw new BackendValidationError('Unknown stream')
+  if (!['all', 'starred', 'category', 'feed', 'view', 'label'].includes(kind)) throw new BackendValidationError('Unknown stream')
   const id = String(input?.id || kind)
   const title = String(input?.title || '')
   if (kind === 'view') {
@@ -1577,6 +1634,7 @@ function parseStreamBody(input: Record<string, unknown> | undefined) {
     if (input?.viewQuery !== undefined && input.viewQuery !== viewQuery) throw new ViewConflict('This view changed. Refresh before continuing.')
     return { kind: 'view' as const, id, title, viewQuery, revision }
   }
+  if (kind === 'label') database.labels.require(labelId(input?.id))
   return { kind, id, title }
 }
 

@@ -82,6 +82,27 @@ describe('reading across changing lists', () => {
     expect(db.localEntriesPage(all).items).toEqual([])
   })
 
+  it('updates a phrase rule in place, changes its scope and feed, and stops hiding when its action changes', async () => {
+    db.upsertEntries([
+      article(1, { title: 'Archived story' }),
+      article(2, { feedId: 'feed/2', contentHtml: '<p>New match</p>' }),
+      article(3, { contentHtml: '<p>New match</p>' }),
+    ])
+    const rule = await db.createMuteFilter('Archived story', 'title', 'feed/1')
+    await db.backfillMuteFilters()
+    expect(db.rules.hidden(rule.id, '').items.map(item => item.id)).toEqual(['1'])
+
+    await expect(db.rules.save({ phrase: 'New match', scope: 'content', feedId: 'feed/2', applyExisting: true },
+      undefined, rule.id)).resolves.toBe(rule.id)
+    await db.backfillMuteFilters()
+    expect(db.muteFilters(rule.id)[0]).toMatchObject({ createdAt: rule.createdAt, matching: false, matchCount: 1 })
+    expect(db.rules.hidden(rule.id, '').items.map(item => item.id)).toEqual(['2'])
+
+    await db.rules.save({ query: 'title:compositor', actions: ['star'] }, undefined, rule.id)
+    expect(db.rules.hidden(rule.id, '').items).toEqual([])
+    expect(db.muteFilters(rule.id)[0]).toMatchObject({ scope: 'query', feedId: '', actions: ['star'], matching: false })
+  })
+
   it('repairs legacy ASCII filters, including checkpoints completed by the SQL matcher', async () => {
     db.upsertEntries([article(1, { title: 'KELVIN science' })])
     const legacy = new DatabaseSync(path.join(directory, 'test.sqlite'))

@@ -1,8 +1,9 @@
+import type { ArticleLabel, LabelSummary } from '../shared/article-labels.js'
 import type { SavedView } from '../shared/saved-views.js'
 import type { Enclosure } from '../shared/enclosures'
 export type { BriefingDetail, BriefingSummary } from '../shared/briefings'
 
-export type StreamKind = 'all' | 'starred' | 'category' | 'feed' | 'view'
+export type StreamKind = 'all' | 'starred' | 'category' | 'feed' | 'view' | 'label'
 
 export interface StreamRef {
   viewQuery?: string
@@ -40,6 +41,7 @@ export interface Folder {
 
 export interface NavigationPayload {
   savedViews?: SavedView[]
+  labels?: LabelSummary[]
   unread: number
   starred: number
   folders: Folder[]
@@ -47,6 +49,7 @@ export interface NavigationPayload {
 }
 
 export interface Entry {
+  labels?: ArticleLabel[]
   linkNumber?: number
   modifiedAtMs?: number
   stateRevision?: number
