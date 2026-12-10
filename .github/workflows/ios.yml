@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   ipa:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -74,6 +74,7 @@ jobs:
           device=$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '
             .devices[$runtime] | map(select(.name | startswith("iPad mini"))) | first | .udid
           ')
+          xcrun simctl bootstatus "$device" -b
           xcodebuild test -scheme Paper -destination "id=$device" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/PaperTests.xcresult" \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
