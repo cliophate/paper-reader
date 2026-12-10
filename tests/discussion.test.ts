@@ -10,7 +10,7 @@ function setup(model = vi.fn(async (_input: unknown, _signal: AbortSignal, onTex
   service.create('one', source)
   return { db, service, source, model }
 }
-afterEach(() => databases.splice(0).forEach(db => db.close()))
+afterEach(() => { vi.useRealTimers(); databases.splice(0).forEach(db => db.close()) })
 
 describe('article discussions', () => {
   it('keeps paragraph references and warns about the limited source', () => {
@@ -31,6 +31,38 @@ describe('article discussions', () => {
     service.create('one', { ...source, title: 'Changed later' })
     expect(service.get('one')?.source.title).toBe('Article')
     unsubscribe()
+  })
+  it('sends deltas between snapshots and checkpoints at most every two seconds', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let update!: (text: string) => void, finish!: (text: string) => void
+    const model = vi.fn((_input: unknown, _signal: AbortSignal, onText: (s: string) => void) => new Promise<string>(resolve => { update = onText; finish = resolve }))
+    const { db, service } = setup(model)
+    const save = vi.spyOn(db, 'saveDiscussion')
+    const events: unknown[] = []
+    service.subscribe('one', event => events.push(structuredClone(event)))
+    service.send('one', 'request-one-123456', 'Explain?', '')
+    const start = Date.now(), messageId = 'request-one-123456-reply'
+    update('First')
+    vi.setSystemTime(start + 50)
+    update('First and')
+    vi.setSystemTime(start + 1999)
+    update('First and second')
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(db.discussion('one')?.messages[1].text).toBe('')
+    expect(service.get('one')).toMatchObject({ revision: 4, messages: [{}, { text: 'First and second' }] })
+    vi.setSystemTime(start + 2100)
+    update('First and second, then third')
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(db.discussion('one')).toMatchObject({ revision: 5, messages: [{}, { text: 'First and second, then third' }] })
+    finish('First and second, then third.')
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(3))
+    expect(events).toEqual([
+      expect.objectContaining({ revision: 2, messages: [expect.anything(), expect.objectContaining({ status: 'running' })] }),
+      { entryId: 'one', revision: 3, messageId, delta: 'First' },
+      { entryId: 'one', revision: 4, messageId, delta: ' and second' },
+      { entryId: 'one', revision: 5, messageId, delta: ', then third' },
+      expect.objectContaining({ revision: 6, messages: [expect.anything(), expect.objectContaining({ status: 'complete', text: 'First and second, then third.' })] }),
+    ])
   })
   it('rejects absent quotations and oversized messages before calling the model', () => {
     const { service, model } = setup()

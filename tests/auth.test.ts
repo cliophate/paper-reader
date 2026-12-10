@@ -75,6 +75,20 @@ describe('owner credentials', () => {
     expect(ABSOLUTE_MS).toBe(30 * 86400_000)
     const last = store.newSession('', 'last'); store.logout(last); expect(store.session(last)).toBeUndefined()
   })
+  it('writes session activity at most once per minute', async () => {
+    const token = await setup(), created = now
+    now += 59_999
+    expect(store.session(token, true)).toBeDefined()
+    expect(store.sessions()[0].seen).toBe(created)
+    now++
+    expect(store.session(token)).toBeDefined()
+    expect(store.sessions()[0].seen).toBe(created)
+    expect(store.session(token, true)).toBeDefined()
+    expect(store.sessions()[0].seen).toBe(now)
+    now += 59_999
+    expect(store.session(token, true)).toBeDefined()
+    expect(store.sessions()[0].seen).toBe(created + 60_000)
+  })
   it('never leaves zero login methods and resets credentials without keeping other sessions', async () => {
     const token = await setup(), other = store.newSession('', 'other')
     expect(() => store.passwordEnabled(false)).toThrow(/passkey/)

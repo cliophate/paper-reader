@@ -26,6 +26,7 @@ export function ArticleDiscussion({ entry, initialQuote, onClose }: { entry: Ent
   const alive = useRef(true)
   const pending = useRef<{ requestId: string; question: string; quote: string } | null>(null)
   const busy = discussion?.messages.some(message => message.status === 'running') || false
+  const eink = document.documentElement.dataset.theme === 'e-ink'
 
   useEffect(() => {
     alive.current = true
@@ -43,19 +44,26 @@ export function ArticleDiscussion({ entry, initialQuote, onClose }: { entry: Ent
         if (!alive.current) return
         setDiscussion(value); setReady(true)
         events = new EventSource(`/api/discussion/events?entryId=${encodeURIComponent(entry.id)}`)
+        let initialSnapshot = true
         events.onmessage = event => {
           const value: Discussion | null = JSON.parse(event.data)
-          // E-ink readers receive the completed reply without repainting every delta.
-          if (document.documentElement.dataset.theme === 'e-ink' && value?.messages.at(-1)?.status === 'running') {
-            setDiscussion(current => current?.messages.at(-1)?.status === 'running' ? current : value)
-            setConnected(true)
-            return
-          }
-          setDiscussion(current => value && current && current.revision > value.revision ? current : value); setConnected(true)
+          const initial = initialSnapshot
+          initialSnapshot = false
+          setDiscussion(current => !initial && value && current && current.revision > value.revision ? current : value); setConnected(true)
           if (!value) { setReady(false); setError('This discussion was deleted. Close and reopen to start again.') }
         }
+        events.addEventListener('delta', (event: MessageEvent<string>) => {
+          if (document.documentElement.dataset.theme === 'e-ink') return
+          const { entryId, revision, messageId, delta } = JSON.parse(event.data) as { entryId: string; revision: number; messageId: string; delta: string }
+          setDiscussion(current => {
+            if (!current || current.entryId !== entryId || revision !== current.revision + 1) return current
+            const reply = current.messages.at(-1)
+            if (reply?.id !== messageId || reply.status !== 'running') return current
+            return { ...current, revision, messages: [...current.messages.slice(0, -1), { ...reply, text: reply.text + delta }] }
+          })
+        })
         events.onerror = () => setConnected(false)
-        events.onopen = () => setConnected(true)
+        events.onopen = () => { initialSnapshot = true; setConnected(true) }
       } catch (error) { if (alive.current && !controller.signal.aborted) setError(error instanceof Error ? error.message : 'Could not open discussion') }
     })()
     return () => { alive.current = false; controller.abort(); events?.close(); previousFocus?.focus() }
@@ -115,8 +123,8 @@ export function ArticleDiscussion({ entry, initialQuote, onClose }: { entry: Ent
       {ready && !discussion?.messages.length && <p className="discussion-empty">Ask a question about the article, or bring your own interpretation. Sending shares the article text and this conversation with {provider?.provider === 'codex' ? 'your Codex worker' : 'your configured OpenAI-compatible API' }.</p>}
       {discussion?.messages.map(message => <article key={message.id} className={`discussion-message ${message.role}`}><small>{message.role === 'user' ? 'You' : 'Paper'}</small>
         {message.quote && <blockquote>{message.quote}</blockquote>}
-        <div>{renderText(message.text)}</div>
-        {message.status === 'running' && <small role="status">{message.text ? 'Writing...' : 'Thinking...'}</small>}
+        <div>{renderText(eink && message.status === 'running' ? '' : message.text)}</div>
+        {message.status === 'running' && <small role="status">{!eink && message.text ? 'Writing...' : 'Thinking...'}</small>}
         {message.error && <p className="discussion-error">{message.error}</p>}
       </article>)}
     </div>

@@ -137,6 +137,7 @@
   "PUT /api/feed-overrides/:id": "session",
   "PUT /api/settings/ai/controls": "session",
   "STATIC /*": "session",
+  "USE *.map": "middleware",
   "USE (inline 1)": "middleware",
   "USE (inline 2)": "middleware",
   "USE /_offline": "session",

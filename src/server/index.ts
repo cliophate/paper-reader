@@ -82,6 +82,7 @@ const app = express()
 let handler = app
 const server = createServer((request, response) => handler(request, response))
 let shuttingDown = false
+const shutdownController = new AbortController()
 // Reverse proxies reuse idle upstream connections for up to two minutes (Caddy's
 // default). Node closes them after five seconds, so a request sent as the socket
 // closes gets reset and the proxy answers 502. Outlast the proxy instead.
@@ -253,10 +254,12 @@ app.get('/api/discussion/events', (request, response) => {
   response.flushHeaders()
   eventResponses.add(response)
   response.on('close', () => eventResponses.delete(response))
-  const send = (discussion: unknown) => writeEvent(response, `data: ${JSON.stringify(discussion)}\n\n`)
-  const unsubscribe = discussions.subscribe(id, send)
-  send(discussions.get(id))
-  const timer = setInterval(() => writeEvent(response, ': keepalive\n\n'), 15000)
+  const unsubscribe = discussions.subscribe(id, value => {
+    const event = value && 'delta' in value ? 'event: delta\n' : ''
+    writeEvent(response, `${event}data: ${JSON.stringify(value)}\n\n`)
+  })
+  writeEvent(response, `data: ${JSON.stringify(discussions.get(id))}\n\n`)
+  const timer = setInterval(() => writeEvent(response, ': keepalive\n\n'), 15000).unref()
   response.on('close', () => { clearInterval(timer); unsubscribe() })
 })
 app.post('/api/discussion', asyncRoute(async (request, response) => {
@@ -536,7 +539,7 @@ app.get('/api/views/counts', asyncRoute(async (request, response) => {
 app.post('/api/views/count', asyncRoute(async (request, response) => {
   const query = ruleQuery(request.body?.query)
   const result = await withRequestSignal(request, response, signal => search.select(
-    { kind: 'all', id: 'all', title: 'All articles' }, { query, unreadOnly: request.body.unreadOnly === true }, { kind: 'view-count' }, signal))
+    { kind: 'all', id: 'all', title: 'All articles' }, { query, unreadOnly: request.body?.unreadOnly === true }, { kind: 'view-count' }, signal))
   response.json({ count: result.count, capped: result.capped })
 }))
 
@@ -555,8 +558,9 @@ app.post('/api/rules/preview', asyncRoute(async (request, response) => {
 }))
 
 app.post('/api/rules', asyncRoute(async (request, response) => {
-  const id = await withRequestSignal(request, response, signal => database.rules.save(request.body, query => previewRule(query, signal)))
-  if (request.body.applyExisting) runRuleBackfill()
+  const input = request.body || {}
+  const id = await withRequestSignal(request, response, signal => database.rules.save(input, query => previewRule(query, signal)))
+  if (input.applyExisting) runRuleBackfill()
   response.status(201).json(database.muteFilters(id)[0])
 }))
 
@@ -906,9 +910,11 @@ app.post('/api/streams/preview-read', asyncRoute(async (request, response) => {
   const selection = localReadsActive || stream.kind === 'view'
     ? await withRequestSignal(request, response, signal => search.select(stream, options, { kind: 'preview', withRevisions: Boolean(standalone) }, signal))
     : { ids: await backend.entryIds(stream, true) }
-  for (const [key, preview] of bulkPreviews) if (preview.expires < Date.now()) bulkPreviews.delete(key)
+  const now = Date.now()
+  for (const [key, preview] of bulkPreviews) if (preview.expires <= now) bulkPreviews.delete(key)
+  if (bulkPreviews.size >= 64) bulkPreviews.delete(bulkPreviews.keys().next().value!)
   const token = crypto.randomUUID()
-  bulkPreviews.set(token, { ...selection, view, expires: Date.now() + 60000 })
+  bulkPreviews.set(token, { ...selection, view, expires: now + 60000 })
   response.json({ token, count: selection.ids.length })
 }))
 app.post('/api/streams/confirm-read', asyncRoute(async (request, response) => {
@@ -1085,7 +1091,8 @@ app.post('/api/x/thread', asyncRoute(async (request, response) => {
 
 app.get('/api/x/media', asyncRoute(async (request, response) => {
   if (!authConnections.register(cookie(request), response)) return
-  await streamXMedia(String(request.query.url || ''), String(request.header('range') || ''), response)
+  await withRequestSignal(request, response, signal => streamXMedia(String(request.query.url || ''), request, response,
+    database.auth.enabled(), AbortSignal.any([signal, shutdownController.signal])))
 }))
 
 app.post('/api/feeds/preview', asyncRoute(async (request, response) => {
@@ -1174,6 +1181,7 @@ app.post('/api/internal/briefings/:id/delivered', requireInternalSecret, asyncRo
 }))
 
 app.get('/briefings/:id/confirm', (request, response) => {
+  response.set('Cache-Control', 'no-store')
   const briefing = database.getBriefing(String(request.params.id))
   const token = String(request.query.token || '')
   if (!briefing || !token || !briefings.verifyToken(briefing, token)) return response.status(404).send(messagePage('This link is not valid.', 'Paper could not find this briefing.'))
@@ -1185,6 +1193,7 @@ app.get('/briefings/:id/confirm', (request, response) => {
 })
 
 app.post('/briefings/:id/confirm', asyncRoute(async (request, response) => {
+  response.set('Cache-Control', 'no-store')
   const briefing = database.getBriefing(String(request.params.id))
   const token = String(request.body?.token || '')
   if (!briefing || !token || !briefings.verifyToken(briefing, token)) return response.status(404).send(messagePage('This link is not valid.', 'Paper did not change article state.'))
@@ -1201,8 +1210,10 @@ app.post('/briefings/:id/confirm', asyncRoute(async (request, response) => {
 
 serveClient(app)
 
-app.use((error: Error, request: Request, response: Response, _next: NextFunction) => {
+app.use((error: Error & { type?: string; status?: number }, request: Request, response: Response, next: NextFunction) => {
   if (response.destroyed) return
+  if (response.headersSent) return next(error)
+  if (error.type === 'entity.parse.failed' || (error instanceof SyntaxError && error.status === 400)) return response.status(400).json({ error: 'Invalid JSON body.' })
   if ([5, 6].includes((error as Error & { errcode?: number }).errcode || 0)) return response.status(503).set('Retry-After', '1').json({ error: 'The library is busy. Try again.' })
   if (error instanceof SearchSnapshotError) return response.status(409).json({ error: error.message })
   if (error instanceof ViewConflict) return response.status(409).json({ error: error.message })
@@ -1210,13 +1221,13 @@ app.use((error: Error, request: Request, response: Response, _next: NextFunction
   if (error instanceof AnnotationError) return response.status(error.status).json({ error: error.message })
   if (error instanceof AiLimitError) return response.status(429).json({ error: error.message })
   if (error instanceof SearchUnavailableError) return response.status(503).json({ error: error.message })
-  if ((error as Error & { type?: string }).type === 'entity.too.large') return response.status(413).json({ error: 'Request body is too large.' })
+  if (error.type === 'entity.too.large') return response.status(413).json({ error: 'Request body is too large.' })
   if (error instanceof ReadingPreferenceConflict) return response.status(409).json({ error: error.message, code: error.code, snapshot: error.snapshot })
   if (error instanceof StateConflictError) return response.status(409).json({ code: 'state-conflict', error: error.message, states: error.states })
   if (error instanceof UndoExpiredError) return response.status(410).json({ error: error.message })
   if (error instanceof BackendValidationError || (error instanceof FeedHttpError && error.code === 'policy')) return response.status(400).json({ error: error.message })
   console.error(`${request.method} ${request.path}`, error)
-  response.status(500).json({ error: error.message || 'Paper could not complete the request' })
+  response.status(500).json({ error: 'Internal server error.' })
 })
 
 handler = app
@@ -1254,6 +1265,7 @@ async function markReadWithUndo(select: () => Promise<{ ids: string[]; revisions
 async function shutdown() {
   if (shuttingDown) return
   shuttingDown = true
+  shutdownController.abort()
   const iconsStopped = feedIcons?.stop()
   const hooksStopped = webhooks.stop()
   const deliveryStopped = briefingDelivery.stop()
