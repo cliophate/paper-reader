@@ -54,3 +54,13 @@ export interface BriefingReadResult {
   briefing: BriefingDetail
   sourceIds: string[]
 }
+
+export type BriefingKind = BriefingSummary['kind']
+
+type BriefingJob = { kind: BriefingKind; startedAt: string; jobId: string }
+
+export type BriefingGenerationStatus = { status: 'idle' } | (BriefingJob & (
+  | { status: 'running' }
+  | { status: 'completed'; finishedAt: string; briefingId: string }
+  | { status: 'failed'; finishedAt: string; error: string }
+))

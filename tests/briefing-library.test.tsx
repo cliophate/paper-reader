@@ -2,11 +2,19 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IDBFactory } from 'fake-indexeddb'
 import { BriefingLibrary } from '../src/client/components/BriefingLibrary'
 import { api } from '../src/client/api'
+import { signOut } from '../src/client/auth'
+import { loadBriefingDetail, loadBriefingList, setOfflineLocked } from '../src/client/offline'
+import { cachedAnnotations, saveAnnotation } from '../src/client/offlineQueue'
+import type { Entry } from '../src/client/types'
 import type { BriefingDetail, BriefingReadResult } from '../src/shared/briefings'
 
-vi.mock('../src/client/api', () => ({ api: { briefings: vi.fn(), briefing: vi.fn(), briefingFeedback: vi.fn(), markBriefingRead: vi.fn() } }))
+vi.mock('../src/client/api', () => ({
+  api: { briefings: vi.fn(), briefing: vi.fn(), briefingFeedback: vi.fn(), markBriefingRead: vi.fn(), generateBriefing: vi.fn(), briefingGenerationStatus: vi.fn() },
+  playback: { setLocked: vi.fn(), clear: vi.fn() },
+}))
 let root: Root, container: HTMLDivElement, detail: BriefingDetail
 const changed = vi.fn(), open = vi.fn()
 const readResult = (): BriefingReadResult => ({ sourceIds: ['one', 'two'], briefing: { ...detail, status: 'acknowledged', acknowledgedAt: '2026-11-14T09:00:00Z', unreadCount: 0,
@@ -27,10 +35,78 @@ beforeEach(() => {
 })
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.resetAllMocks(); vi.unstubAllGlobals() })
 const button = (name: string, scope: ParentNode = container) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === name)!
-const render = async (refreshKey = 0) => { await act(async () => root.render(<BriefingLibrary onBack={() => {}} onOpenEntry={open} onMarkedRead={changed} refreshKey={refreshKey} />)) }
+const render = async (refreshKey = 0) => { await act(async () => root.render(<BriefingLibrary online generationAvailable={false} onGenerated={() => {}} onBack={() => {}} onOpenEntry={open} onMarkedRead={changed} refreshKey={refreshKey} />)) }
 const click = async (element: HTMLElement) => { await act(async () => element.click()) }
 
 describe('briefing web flow', () => {
+  it('pauses generation status checks in a hidden tab and refreshes the list on completion', async () => {
+    vi.useFakeTimers()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const running = { status: 'running', kind: 'evening', startedAt: detail.createdAt, jobId: 'generation' } as const
+    const onGenerated = vi.fn()
+    const getStatus = vi.mocked(api.briefingGenerationStatus)
+    getStatus.mockResolvedValueOnce({ status: 'idle' }).mockResolvedValue(running)
+    vi.mocked(api.generateBriefing).mockResolvedValue(running)
+    try {
+      await act(async () => root.render(<BriefingLibrary online generationAvailable onGenerated={onGenerated} onBack={() => {}} onOpenEntry={open} onMarkedRead={changed} refreshKey={0} />))
+      const select = container.querySelector('select')!
+      await act(async () => { select.value = 'evening'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+      await click(button('Generate briefing'))
+      expect(api.generateBriefing).toHaveBeenCalledWith('evening')
+      expect(container.textContent).toContain('Generating evening briefing...')
+      expect(button('Generate briefing').matches(':disabled')).toBe(true)
+      expect(getStatus).toHaveBeenCalledTimes(2)
+      visibility.mockReturnValue('hidden')
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.advanceTimersByTimeAsync(4000)
+      })
+      expect(getStatus).toHaveBeenCalledTimes(2)
+
+      getStatus.mockResolvedValue({ ...running, status: 'completed', finishedAt: detail.createdAt, briefingId: detail.id })
+      visibility.mockReturnValue('visible')
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.advanceTimersByTimeAsync(4000)
+      })
+      expect(getStatus).toHaveBeenCalledTimes(3)
+      expect(api.briefings).toHaveBeenCalledTimes(2)
+      expect(onGenerated).toHaveBeenCalledOnce()
+      expect(container.textContent).toContain('Briefing ready.')
+    } finally { visibility.mockRestore(); vi.useRealTimers() }
+  })
+
+  it('caches the list and opened editions, then purges them on sign-out even with a request in flight', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true })))
+    const { signal } = new AbortController()
+    await loadBriefingList(true, signal)
+    await loadBriefingDetail(detail.id, true, signal)
+    const source = detail.sources[0]
+    await saveAnnotation({ ...source, publishedAt: detail.createdAt } as Entry, { entryId: source.id, note: 'Offline note' })
+    expect(await cachedAnnotations(source.id)).toMatchObject({ pending: 1 })
+    expect(await loadBriefingList(false, signal)).toEqual([detail])
+    expect(await loadBriefingDetail(detail.id, false, signal)).toEqual(detail)
+    expect(await loadBriefingDetail('uncached', false, signal)).toBeUndefined()
+    expect(api.briefings).toHaveBeenCalledTimes(1)
+    expect(api.briefing).toHaveBeenCalledTimes(1)
+
+    const pending = Promise.withResolvers<BriefingDetail>()
+    vi.mocked(api.briefing).mockReturnValueOnce(pending.promise)
+    const lateCopy = loadBriefingDetail('late', true, signal)
+    try { await signOut() }
+    finally {
+      localStorage.clear()
+      setOfflineLocked(false)
+    }
+    pending.resolve(detail)
+    expect(await lateCopy).toBeUndefined()
+    expect(await loadBriefingList(false, signal)).toEqual([])
+    expect(await loadBriefingDetail(detail.id, false, signal)).toBeUndefined()
+    expect(await loadBriefingDetail('late', false, signal)).toBeUndefined()
+    expect(await cachedAnnotations(source.id)).toMatchObject({ items: [], pending: 0 })
+  })
+
   it('confirms in a modal, keeps the page in place, and updates briefing and individual source badges after success', async () => {
     let finish!: (result: BriefingReadResult) => void
     vi.mocked(api.markBriefingRead).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

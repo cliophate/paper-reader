@@ -2727,6 +2727,10 @@ export class PaperDatabase {
     `).all(...(since === undefined ? [Math.min(Math.max(limit, 1), 100)] : [since, since, since, since])) as unknown as BriefingSummary[]
   }
 
+  unreadBriefingCount(): number {
+    return Number(this.db.prepare('SELECT count(*) AS total FROM briefings WHERE acknowledged_at IS NULL').get()!.total)
+  }
+
   entryIdsForBriefing(id: string): string[] {
     const rows = this.db.prepare('SELECT DISTINCT entry_id FROM briefing_entries WHERE briefing_id = ?').all(id) as Array<{ entry_id: string }>
     return rows.map(row => row.entry_id)
@@ -2747,7 +2751,8 @@ export class PaperDatabase {
   }
 
   markAcknowledged(id: string) {
-    this.db.prepare("UPDATE briefings SET status = 'acknowledged', acknowledged_at = ? WHERE id = ?")
+    this.db.prepare(`UPDATE briefings SET status = CASE WHEN status = 'on-demand' THEN status ELSE 'acknowledged' END,
+      acknowledged_at = ? WHERE id = ?`)
       .run(new Date().toISOString(), id)
   }
 

@@ -160,14 +160,18 @@ export class BriefingService {
     return this.db.aiActivity.withTrigger(trigger, () => this.shareGeneration(kind, force, signal), 'briefing', signal)
   }
 
+  generateOnDemand(kind: 'morning' | 'evening', signal: AbortSignal): Promise<BriefingRecord> {
+    return this.db.aiActivity.withTrigger('manual', () => this.shareGeneration(kind, true, signal, undefined, true), 'briefing', signal)
+  }
+
   generateScheduled(kind: 'morning' | 'evening', signal: AbortSignal, onSaved: (record: BriefingRecord) => void): Promise<BriefingRecord> {
     // Scheduled delivery checks for a saved edition by its local date.
     return this.db.aiActivity.withTrigger('scheduled', () => this.shareGeneration(kind, true, signal, onSaved), 'briefing', signal)
   }
 
-  private async shareGeneration(kind: 'morning' | 'evening', force: boolean, signal?: AbortSignal, onSaved?: (record: BriefingRecord) => void): Promise<BriefingRecord> {
+  private async shareGeneration(kind: 'morning' | 'evening', force: boolean, signal?: AbortSignal, onSaved?: (record: BriefingRecord) => void, onDemand = false): Promise<BriefingRecord> {
     signal?.throwIfAborted()
-    const key = JSON.stringify([kind, this.db.aiActivity.trigger, this.db.aiActivity.exclusionKey])
+    const key = JSON.stringify([kind, this.db.aiActivity.trigger, this.db.aiActivity.exclusionKey, onDemand])
     let job = this.generating.get(key)
     if (!job) {
       const controller = new AbortController()
@@ -178,7 +182,7 @@ export class BriefingService {
       }
       controller.signal.addEventListener('abort', clear, { once: true })
       const saved = new Set<(record: BriefingRecord) => void>()
-      const current = { controller, callers: 0, onSaved: saved, result: abortable(() => this.generateEdition(kind, force, controller.signal, saved), controller.signal).finally(() => {
+      const current = { controller, callers: 0, onSaved: saved, result: abortable(() => this.generateEdition(kind, force, controller.signal, saved, onDemand), controller.signal).finally(() => {
         clear()
         controller.signal.removeEventListener('abort', clear)
       }) }
@@ -202,7 +206,7 @@ export class BriefingService {
   }
 
   private async generateEdition(kind: 'morning' | 'evening', force: boolean, signal: AbortSignal,
-    onSaved: ReadonlySet<(record: BriefingRecord) => void>): Promise<BriefingRecord> {
+    onSaved: ReadonlySet<(record: BriefingRecord) => void>, onDemand: boolean): Promise<BriefingRecord> {
     signal.throwIfAborted()
     if (!this.config.ai.briefingsEnabled || !aiEnabled(this.config)) throw new Error('Briefing generation is disabled. Enable it in Settings.')
     const recent = force ? null : this.db.recentGeneratedBriefing(kind, new Date(Date.now() - 15 * 60_000))
@@ -323,7 +327,7 @@ export class BriefingService {
       subject: rendered.subject,
       html: rendered.html,
       text: rendered.text,
-      status: 'generated',
+      status: onDemand ? 'on-demand' : 'generated',
       tokenHash,
       exclusionKey,
       selection,
@@ -335,7 +339,7 @@ export class BriefingService {
     this.db.transaction(() => {
       signal.throwIfAborted()
       this.db.createBriefing(record, entries)
-      this.db.recordBriefingConsidered([...new Set([...writers, ...all].map(entry => entry.id))], cutoff.getTime())
+      if (!onDemand) this.db.recordBriefingConsidered([...new Set([...writers, ...all].map(entry => entry.id))], cutoff.getTime())
       for (const attach of onSaved) attach(record)
     })
     return record

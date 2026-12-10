@@ -89,8 +89,13 @@ it('discovers capabilities and serves the spec only after authentication', async
   const spec = await json(request('/api/openapi.json'))
   expect(spec.openapi).toBe('3.1.0')
   expect(spec.paths['/api/sync/changes'].get.operationId).toBe('getChanges')
+  expect(spec.paths['/api/briefings/generate'].post.responses).toHaveProperty('202')
+  expect(spec.paths['/api/briefings/generate/status'].get.responses).toHaveProperty('200')
+  expect(await json(request('/api/briefings/generate/status'))).toEqual({ status: 'idle' })
+  expect((await request('/api/briefings/generate', { method: 'POST' })).status).toBe(503)
   expect(await json(request('/api/status'))).toMatchObject({
     apiVersion: 1, serverVersion: JSON.parse(fs.readFileSync('package.json', 'utf8')).version,
+    unreadBriefings: 1,
     auth: { enabled: true, bearerTokens: true, pkceDeviceFlow: true },
     features: { pulse: false, briefings: false, discussions: false, retention: true, feedChecks: true, articleLabels: true, readerApi: false },
   })

@@ -2,7 +2,7 @@ import http from 'node:http'
 import { once } from 'node:events'
 
 // Local Chat Completions fixture. Requests and keys are synthetic.
-export async function startOpenaiFixture() {
+export async function startOpenaiFixture(beforeReply) {
   const requests = []
   const closed = []
   const server = http.createServer(async (request, response) => {
@@ -13,6 +13,8 @@ export async function startOpenaiFixture() {
     try { body = JSON.parse(Buffer.concat(chunks).toString()) } catch { response.writeHead(400); response.end(); return }
     requests.push({ body, authorization: request.headers.authorization, path: request.url })
     response.on('close', () => closed.push(body.model))
+    await beforeReply?.(body)
+    if (response.destroyed) return
     const json = (value, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(value)) }
     const result = value => json({ usage: { prompt_tokens: 30, completion_tokens: 8 }, choices: [{ message: { content: JSON.stringify(value) }, finish_reason: 'stop' }] })
     if (body.model === 'hang') return

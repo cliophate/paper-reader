@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type MouseEventHandler } from 'react'
-import type { BriefingDetail, BriefingSource, BriefingSummary } from '../../shared/briefings'
-import { api } from '../api'
+import { useEffect, useEffectEvent, useRef, useState, type MouseEventHandler } from 'react'
+import type { BriefingDetail, BriefingGenerationStatus, BriefingKind, BriefingSource, BriefingSummary } from '../../shared/briefings'
+import { api, ApiError } from '../api'
+import { loadBriefingDetail, loadBriefingList } from '../offline'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 
-export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate, refreshKey }: {
+export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate, refreshKey, online, generationAvailable, onGenerated }: {
   onBack: () => void; onOpenEntry: (id: string) => void; onMarkedRead: (ids: string[]) => void; onNavigate?: MouseEventHandler<HTMLAnchorElement>; refreshKey: number
+  online: boolean; generationAvailable: boolean; onGenerated: () => void
 }) {
   const [briefings, setBriefings] = useState<BriefingSummary[]>([])
   const [selectedId, setSelectedId] = useState('')
@@ -14,52 +16,112 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
   const [detailLoading, setDetailLoading] = useState(false)
   const [feedbackPending, setFeedbackPending] = useState(false)
   const [error, setError] = useState('')
+  const [detailError, setDetailError] = useState('')
   const [retry, setRetry] = useState(0)
   const [confirming, setConfirming] = useState(false)
   const [readPending, setReadPending] = useState(false)
   const [readError, setReadError] = useState('')
+  const [kind, setKind] = useState<BriefingKind>('morning')
+  const [job, setJob] = useState<BriefingGenerationStatus>({ status: 'idle' })
+  const [starting, setStarting] = useState(false)
+  const [generationError, setGenerationError] = useState('')
+  const [checkJob, setCheckJob] = useState(0)
   const mutation = useRef(0)
+  const lastCompleted = useRef('')
+  const generated = useEffectEvent(() => {
+    setRetry(value => value + 1)
+    onGenerated()
+  })
+  const trackingJob = useEffectEvent(() => job.status === 'running')
 
   useEffect(() => {
-    let cancelled = false
+    if (!online || !generationAvailable) return
+    let controller: AbortController | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stop = () => { controller?.abort(); clearTimeout(timer) }
+    const check = async () => {
+      stop()
+      if (document.visibilityState === 'hidden') return
+      controller = new AbortController()
+      const { signal } = controller
+      try {
+        const status = await api.briefingGenerationStatus(signal)
+        if (signal.aborted) return
+        setJob(status)
+        setGenerationError('')
+        if (status.status === 'running') timer = setTimeout(check, 2000)
+        if (status.status === 'completed' && status.jobId !== lastCompleted.current) {
+          lastCompleted.current = status.jobId
+          generated()
+        }
+      } catch {
+        if (signal.aborted) return
+        setGenerationError('Could not check briefing generation.')
+        // A temporary connection failure shouldn't stop tracking a running job.
+        if (trackingJob()) timer = setTimeout(check, 2000)
+      }
+    }
+    void check()
+    document.addEventListener('visibilitychange', check)
+    return () => { stop(); document.removeEventListener('visibilitychange', check) }
+  }, [online, generationAvailable, checkJob])
+
+  const generate = async () => {
+    setStarting(true)
+    setGenerationError('')
+    try {
+      setJob(await api.generateBriefing(kind))
+      setCheckJob(value => value + 1)
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) setCheckJob(value => value + 1)
+      setGenerationError(reason instanceof Error ? reason.message : 'Could not start briefing generation.')
+    } finally { setStarting(false) }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
     const generation = mutation.current
     setError('')
-    api.briefings().then(items => {
-      if (cancelled || generation !== mutation.current) return
+    loadBriefingList(online, signal).then(items => {
+      if (signal.aborted || generation !== mutation.current) return
       setBriefings(items)
       setSelectedId(current => items.some(item => item.id === current) ? current
         : !window.matchMedia('(max-width: 1040px)').matches ? items[0]?.id || '' : '')
-    }).catch(reason => { if (!cancelled) setError(reason.message) }).finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
-  }, [retry, refreshKey])
+    }).catch(reason => { if (!signal.aborted) setError(reason.message) }).finally(() => { if (!signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [online, retry, refreshKey])
 
   useEffect(() => {
     if (!selectedId) { setDetail(null); return }
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     const generation = mutation.current
     setDetail(current => current?.id === selectedId ? current : null)
     setDetailLoading(true)
-    api.briefing(selectedId).then(item => {
-      if (!cancelled && generation === mutation.current) setDetail(item)
-    }).catch(reason => { if (!cancelled && generation === mutation.current) setError(reason.message) })
-      .finally(() => { if (!cancelled) setDetailLoading(false) })
-    return () => { cancelled = true }
-  }, [selectedId, retry, refreshKey])
+    setDetailError('')
+    loadBriefingDetail(selectedId, online, signal).then(item => {
+      if (!signal.aborted && generation === mutation.current) setDetail(item ?? null)
+    }).catch(reason => { if (!signal.aborted && generation === mutation.current) setDetailError(reason.message) })
+      .finally(() => { if (!signal.aborted) setDetailLoading(false) })
+    return () => controller.abort()
+  }, [online, selectedId, retry, refreshKey])
 
   const sendFeedback = async (feedback: 'useful' | 'too_broad' | 'missed') => {
-    if (!detail || feedbackPending) return
+    if (!online || !detail || feedbackPending) return
     const id = detail.id
     setFeedbackPending(true)
     try {
       await api.briefingFeedback(id, feedback)
       setDetail(current => current?.id === id ? { ...current, feedback } : current)
       setBriefings(current => current.map(item => item.id === id ? { ...item, feedback } : item))
+      setRetry(value => value + 1)
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save feedback') }
     finally { setFeedbackPending(false) }
   }
 
   const markRead = async () => {
-    if (!detail || readPending) return
+    if (!online || !detail || readPending) return
     const id = detail.id
     mutation.current++
     setReadPending(true); setReadError('')
@@ -78,9 +140,23 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
   return <section className={`briefing-library panel ${selectedId ? 'has-selection' : ''}`}>
     <div className="briefing-list">
       <header><button className="briefing-library-back mobile-back icon-button" onClick={onBack} aria-label="Back to sources"><Icon name="back" /></button><h1>Briefings</h1><span>{briefings.length}</span></header>
+      <div className="briefing-generate">
+        <fieldset disabled={!online || !generationAvailable || starting || job.status === 'running'}>
+          <select aria-label="Briefing edition" value={kind} onChange={event => setKind(event.target.value === 'evening' ? 'evening' : 'morning')}>
+            <option value="morning">Morning</option><option value="evening">Evening</option>
+          </select>
+          <button onClick={() => void generate()}>Generate briefing</button>
+        </fieldset>
+        <div role="status">{!online ? 'Offline. You can read briefings saved on this device.'
+          : starting ? 'Starting briefing...'
+          : job.status === 'running' ? `Generating ${job.kind} briefing...`
+          : job.status === 'completed' ? 'Briefing ready.'
+          : !generationAvailable ? 'Enable AI briefings in Settings to generate an edition.' : ''}</div>
+        {online && (generationError || job.status === 'failed') && <p className="form-error" role="alert">{generationError || (job.status === 'failed' && job.error)}</p>}
+      </div>
       {error && <p className="form-error" role="alert">{error} <button onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
       {loading && <p className="briefing-empty">Loading briefings</p>}
-      {!error && !loading && !briefings.length && <div className="briefing-empty"><h2>No briefings yet</h2><p>The morning and evening editions will appear here after they are generated.</p></div>}
+      {!error && !loading && !briefings.length && <div className="briefing-empty"><h2>{online ? 'No briefings yet' : 'No briefings saved offline'}</h2></div>}
       {briefings.map(item => <button key={item.id} className={selectedId === item.id ? 'active' : ''} disabled={readPending} onClick={() => { setSelectedId(item.id); setReadError('') }}>
         <span className="briefing-kind">{item.kind}</span><strong>{briefingTitle(item.subject)}</strong>
         <span className="briefing-delivery">{deliveryStatus(item)}</span>
@@ -93,14 +169,20 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
         <div className="briefing-preview-bar">
           <button className="briefing-back icon-button" disabled={readPending} onClick={() => setSelectedId('')} aria-label="Back to briefings"><Icon name="back" /></button>
           <div className="briefing-preview-title"><strong>{briefingTitle(detail.subject)}</strong><span>{deliveryStatus(detail)} · {detail.entryCount} source {detail.entryCount === 1 ? 'story' : 'stories'} · {briefingStatus(detail)}</span></div>
-          <div className="briefing-feedback" aria-label="Briefing feedback"><span>Was this useful?</span><button className={detail.feedback === 'useful' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('useful')}>Yes</button><button className={detail.feedback === 'too_broad' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('too_broad')}>Too much</button><button className={detail.feedback === 'missed' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('missed')}>Missed</button></div>
+          {online && <div className="briefing-feedback" aria-label="Briefing feedback"><span>Was this useful?</span><button className={detail.feedback === 'useful' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('useful')}>Yes</button><button className={detail.feedback === 'too_broad' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('too_broad')}>Too much</button><button className={detail.feedback === 'missed' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('missed')}>Missed</button></div>}
         </div>
+        {!online && <div className="offline-banner" role="status">Offline. Reading a saved briefing.</div>}
+        {detailError && <p className="form-error" role="alert">{detailError} <button onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
         <div className="briefing-content-scroll"><BriefingContent detail={detail} onOpenEntry={onOpenEntry} onNavigate={onNavigate} /></div>
         <div className="briefing-read-bar">
           <p role="status">{complete ? 'Briefing marked read. ' : ''}{sourceReadStatus(detail)}</p>
-          <button className="briefing-read-button" disabled={readPending || complete} onClick={() => { setReadError(''); setConfirming(true) }}><Icon name={complete ? 'check' : 'archive'} />{complete ? 'Briefing read' : 'Mark briefing read'}</button>
+          <button className="briefing-read-button" disabled={!online || readPending || complete} onClick={() => { setReadError(''); setConfirming(true) }}><Icon name={complete ? 'check' : 'archive'} />{complete ? 'Briefing read' : 'Mark briefing read'}</button>
         </div>
-      </> : <div className="briefing-empty"><h2>Select a briefing</h2><p>Your briefing and its source stories will appear here.</p></div>}
+      </> : selectedId ? <div className="briefing-empty">
+        <button className="briefing-back icon-button" onClick={() => setSelectedId('')} aria-label="Back to briefings"><Icon name="back" /></button>
+        {online ? <p role="alert">{detailError || 'Paper could not open this briefing.'} <button onClick={() => setRetry(value => value + 1)}>Retry</button></p>
+          : <p role="status">This briefing is unavailable offline. Open it while online to save a copy.</p>}
+      </div> : <div className="briefing-empty"><h2>Select a briefing</h2></div>}
     </div>
     {confirming && detail && <Modal title="Mark briefing read?" className="briefing-read-dialog" busy={readPending} onClose={() => setConfirming(false)}>
       <p>{detail.unreadCount ? `${detail.unreadCount} unread source ${detail.unreadCount === 1 ? 'story will' : 'stories will'} be marked read.` : 'The available source stories are already read. Confirm to mark the briefing read too.'}</p>
@@ -108,7 +190,7 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
       <ul className="briefing-confirm-sources">{detail.sources.filter(source => representedIds(detail).has(source.id)).map(source => <li key={source.id}><span>{source.title}</span><span>{source.read ? 'Read' : 'Unread'}</span></li>)}</ul>
       {detail.missingCount > 0 && <p className="muted">{detail.missingCount} source {detail.missingCount === 1 ? 'story is' : 'stories are'} no longer available. Paper will mark the remaining stories and this briefing read.</p>}
       {readError && <p className="form-error" role="alert">{readError}</p>}
-      <div className="briefing-dialog-actions"><button disabled={readPending} onClick={() => setConfirming(false)}>Cancel</button><button className="briefing-read-button" disabled={readPending} onClick={() => void markRead()}>{readPending ? 'Marking read...' : 'Mark briefing and stories read'}</button></div>
+      <div className="briefing-dialog-actions"><button disabled={readPending} onClick={() => setConfirming(false)}>Cancel</button><button className="briefing-read-button" disabled={!online || readPending} onClick={() => void markRead()}>{readPending ? 'Marking read...' : 'Mark briefing and stories read'}</button></div>
     </Modal>}
   </section>
 }

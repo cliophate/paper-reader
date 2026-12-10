@@ -179,6 +179,26 @@ test.describe('mobile reading restoration', () => {
   })
 })
 
+test('opens a saved briefing after an offline refresh and identifies uncached editions', async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/briefings')
+  const saved = page.getByRole('button', { name: /Synthetic briefing story/ })
+  await saved.click()
+  await expect(page.getByRole('heading', { name: 'Synthetic briefing story' })).toBeVisible()
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined))
+  await context.setOffline(true)
+  await page.reload()
+  await expect(page.getByText('Offline. You can read briefings saved on this device.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Generate briefing' })).toBeDisabled()
+  await saved.click()
+  await expect(page.getByRole('heading', { name: 'Synthetic briefing story' })).toBeVisible()
+  await page.getByRole('button', { name: 'Back to briefings' }).click()
+  await page.getByRole('button', { name: /Synthetic unavailable source/ }).click()
+  await expect(page.getByText('This briefing is unavailable offline.', { exact: false })).toBeVisible()
+  await page.getByRole('button', { name: 'Back to briefings' }).click()
+  await expect(saved).toBeVisible()
+})
+
 test('a service worker serves a nested offline article after refresh', async ({ page, context }) => {
   const { article } = await fixture(page)
   await page.goto(`/a/${article.linkNumber}?unread=0`)
