@@ -149,7 +149,7 @@ it('accepts Paper app tokens on native API routes and preserves cookie-only mana
     const headers = { Authorization: 'bEaReR ' + token, 'Content-Type': 'application/json' }
     const navigation = await fetch(base + '/api/navigation', { headers })
     expect(navigation.status).toBe(200)
-    expect(navigation.headers.get('cache-control')).toBe('no-store')
+    expect(navigation.headers.get('cache-control')).toBe('private, no-cache')
     expect((await fetch(base + '/API/SETTINGS/READING/', { headers })).status).toBe(200)
     expect((await fetch(base + '/api/discussion/stop', { method: 'POST', headers, body: '{}' })).status).toBe(200)
     expect((await fetch(base + '/api/discussion/stop', { method: 'POST', headers: { ...headers, Origin: 'https://other.example.test' }, body: '{}' })).status).toBe(403)

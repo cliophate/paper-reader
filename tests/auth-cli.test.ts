@@ -4,7 +4,7 @@ import { SAVED_VIEWS_VERSION } from '../src/server/saved-views.js'
 import { REGEX_RULES_VERSION } from '../src/server/rule-regex.js'
 import { RULES_VERSION } from '../src/server/article-rules.js'
 import { ANNOTATIONS_VERSION } from '../src/server/annotations.js'
-import { APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION } from '../src/server/auth-schema.js'
+import { APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, MOBILE_SYNC_VERSION } from '../src/server/auth-schema.js'
 import { ENCLOSURE_SCHEMA_VERSION } from '../src/server/enclosure-store.js'
 import { READING_PREFERENCES_VERSION } from '../src/server/reading-preference-store'
 import { WEBHOOK_SCHEMA_VERSION } from '../src/server/webhook-store'
@@ -83,7 +83,8 @@ it.each([13, 14])('upgrades schema %i through retention v14 to login v15 and pre
     `paper.sqlite.before-app-tokens-v${APP_TOKENS_VERSION}`,
     `paper.sqlite.before-article-labels-v${ARTICLE_LABELS_VERSION}`,
     `paper.sqlite.before-article-rules-v${RULES_VERSION}`,
-    'paper.sqlite.before-briefing-delivery-v20', `paper.sqlite.before-entry-state-v${ENTRY_STATE_VERSION}`, `paper.sqlite.before-entry-state-writes-v${ENTRY_STATE_WRITES_VERSION}`, 'paper.sqlite.before-feed-icons-v18', `paper.sqlite.before-feed-maintenance-v${FEED_MAINTENANCE_VERSION}`, `paper.sqlite.before-feed-overrides-v${FEED_OVERRIDE_VERSION}`, 'paper.sqlite.before-greader-v16', 'paper.sqlite.before-miniflux-v17', 'paper.sqlite.before-owner-login-v15',
+    'paper.sqlite.before-briefing-delivery-v20', `paper.sqlite.before-entry-state-v${ENTRY_STATE_VERSION}`, `paper.sqlite.before-entry-state-writes-v${ENTRY_STATE_WRITES_VERSION}`, 'paper.sqlite.before-feed-icons-v18', `paper.sqlite.before-feed-maintenance-v${FEED_MAINTENANCE_VERSION}`, `paper.sqlite.before-feed-overrides-v${FEED_OVERRIDE_VERSION}`, 'paper.sqlite.before-greader-v16', 'paper.sqlite.before-miniflux-v17',
+    `paper.sqlite.before-mobile-sync-v${MOBILE_SYNC_VERSION}`, 'paper.sqlite.before-owner-login-v15',
     `paper.sqlite.before-podcast-enclosures-v${ENCLOSURE_SCHEMA_VERSION}`, 'paper.sqlite.before-pulse-catch-ups-v19', `paper.sqlite.before-reading-preferences-v${READING_PREFERENCES_VERSION}`,
     `paper.sqlite.before-regex-rules-v${REGEX_RULES_VERSION}`,
     ...(version === 13 ? ['paper.sqlite.before-retention-v14'] : []),

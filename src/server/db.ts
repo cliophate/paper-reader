@@ -15,8 +15,8 @@ import { migrateRetention, saveRetentionBriefingReferences } from './retention-s
 import { RetentionStore } from './retention-store.js'
 import { advanceReaderClock, ARTICLE_LABELS_VERSION, migrateArticleLabels, migrateGreader } from './greader-schema.js'
 import { ENTRY_STATE_VERSION, ENTRY_STATE_WRITES_VERSION, migrateEntryState, migrateEntryStateWrites } from './entry-state-schema.js'
-import { ANNOTATIONS_VERSION, AnnotationStore, hasAnnotations, migrateAnnotations } from './annotations.js'
-import { APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
+import { ANNOTATIONS_VERSION, AnnotationStore, hasAnnotations, migrateAnnotations, migrateAnnotationSync } from './annotations.js'
+import { APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, MOBILE_SYNC_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
 import { AuthStore } from './auth-store.js'
 import { StateConflictError, UndoExpiredError } from './state-errors.js'
 import crypto from 'node:crypto'
@@ -227,6 +227,7 @@ export class PaperDatabase {
   private muteBackfill: Promise<void> | undefined
   private readonly readOnly: boolean
   private readonly entryColumns: string
+  private readonly snapshotId = crypto.randomUUID()
   private urlComparisons = 0
   private urlScanStart = 0
 
@@ -347,6 +348,22 @@ export class PaperDatabase {
         if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < APP_TOKENS_VERSION) {
           if (version > 0) this.backupBeforeMigration(APP_TOKENS_VERSION, 'app-tokens')
           migrateAppTokens(this.db)
+        }
+        if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < MOBILE_SYNC_VERSION) {
+          if (version > 0) this.backupBeforeMigration(MOBILE_SYNC_VERSION, 'mobile-sync')
+          transaction(this.db, () => {
+            migrateAnnotationSync(this.db)
+            if (!this.db.prepare("SELECT 1 FROM pragma_table_info('article_enclosures') WHERE name = 'changed_at_ms'").get()) {
+              this.db.exec('ALTER TABLE article_enclosures ADD COLUMN changed_at_ms INTEGER NOT NULL DEFAULT 0')
+            }
+            this.db.exec(`
+              CREATE INDEX IF NOT EXISTS mobile_entry_changes ON entry_state(greader_modified_ms, arrival_sequence);
+              CREATE INDEX IF NOT EXISTS reading_progress_updated ON reading_progress(updated_at);
+              CREATE INDEX IF NOT EXISTS playback_updated ON article_enclosures(updated_at) WHERE ordinal IS NOT NULL;
+              CREATE INDEX IF NOT EXISTS playback_changed ON article_enclosures(changed_at_ms) WHERE ordinal IS NOT NULL;
+              PRAGMA user_version = ${MOBILE_SYNC_VERSION};
+            `)
+          })
         }
         if (!this.db.prepare(hasNormalizedContent).get()) transaction(this.db, () => {
           this.ensureColumn('entries', 'content_normalized', 'INTEGER NOT NULL DEFAULT 0')
@@ -560,6 +577,50 @@ export class PaperDatabase {
   offlineState(id: string) {
     const row = this.db.prepare('SELECT read, starred, state_revision, greader_modified_ms FROM entry_state WHERE entry_id = ?').get(id)
     return row && { read: Boolean(row.read), starred: Boolean(row.starred), stateRevision: Number(row.state_revision), modifiedAtMs: Number(row.greader_modified_ms) }
+  }
+
+  readingPreferencesRevision() {
+    // A restored backup can reach the same revision with different write tokens.
+    const revisions = this.db.prepare(`SELECT key, value FROM sync_state WHERE key IN
+      ('reading_preferences_id', 'reading_preferences_revision', 'reading_preferences_generation')
+      UNION ALL SELECT key, token FROM reading_preferences ORDER BY key`).all()
+    return crypto.createHash('sha256').update(JSON.stringify(revisions)).digest('hex')
+  }
+
+  pulseSourceRevision(now: number, activeSince: number, archiveBefore: number, recentThrough: number) {
+    // Time alone can change collection counts and archive status.
+    return this.db.prepare(`SELECT count(*) AS sources, total(s.greader_modified_ms) AS modified,
+      count(*) FILTER (WHERE e.published_at != '' AND e.timestamp < ?) AS older,
+      count(*) FILTER (WHERE e.timestamp < ?) AS archived,
+      count(*) FILTER (WHERE e.published_at != '' AND e.timestamp <= ?) AS recent,
+      (SELECT count(*) FROM pulse_story_choices WHERE until_ms <= ?) AS expiredChoices
+      FROM pulse_memberships m JOIN entry_state s ON s.entry_id = m.entry_id JOIN entries e ON e.id = m.entry_id`)
+      .get(activeSince, archiveBefore, recentThrough, now)
+  }
+
+  mobileChanges(since: number, afterLinkNumber: number, limit: number) {
+    const sinceIso = new Date(since).toISOString()
+    return transaction(this.db, () => {
+      // Sample the clock after any concurrent writer has committed.
+      const serverTimeMs = Date.now()
+      // Leave this millisecond open for writers on other connections.
+      const entries = this.db.prepare(`SELECT entry_id AS id, arrival_sequence AS linkNumber, feed_id AS feedId,
+        read, starred, state_revision AS stateRevision, greader_modified_ms AS modifiedAtMs
+        FROM entry_state WHERE (greader_modified_ms, arrival_sequence) > (?, ?) AND greader_modified_ms < ?
+        ORDER BY greader_modified_ms, arrival_sequence LIMIT ?`).all(since, afterLinkNumber, serverTimeMs, limit)
+        .map(row => ({ ...row, read: Boolean(row.read), starred: Boolean(row.starred),
+          modifiedAtMs: Number(row.modifiedAtMs), linkNumber: Number(row.linkNumber) }))
+      const last = entries.length === limit ? entries.at(-1) : undefined
+      const readingProgress = this.db.prepare(`SELECT entry_id AS entryId, position, updated_at AS updatedAt
+        FROM reading_progress WHERE updated_at >= ? ORDER BY updated_at, entry_id`).all(sinceIso)
+      const playback = this.db.prepare(`SELECT entry_id AS entryId, url, position, duration, updated_at AS updatedAt
+        FROM article_enclosures WHERE ordinal IS NOT NULL AND (updated_at >= ? OR changed_at_ms >= ?)
+        ORDER BY updated_at, entry_id, url`).all(since, since)
+      const annotations = this.annotations.changes(since)
+      const briefings = this.listBriefings(undefined, sinceIso)
+      return { serverTimeMs, cursor: last?.modifiedAtMs ?? serverTimeMs, hasMore: last !== undefined,
+        cursorLinkNumber: last?.linkNumber ?? 0, entries, readingProgress, playback, annotations, briefings }
+    })
   }
 
   entryState(id: string): { read: boolean; starred: boolean; revision: number } | null {
@@ -1678,6 +1739,10 @@ export class PaperDatabase {
     return external + ':' + local
   }
 
+  snapshotRevision(name: string) {
+    return `${name}-${this.snapshotId}-${this.dataChangeClock()}`
+  }
+
   viewMatchCount(stream: StreamRef, options: PageOptions) {
     const { clauses, parameters, join } = this.pageScope(stream, options)
     const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : ''
@@ -1841,11 +1906,12 @@ export class PaperDatabase {
     })
   }
 
-  savePlaybackPosition(id: string, url: string, position: number, updatedAt: number) {
+  savePlaybackPosition(id: string, url: string, position: number, updatedAt: number, duration?: number) {
     if (!isMediaFileUrl(url)) return
-    const timestamp = Math.min(updatedAt, Date.now() + 5 * 60_000)
-    const saved = this.db.prepare(`UPDATE article_enclosures SET position = ?, updated_at = ?
-      WHERE entry_id = ? AND url = ? AND ordinal IS NOT NULL AND updated_at < ?`).run(position, timestamp, id, url, timestamp)
+    const now = Date.now()
+    const timestamp = Math.min(updatedAt, now + 5 * 60_000)
+    const saved = this.db.prepare(`UPDATE article_enclosures SET position = ?, updated_at = ?, changed_at_ms = ?, duration = COALESCE(?, duration)
+      WHERE entry_id = ? AND url = ? AND ordinal IS NOT NULL AND updated_at < ?`).run(position, timestamp, now, duration ?? null, id, url, timestamp)
     if (saved.changes) return { position, updatedAt: timestamp }
     const current = this.db.prepare(`SELECT position, updated_at FROM article_enclosures
       WHERE entry_id = ? AND url = ? AND ordinal IS NOT NULL`).get(id, url)
@@ -2639,12 +2705,14 @@ export class PaperDatabase {
     }
   }
 
-  listBriefings(limit = 50): BriefingSummary[] {
+  listBriefings(limit = 50, since?: string): BriefingSummary[] {
+    const page = since === undefined ? 'ORDER BY created_at DESC LIMIT ?' : `WHERE created_at >= ? OR delivered_at >= ? OR acknowledged_at >= ?
+      OR EXISTS (SELECT 1 FROM briefing_feedback f WHERE f.briefing_id = briefings.id AND f.created_at >= ?)`
     return this.db.prepare(`
       WITH recent AS MATERIALIZED (
         SELECT id, kind, subject, status, window_start AS windowStart, cutoff, created_at AS createdAt,
           delivered_at AS deliveredAt, acknowledged_at AS acknowledgedAt
-        FROM briefings ORDER BY created_at DESC LIMIT ?
+        FROM briefings ${page}
       ), counts AS (
         SELECT briefing_id, COUNT(DISTINCT b.entry_id) AS entryCount,
           COUNT(DISTINCT CASE WHEN s.read = 0 THEN b.entry_id END) AS unreadCount,
@@ -2656,7 +2724,7 @@ export class PaperDatabase {
         coalesce(missingCount, 0) AS missingCount
       FROM recent LEFT JOIN counts ON counts.briefing_id = recent.id
       LEFT JOIN briefing_feedback f ON f.briefing_id = recent.id ORDER BY createdAt DESC
-    `).all(Math.min(Math.max(limit, 1), 100)) as unknown as BriefingSummary[]
+    `).all(...(since === undefined ? [Math.min(Math.max(limit, 1), 100)] : [since, since, since, since])) as unknown as BriefingSummary[]
   }
 
   entryIdsForBriefing(id: string): string[] {

@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { Annotation, AnnotationPage, PassageAnchor } from '../shared/annotations.js'
 import { decodeHtmlText } from './text.js'
 import { transaction } from './transaction.js'
@@ -25,6 +25,31 @@ export function migrateAnnotations(db: DatabaseSync, currentVersion: number) {
     CREATE INDEX IF NOT EXISTS annotations_parent ON annotations(parent_id);
     PRAGMA user_version = ${Math.max(currentVersion, ANNOTATIONS_VERSION)};
   `))
+}
+
+export function migrateAnnotationSync(db: DatabaseSync) {
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('annotations') WHERE name = 'updated_at_ms'").get()) {
+    db.exec(`ALTER TABLE annotations ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0;
+      UPDATE annotations SET updated_at_ms = COALESCE(strftime('%s', created_at) * 1000, CAST(unixepoch('subsec') * 1000 AS INTEGER));`)
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS annotations_updated ON annotations(updated_at_ms);
+    CREATE TABLE IF NOT EXISTS annotation_deletions (
+      id INTEGER PRIMARY KEY, entry_id TEXT NOT NULL, deleted_at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS annotation_deletions_time ON annotation_deletions(deleted_at_ms);
+  `)
+}
+
+const annotationRows = `SELECT a.id, a.entry_id AS entryId, a.parent_id AS parentId,
+  a.anchor, a.note, a.revision, a.created_at AS createdAt,
+  e.title, COALESCE(NULLIF(e.author, ''), c.byline, '') AS author, e.url, e.published_at AS publishedAt, n.sequence AS linkNumber
+  FROM annotations a JOIN entries e ON e.id = a.entry_id JOIN article_arrivals n ON n.entry_id = a.entry_id
+  LEFT JOIN article_cache c ON c.url = e.url`
+
+function annotationFromRow(row: Record<string, SQLOutputValue>): Annotation {
+  return { ...row, title: decodeHtmlText(String(row.title)), author: decodeHtmlText(String(row.author)),
+    anchor: row.anchor ? JSON.parse(String(row.anchor)) : null } as Annotation
 }
 
 export class AnnotationError extends Error {
@@ -62,14 +87,8 @@ export class AnnotationStore {
     const args: (string | number)[] = [before]
     const conditions = ['a.id < ?']
     if (entryId !== undefined) { conditions.push('a.entry_id = ?'); args.push(entryId) }
-    const rows = this.db.prepare(`SELECT a.id, a.entry_id AS entryId, a.parent_id AS parentId,
-      a.anchor, a.note, a.revision, a.created_at AS createdAt,
-      e.title, COALESCE(NULLIF(e.author, ''), c.byline, '') AS author, e.url, e.published_at AS publishedAt, n.sequence AS linkNumber
-      FROM annotations a JOIN entries e ON e.id = a.entry_id JOIN article_arrivals n ON n.entry_id = a.entry_id
-      LEFT JOIN article_cache c ON c.url = e.url
-      WHERE ${conditions.join(' AND ')} ORDER BY a.id DESC LIMIT ?`).all(...args, limit + 1)
-    const items = rows.slice(0, limit).map(row => ({ ...row, title: decodeHtmlText(String(row.title)),
-      author: decodeHtmlText(String(row.author)), anchor: row.anchor ? JSON.parse(String(row.anchor)) : null })) as Annotation[]
+    const rows = this.db.prepare(`${annotationRows} WHERE ${conditions.join(' AND ')} ORDER BY a.id DESC LIMIT ?`).all(...args, limit + 1)
+    const items = rows.slice(0, limit).map(annotationFromRow)
     const parents: Record<number, PassageAnchor> = {}
     if (entryId === undefined) {
       const missing = new Set(items.flatMap(row => row.parentId === null ? [] : [row.parentId]))
@@ -82,6 +101,14 @@ export class AnnotationStore {
     return { items, parents, next: rows.length > limit ? items[limit - 1].id : null }
   }
 
+  changes(since: number) {
+    return {
+      updated: this.db.prepare(`${annotationRows} WHERE a.updated_at_ms >= ? ORDER BY a.updated_at_ms, a.id`).all(since).map(annotationFromRow),
+      deleted: this.db.prepare(`SELECT id, entry_id AS entryId, deleted_at_ms AS deletedAtMs FROM annotation_deletions
+        WHERE deleted_at_ms >= ? ORDER BY deleted_at_ms, id`).all(since),
+    }
+  }
+
   create(input: { entryId?: unknown; parentId?: unknown; note?: unknown; anchor?: PassageAnchor }) {
     if (typeof input?.entryId !== 'string' || !input.entryId) throw new AnnotationError(400, 'Choose an article.')
     const entryId = input.entryId
@@ -90,30 +117,37 @@ export class AnnotationStore {
     if (anchor && (parentId != null || input.note != null)) throw new AnnotationError(400, 'Save the highlight before adding its note.')
     const note = anchor ? '' : noteText(input.note)
     return transaction(this.db, () => {
+      const now = Date.now()
       if (!this.db.prepare('SELECT 1 FROM entries WHERE id = ?').get(entryId)) throw new AnnotationError(404, 'Article not found.')
       if (this.db.prepare('SELECT 1 FROM annotations WHERE entry_id = ? LIMIT 1 OFFSET ?').get(entryId, ANNOTATIONS_PER_ARTICLE - 1))
         throw new AnnotationError(409, `This article has reached its limit of ${ANNOTATIONS_PER_ARTICLE} highlights and notes.`)
       if (parentId != null) {
         if (typeof parentId !== 'number' || !Number.isSafeInteger(parentId)) throw new AnnotationError(400, 'Choose a highlight.')
-        if (!this.db.prepare('UPDATE annotations SET revision = revision + 1 WHERE id = ? AND entry_id = ? AND anchor IS NOT NULL').run(parentId, entryId).changes)
+        if (!this.db.prepare('UPDATE annotations SET revision = revision + 1, updated_at_ms = ? WHERE id = ? AND entry_id = ? AND anchor IS NOT NULL')
+          .run(now, parentId, entryId).changes)
           throw new AnnotationError(404, 'Highlight not found in this article.')
       }
-      return Number(this.db.prepare('INSERT INTO annotations(entry_id, parent_id, anchor, note, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(entryId, parentId ?? null, anchor, note, new Date().toISOString()).lastInsertRowid)
+      return Number(this.db.prepare('INSERT INTO annotations(entry_id, parent_id, anchor, note, created_at, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(entryId, parentId ?? null, anchor, note, new Date(now).toISOString(), now).lastInsertRowid)
     })
   }
 
   change(id: number, revision: unknown, edit?: { note?: unknown }) {
     if (!Number.isSafeInteger(id) || !Number.isSafeInteger(revision)) throw new AnnotationError(400, 'Send a valid annotation and revision.')
     transaction(this.db, () => {
+      const now = Date.now()
       const row = this.db.prepare('SELECT revision, parent_id, anchor FROM annotations WHERE id = ?').get(id)
       if (!row) throw new AnnotationError(404, 'Annotation not found.')
       if (row.revision !== revision) throw new AnnotationError(409, 'This annotation changed. Reopen your notes before trying again.')
       if (edit) {
         if (row.anchor) throw new AnnotationError(400, 'Only notes can be edited.')
-        this.db.prepare('UPDATE annotations SET note = ?, revision = revision + 1 WHERE id = ?').run(noteText(edit.note), id)
-      } else this.db.prepare('DELETE FROM annotations WHERE id = ?').run(id)
-      if (row.parent_id) this.db.prepare('UPDATE annotations SET revision = revision + 1 WHERE id = ?').run(row.parent_id)
+        this.db.prepare('UPDATE annotations SET note = ?, revision = revision + 1, updated_at_ms = ? WHERE id = ?').run(noteText(edit.note), now, id)
+      } else {
+        this.db.prepare(`INSERT INTO annotation_deletions (id, entry_id, deleted_at_ms)
+          SELECT id, entry_id, ? FROM annotations WHERE id = ? OR parent_id = ?`).run(now, id, id)
+        this.db.prepare('DELETE FROM annotations WHERE id = ?').run(id)
+      }
+      if (row.parent_id) this.db.prepare('UPDATE annotations SET revision = revision + 1, updated_at_ms = ? WHERE id = ?').run(now, row.parent_id)
     })
   }
 }
