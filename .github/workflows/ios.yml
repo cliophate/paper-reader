@@ -35,13 +35,15 @@ jobs:
           brew install xcodegen
           xcodegen generate
       - name: Test on an iPad mini
+        timeout-minutes: 8
         run: |
           runtime="com.apple.CoreSimulator.SimRuntime.iOS-$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)"
           device=$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '
             .devices[$runtime] | map(select(.name | startswith("iPad mini"))) | first | .udid
           ')
+          xcrun simctl bootstatus "$device" -b
           xcodebuild test -scheme Paper -destination "id=$device" \
-            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
+            -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
       - name: Archive and package the unsigned app
         run: |
           archive="$RUNNER_TEMP/Paper.xcarchive"
