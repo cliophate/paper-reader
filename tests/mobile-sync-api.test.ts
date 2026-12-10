@@ -1,12 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { MOBILE_SYNC_VERSION } from '../src/server/auth-schema'
+import { DATABASE_VERSION } from '../src/server/auth-schema'
 import { PaperDatabase } from '../src/server/db'
 import { ingestFeed } from '../src/server/feed-ingestion'
 
@@ -15,6 +17,8 @@ const fixtureTime = Date.now() - 10_000
 let directory: string, databasePath: string, child: ChildProcess, base: string, authorization: string
 let entryId: string, feedIds: string[]
 let entryChanges: Array<{ id: string; linkNumber: number }>
+let receiver: Server, pushOrigin: string
+const wakes: Array<{ path: string; body: unknown }> = []
 
 function request(route: string, options: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) {
   const { method, body, headers } = options
@@ -60,9 +64,19 @@ beforeAll(async () => {
     authorization = 'Bearer ' + password
   } finally { db.close() }
 
+  receiver = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    wakes.push({ path: req.url!, body: JSON.parse(body) })
+    res.writeHead(req.url?.startsWith('/reject') ? 503 : 204).end()
+  })
+  receiver.listen(0, '127.0.0.1')
+  await once(receiver, 'listening')
+  pushOrigin = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}`
   child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], { env: {
     PATH: process.env.PATH, HOME: directory, STATE_DIR: directory, PAPER_BACKEND: 'standalone', PORT: '0',
     HOST: '127.0.0.1', PUBLIC_URL: 'http://localhost', PAPER_SYNC_ENABLED: 'false', PAPER_AI_PROVIDER: 'none',
+    PAPER_TRUSTED_SAVE_ORIGINS: pushOrigin,
   }, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   child.stdout!.on('data', chunk => { output += String(chunk) })
@@ -81,6 +95,7 @@ afterAll(async () => {
     child.kill('SIGTERM')
     await once(child, 'exit')
   }
+  if (receiver) await new Promise<void>(resolve => receiver.close(() => resolve()))
   if (directory) fs.rmSync(directory, { recursive: true, force: true })
 })
 
@@ -140,6 +155,34 @@ it('pages entries with the same millisecond timestamp without gaps', async () =>
   expect((await request('/api/sync/changes?since=1.5')).status).toBe(400)
 })
 
+it('registers private device endpoints and records a bounded state wake and a failed send', async () => {
+  const route = '/api/push/devices'
+  const input = { name: 'Phone', kind: 'unifiedpush', endpoint: pushOrigin + '/push?token=synthetic-secret', events: ['state'] }
+  const register = (body: unknown) => request(route, { method: 'POST', body })
+  for (const endpoint of ['https://127.0.0.1/private', 'http://example.test/cleartext', pushOrigin.replace('://', '://user:pass@')]) {
+    expect((await register({ ...input, endpoint })).status).toBe(400)
+  }
+  expect((await register({ ...input, events: ['unsupported'] })).status).toBe(400)
+  const { device } = await json(register(input))
+  const updated = (await json(register({ ...input, name: 'Renamed phone' }))).device
+  expect(updated).toEqual({ ...device, name: 'Renamed phone' })
+  expect(updated).toEqual({ id: expect.any(String), createdAt: expect.any(Number), name: 'Renamed phone',
+    kind: 'unifiedpush', events: ['state'], lastError: '', lastSentAt: null })
+  const { device: rejected } = await json(register({ ...input, name: 'Webhook', kind: 'webhook', endpoint: pushOrigin + '/reject' }))
+  const { device: quiet } = await json(register({ ...input, name: 'Arrivals only', endpoint: pushOrigin + '/quiet', events: ['new_entries'] }))
+  await json(request('/api/entries/state', { method: 'POST', body: { operation: 'read', ids: [entryChanges[2].id] } }))
+  await expect.poll(async () => (await json(request(route))).devices, { timeout: 4000 }).toEqual(expect.arrayContaining([
+    { ...updated, lastSentAt: expect.any(Number) },
+    { ...rejected, lastError: 'Endpoint returned HTTP 503.' },
+    quiet,
+  ]))
+  expect(wakes).toHaveLength(2)
+  for (const wake of wakes) expect(wake.body).toEqual({ event: 'state', cursor: expect.any(Number) })
+  for (const { id } of [updated, rejected, quiet]) await json(request(`${route}/${id}`, { method: 'DELETE' }))
+  expect(await json(request(route))).toEqual({ devices: [] })
+  expect((await request(`${route}/${updated.id}`, { method: 'DELETE' })).status).toBe(404)
+}, 8000)
+
 it('replays batches in order and includes reading, playback, state and briefing changes', async () => {
   const cursor = (await json(request('/api/sync/changes'))).cursor
   const post = (route: string, body: unknown) => request(route, { method: 'POST', body })
@@ -197,6 +240,73 @@ it('reports edited notes and cascaded annotation deletions', async () => {
   expect(after.deleted).toEqual([highlight, note].map(id => ({ id, entryId, deletedAtMs: expect.any(Number) })))
 })
 
+it('streams committed annotation, progress, preference and briefing changes without their content', async () => {
+  const controller = new AbortController()
+  const stream = await fetch(base + '/api/events', { headers: { Authorization: authorization },
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]) })
+  expect(stream.status).toBe(200)
+  const reader = stream.body!.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  async function nextEvent() {
+    while (true) {
+      const end = buffer.indexOf('\n\n')
+      if (end < 0) {
+        const { value, done } = await reader.read()
+        if (done) throw new Error('Paper closed the event stream.')
+        buffer += decoder.decode(value, { stream: true })
+        continue
+      }
+      const chunk = buffer.slice(0, end)
+      buffer = buffer.slice(end + 2)
+      const match = /^event: (.+)\ndata: (.+)$/.exec(chunk)
+      if (match) return [match[1], JSON.parse(match[2])]
+    }
+  }
+  try {
+    const id = entryChanges[1].id
+    const post = (route: string, body: unknown) => json(request(route, { method: 'POST', body }))
+    const { id: note } = await json(request('/api/annotations', { method: 'POST', body: { entryId: id, note: 'Private note' } }), 201)
+    await json(request(`/api/annotations/${note}`, { method: 'PATCH', body: { revision: 1, note: 'Private edit' } }))
+    await json(request(`/api/annotations/${note}?revision=2`, { method: 'DELETE' }))
+    for (const action of ['create', 'edit', 'delete']) expect(await nextEvent()).toEqual(['annotations', { entryId: id, action }])
+
+    await post('/api/reading', { id, position: 0.1 })
+    const offline = await post('/api/reading/offline', { id, kind: 'progress', position: 0.2, base: null })
+    const replay = await post('/api/reading/batch', { items: [
+      { id, position: 0.5, base: offline.current.lastReadAt, updatedAt: new Date().toISOString() },
+      { id: 'missing', position: 0.6, base: null, updatedAt: new Date().toISOString() },
+    ] })
+    expect(offline.outcome).toBe('superseded')
+    expect(replay.results.map((item: { status: string }) => item.status)).toEqual(['saved', 'missing'])
+    await post('/api/reading/offline', { id, kind: 'progress', position: 0.7, base: replay.results[0].updatedAt })
+    for (let count = 0; count < 3; count++) expect(await nextEvent()).toEqual(['reading', { entryIds: [id] }])
+
+    await post('/api/playback', { id, url: media, position: 10, updatedAt: 1 })
+    await post('/api/playback/batch', { items: [
+      { entryId: id, url: media, position: 5, updatedAt: 1 },
+      { entryId: id, url: media, position: 20, updatedAt: 2 },
+      { entryId: id, url: media, position: 30, updatedAt: 3 },
+      { entryId: 'missing', url: media, position: 10, updatedAt: 1 },
+    ] })
+    for (let count = 0; count < 2; count++) expect(await nextEvent()).toEqual(['playback', { entryIds: [id] }])
+
+    const device = 'a'.repeat(32)
+    const edit = { device, writer: device, generation: 0, sequence: 1, action: 'edit', base: { font: 'none' }, values: { font: 'source' } }
+    const patch = (body: unknown) => json(request('/api/settings/reading', { method: 'PATCH', body }))
+    await patch(edit)
+    await patch(edit)
+    await patch({ ...edit, sequence: 2, action: 'reset', base: {}, values: {} })
+    expect(await nextEvent()).toEqual(['readingPreferences', { revision: 1, generation: 0 }])
+    expect(await nextEvent()).toEqual(['readingPreferences', { revision: 2, generation: 1 }])
+
+    const db = new PaperDatabase(databasePath)
+    try { db.createBriefing({ ...db.getBriefing('edition')!, id: 'new-edition', kind: 'evening' }, []) }
+    finally { db.close() }
+    expect(await nextEvent()).toEqual(['briefing', { id: 'new-edition', kind: 'evening' }])
+  } finally { controller.abort() }
+}, 8000)
+
 it('revalidates private snapshots and invalidates navigation when views change', async () => {
   let navigationTag = ''
   for (const route of ['/api/organization', '/api/navigation', '/api/pulse', '/api/settings/reading', '/api/briefings']) {
@@ -242,10 +352,31 @@ it('backs up v35 and backfills existing annotation timestamps', () => {
   } finally { original.close() }
   const upgraded = new PaperDatabase(migrationPath)
   try {
-    expect(upgraded.greaderDatabase.prepare('PRAGMA user_version').get()?.user_version).toBe(MOBILE_SYNC_VERSION)
+    expect(upgraded.greaderDatabase.prepare('PRAGMA user_version').get()?.user_version).toBe(DATABASE_VERSION)
     expect(upgraded.greaderDatabase.prepare('SELECT updated_at_ms FROM annotations').get()?.updated_at_ms).toBe(Date.parse('2026-01-02T03:04:05Z'))
   } finally { upgraded.close() }
   const backup = new DatabaseSync(migrationPath + '.before-mobile-sync-v36', { readOnly: true })
   try { expect(backup.prepare('PRAGMA user_version').get()?.user_version).toBe(35) }
   finally { backup.close() }
+})
+
+it('backs up v36 and retains existing webhook subscriptions', () => {
+  const migrationPath = path.join(directory, 'push-migration.sqlite')
+  const original = new PaperDatabase(migrationPath)
+  const target = { id: 'existing', name: 'Fixture', events: ['new_entries'], kind: 'webhook', feedId: '', folderId: '' } as const
+  try {
+    original.webhooks.add({ ...target, events: [...target.events] })
+    original.greaderDatabase.exec('ALTER TABLE webhook_targets DROP COLUMN briefings; DROP TABLE push_devices; PRAGMA user_version=36')
+  } finally { original.close() }
+  const upgraded = new PaperDatabase(migrationPath)
+  try {
+    expect(upgraded.greaderDatabase.prepare('PRAGMA user_version').get()?.user_version).toBe(DATABASE_VERSION)
+    expect(upgraded.webhooks.targets()).toEqual([target])
+    expect(upgraded.pushDevices.list()).toEqual([])
+  } finally { upgraded.close() }
+  const backup = new DatabaseSync(migrationPath + '.before-push-devices-v37', { readOnly: true })
+  try {
+    expect(backup.prepare('PRAGMA user_version').get()?.user_version).toBe(36)
+    expect(backup.prepare("SELECT name FROM sqlite_schema WHERE name='push_devices'").get()).toBeUndefined()
+  } finally { backup.close() }
 })

@@ -166,9 +166,28 @@ it('keeps ntfy and Apprise credentials private and sends their native requests',
   expect(requests[1].path).toBe('/notify/synthetic-key?tag=alerts')
   expect(JSON.parse(requests[1].body).body).toContain('Push fixture')
   expect(JSON.stringify([ntfy, apprise, db.webhooks.targets(), db.webhooks.history()])).not.toMatch(/synthetic-(key|token)/)
-  expect(() => create({ kind: 'ntfy' })).toThrow(/supported/)
   expect(await hooks.sendArticle(first.id, apprise.target.id)).toEqual({ count: 1, message: '' })
   expect(db.webhooks.history()[0]).toMatchObject({ event: 'rule_entry' })
+})
+
+it('sends bounded arrival summaries and briefing alerts to all three target kinds', async () => {
+  const events = ['new_entries', 'briefing_ready']
+  const { secret } = create({ events })
+  create({ kind: 'ntfy', url: origin + '/topic', events })
+  const { target } = create({ kind: 'apprise', url: origin + '/notify', events: ['save_entry'] })
+  hooks.update(target.id, { name: target.name, events, feedId: feed })
+  ingest('One', 'Two', 'Three', 'Four', 'Five')
+  db.webhooks.finishBatch()
+  const briefing = { id: 'edition', kind: 'morning', subject: 'Paper morning briefing', url: 'https://paper.example.test/briefings' } as const
+  db.webhooks.enqueueBriefing(briefing)
+  await hooks.tick()
+  const summaries = ['5 new articles\nOne\nTwo\nThree', 'Paper morning briefing\nhttps://paper.example.test/briefings']
+  expect(requests.filter(request => request.path === '/topic').map(request => request.body)).toEqual(summaries)
+  expect(requests.filter(request => request.path === '/notify').map(request => JSON.parse(request.body).body)).toEqual(summaries)
+  const [arrival, ready] = requests.filter(request => request.path === '/receive')
+  expect(JSON.parse(arrival.body)).toMatchObject({ event_type: 'new_entries', entries: expect.arrayContaining([expect.objectContaining({ title: 'Five' })]) })
+  expect(JSON.parse(ready.body)).toEqual({ event_type: 'briefing_ready', delivery_id: expect.any(String), briefing })
+  expect(ready.headers['x-paper-signature']).toBe(webhookSignature(secret!, String(ready.headers['x-paper-timestamp']), ready.body))
 })
 
 it('limits batch sizes and deletes finished history by age and count', async () => {

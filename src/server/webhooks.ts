@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { WebhookDelivery, WebhookKind, WebhookSubscription, WebhookTarget } from '../shared/webhooks.js'
+import type { WebhookBriefing, WebhookDelivery, WebhookKind, WebhookSubscription, WebhookTarget } from '../shared/webhooks.js'
 import { SettingsValidationError, writePrivateSettings } from './connections.js'
 import { type ApiRequest, boundedApiRequest, FeedHttpError } from './feed-http.js'
 import { queueFull, transportTimeoutMs, type WebhookStore } from './webhook-store.js'
@@ -27,25 +27,30 @@ export function webhookSignature(secret: string, timestamp: string, body: string
   return createHmac('sha256', secret).update(timestamp).update('.').update(body).digest('hex')
 }
 
-function deliveryRequest(kind: WebhookKind, id: string, event: WebhookDelivery['event'], entries: Article[], credential: string): ApiRequest {
+function deliveryRequest(kind: WebhookKind, id: string, event: WebhookDelivery['event'], entries: Article[], credential: string, briefing?: WebhookBriefing): ApiRequest {
   if (kind === 'webhook') {
-    const fields = event === 'new_entries' ? { entries } : event === 'test' ? {} : { entry: entries[0] }
+    const fields = briefing ? { briefing } : event === 'new_entries' ? { entries } : { entry: entries[0] }
     const body = JSON.stringify({ event_type: event, delivery_id: id, ...fields })
     const timestamp = String(Math.floor(Date.now() / 1000))
     return { body, signature: { timestamp, digest: webhookSignature(credential, timestamp, body) } }
   }
-  const message = entries.length ? [entries[0].title, entries[0].url].filter(Boolean).join('\n') : 'Paper test notification'
+  let message = 'Paper test notification'
+  if (briefing) message = [briefing.subject, briefing.url].join('\n')
+  else if (event === 'new_entries') {
+    const titles = entries.slice(0, 3).map(entry => Array.from(entry.title.replace(/\s+/g, ' ').trim()).slice(0, 240).join('')).filter(Boolean)
+    message = [`${entries.length} new ${entries.length === 1 ? 'article' : 'articles'}`, ...titles].join('\n')
+  } else if (entries.length) message = [entries[0].title, entries[0].url].filter(Boolean).join('\n')
   if (kind === 'apprise') return { body: JSON.stringify({ body: message }) }
   return { body: Array.from(message).slice(0, 1024).join(''), contentType: 'text/plain',
     authorization: credential ? 'Bearer ' + credential : undefined }
 }
 
 function invalid(message: string): never { throw new SettingsValidationError(message) }
-function subscription(input: Partial<WebhookSubscription>, kind: WebhookKind): WebhookSubscription {
+function subscription(input: Partial<WebhookSubscription>): WebhookSubscription {
   const { name, events, feedId = '', folderId = '' } = input
   if (typeof name !== 'string' || !name.trim() || name.length > 80) invalid('Give the target a name of up to 80 characters.')
-  if (!Array.isArray(events) || !events.length || events.some(event => !['new_entries', 'starred_entry', 'save_entry'].includes(event)) ||
-      (kind !== 'webhook' && events.includes('new_entries'))) invalid('Choose events supported by this target.')
+  if (!Array.isArray(events) || !events.length || events.some(event => !['new_entries', 'starred_entry', 'save_entry', 'briefing_ready'].includes(event)))
+    invalid('Choose events supported by this target.')
   if (typeof feedId !== 'string' || typeof folderId !== 'string' || feedId.length > 2048 || folderId.length > 2048 || (feedId && folderId)) invalid('Choose one feed or folder.')
   return { name: name.trim(), events: [...new Set(events)], feedId, folderId }
 }
@@ -72,7 +77,7 @@ export class Webhooks {
     const kind = input.kind
     if (kind !== 'webhook' && kind !== 'ntfy' && kind !== 'apprise') invalid('Choose a delivery service.')
     if (this.store.targets().length >= 32) invalid('Paper supports up to 32 delivery targets.')
-    const target = { ...subscription(input, kind), id: randomUUID(), kind } satisfies WebhookTarget
+    const target = { ...subscription(input), id: randomUUID(), kind } satisfies WebhookTarget
     if (typeof input.url !== 'string' || input.url.length > 2048) invalid('Enter a complete target URL.')
     let url: URL
     try { url = new URL(input.url) } catch { return invalid('Enter a complete target URL.') }
@@ -95,7 +100,7 @@ export class Webhooks {
     const target = this.target(id)
     if (!raw || typeof raw !== 'object') invalid('Enter the delivery target settings.')
     if (Object.keys(raw).some(key => !['name', 'events', 'feedId', 'folderId'].includes(key))) invalid('Add a new target to change the endpoint or credentials.')
-    if (!this.store.update({ ...target, ...subscription(raw, target.kind) })) invalid('This target no longer exists.')
+    if (!this.store.update({ ...target, ...subscription(raw) })) invalid('This target no longer exists.')
   }
   remove(id: string) {
     const target = this.target(id)
@@ -176,8 +181,10 @@ export class Webhooks {
       let error = ''
       try {
         let target = this.target(job.target_id)
-        let entries: Article[] = JSON.parse(job.entries)
-        if (job.event !== 'test' && (job.folder_id || target.folderId || target.feedId)) {
+        const event = job.event
+        const briefing: WebhookBriefing | undefined = event === 'briefing_ready' ? JSON.parse(job.entries)[0] : undefined
+        let entries: Article[] = event === 'briefing_ready' ? [] : JSON.parse(job.entries)
+        if (entries.length && (job.folder_id || target.folderId || target.feedId)) {
           let nav: NavigationPayload | undefined
           if (job.folder_id || target.folderId) {
             nav = await this.currentNavigation()
@@ -202,9 +209,8 @@ export class Webhooks {
           if (!this.store.saveScopedEntries(job.id, job.attempts, JSON.stringify(entries))) continue
         }
         entries = entries.map(entry => ({ ...entry, feed_id: Array.from(entry.feed_id).slice(0, 512).join('') }))
-        const event = job.event
         const { url, credential } = this.privateTarget(target)
-        const request = deliveryRequest(target.kind, job.id, event, entries, credential)
+        const request = deliveryRequest(target.kind, job.id, event, entries, credential, briefing)
         const result = await boundedApiRequest(new URL(url), this.trustedOrigins,
           { ...request, discardResponse: true, signal: this.stopSignal.signal, timeoutMs: transportTimeoutMs })
         status = result.status

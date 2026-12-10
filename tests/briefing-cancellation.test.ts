@@ -184,6 +184,7 @@ describe('briefing cancellation before model work', () => {
   })
 
   it('applies remote folder exclusions to scheduled briefs and keeps manual generation available', async () => {
+    db.webhooks.add({ id: 'briefing-target', name: 'Briefings', kind: 'webhook', events: ['briefing_ready'], feedId: '', folderId: '' })
     vi.spyOn(fs, 'readFile').mockResolvedValue('Synthetic editorial profile.')
     const sourceFeed = { id: 'folder-feed' } as NavigationPayload['uncategorized'][number]
     vi.mocked(source.navigation).mockResolvedValue({ ...navigation, folders: [{ id: 'private', title: 'Folder', feeds: [sourceFeed], unread: 0 }] })
@@ -195,7 +196,10 @@ describe('briefing cancellation before model work', () => {
     db.aiActivity.savePolicy({ ...db.aiActivity.policy(), folders: ['private'] })
     vi.mocked(runCodex).mockImplementation(async (_config, model) => model === 'fixture-shortlist'
       ? { writerIds: [], newsClusterIds: [], newsGroups: [], socialIds: [] } : { intro: '', news: [], worthNoticing: [], social: [] })
-    await service.generateScheduled('morning', new AbortController().signal, () => {})
+    const record = await service.generateScheduled('morning', new AbortController().signal, () => {})
+    const notification = db.webhooks.claim(db.webhooks.history()[0].created)
+    expect(notification?.event).toBe('briefing_ready')
+    expect(JSON.parse(notification!.entries)).toEqual([{ id: record.id, kind: 'morning', subject: record.subject, url: 'http://fixture.test/briefings' }])
     const inputs = () => JSON.stringify(vi.mocked(runCodex).mock.calls.map(call => call[3]))
     expect(inputs()).not.toContain('Synthetic private story')
     expect(inputs()).toContain('Synthetic public story')

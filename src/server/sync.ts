@@ -19,6 +19,7 @@ export class BackendSynchronizer {
   private stateListeners = new Set<(change: { ids: string[]; operation: EntryStateOperation } | null) => void>()
 
   onStateChanged(listener: (change: { ids: string[]; operation: EntryStateOperation } | null) => void) { this.stateListeners.add(listener); return () => { this.stateListeners.delete(listener) } }
+  syncing() { return this.running !== null }
   private stateChanged(change: { ids: string[]; operation: EntryStateOperation } | null = null) { for (const listener of this.stateListeners) listener(change) }
 
   private syncListeners = new Set<(completedAt: string) => void>()

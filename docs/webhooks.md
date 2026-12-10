@@ -12,18 +12,21 @@ If Paper cannot verify membership, the delivery log shows why it skipped the sen
   you add the target. **Regenerate secret** replaces it immediately for future
   attempts, including retries. Update your receiver with the new value.
 - **ntfy** accepts a topic URL and an optional access token. Paper posts the
-  article title and URL as plain text, up to 1,024 characters. Use a topic
+  notification as plain text, up to 1,024 characters. Use a topic
   with access controls if the articles are private.
 - **Apprise API** accepts a notify URL and an optional configuration key.
   For a saved configuration, enter the URL ending in `/notify` and its key,
   or enter the complete notify endpoint. Without a key, configure the
   endpoint itself with default destinations. Paper posts JSON with a
-  `body` string containing the title and URL. Add `?tag=alerts` to the notify
+  `body` string. Add `?tag=alerts` to the notify
   URL to reach destinations tagged `alerts`. Without a tag, Apprise sends to
   the untagged destinations in the saved configuration. [Apprise API tag handling](https://github.com/caronc/apprise-api#plain-text-messages-and-headers)
 
-Only signed webhooks receive new articles. All three services can receive
-stars, manual sends and rule notifications. Choose **Notify** and a target in
+All three services can receive new articles, briefing alerts, stars, manual
+sends and rule notifications. For a new-article batch, ntfy and Apprise get
+the number of articles and up to three titles. Briefing alerts contain the
+subject and a link to the Briefings library. The scope setting applies to
+article events. Choose **Notify** and a target in
 **Settings > Article rules**. The target's feed or folder scope also applies to the rule. Open **Article options > Send to webhook** to queue
 the selected article for every matching manual target. **Send test** queues
 a sample without any article data. To change a destination URL or push
@@ -48,10 +51,11 @@ The event names and the single-entry and multiple-entry shapes follow the
 
 | Field | JSON type | Content |
 | --- | --- | --- |
-| `event_type` | string | `new_entries`, `starred_entry`, `save_entry`, `rule_entry` or `test` |
+| `event_type` | string | `new_entries`, `starred_entry`, `save_entry`, `briefing_ready`, `rule_entry` or `test` |
 | `delivery_id` | string | Stable across retries of this delivery |
 | `entries` | array of article objects | Present for `new_entries` |
 | `entry` | article object | Present for `starred_entry`, `save_entry` and `rule_entry` |
+| `briefing` | object | Present for `briefing_ready`. Contains `id`, `kind`, `subject` and `url` |
 
 Each article contains string fields `id`, `feed_id`, `title` and `url`.
 Paper takes a snapshot when it queues the event. IDs and titles have a
@@ -126,3 +130,26 @@ Pending jobs survive restarts and expire after 24 hours. A target can queue
 1,024 deliveries or 4 MiB. When either limit is reached, manual and test sends
 report that the queue is full. The log counts dropped automatic events for
 each target in five-minute windows. Successful jobs discard their article snapshots.
+
+## Device wake-ups
+
+Native apps can register a UnifiedPush or webhook endpoint with
+[`POST /api/push/devices`](openapi.json). Owner login must be enabled. Use
+an owner session or a Paper app token. Paper keeps up to 20 devices. Posting the
+same endpoint updates its name, kind and event selection while keeping its ID.
+If the endpoint changes, delete the old registration by ID.
+
+Paper omits endpoint URLs from registration and list responses because their
+paths and query strings can contain credentials. The same HTTPS and trusted
+origin rules apply as for other delivery targets. Backups of the SQLite
+database include the full URLs.
+
+Subscribe to `new_entries`, `state` or `briefing_ready`. Leaving out
+`events` subscribes to all three. Paper merges changes into one wake-up per
+device at the end of a sync. It sends a JSON POST with the chosen `event` and a
+Unix millisecond `cursor` timestamp. Use your saved cursor with
+`/api/sync/changes` to fetch changes. Paper makes one delivery attempt per
+wake-up and records its status.
+
+A UnifiedPush endpoint needs to accept plain JSON or sit behind a gateway
+that handles Web Push encryption.

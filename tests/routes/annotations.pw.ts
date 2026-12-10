@@ -94,7 +94,7 @@ articleFixture(1)('creates a highlight at phone width and restores it with its n
   await expect(save).toBeEnabled()
   await expect(panel.getByRole('status')).toHaveText('Changes stay on this device until Paper reconnects.')
   await save.click()
-  await expect(panel.getByText('Synthetic pencil note')).toBeVisible()
+  await expect(panel.locator('.saved-note', { hasText: 'Synthetic pencil note' })).toBeVisible()
   await page.reload()
   await page.getByRole('button', { name: 'Article notes (2)', exact: true }).click()
   await expect(panel.getByText('Synthetic pencil note')).toBeVisible()
