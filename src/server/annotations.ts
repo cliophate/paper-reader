@@ -74,23 +74,34 @@ export const ANNOTATIONS_PER_ARTICLE = 500
 const PAGE_SIZE = 50
 
 export class AnnotationStore {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync) {
+    // SQLite's LIKE only folds ASCII by default.
+    db.function('annotation_lower', { deterministic: true }, value => typeof value === 'string' ? value.toLowerCase() : value)
+  }
 
   articleIds(after: string) {
     return this.db.prepare('SELECT DISTINCT entry_id FROM annotations WHERE entry_id > ? ORDER BY entry_id LIMIT ?')
       .all(after, PAGE_SIZE).map(row => String(row.entry_id))
   }
 
-  list(entryId?: string, before = Number.MAX_SAFE_INTEGER, limit = PAGE_SIZE): AnnotationPage {
+  list(entryId?: string, before = Number.MAX_SAFE_INTEGER, limit = PAGE_SIZE, query?: string): AnnotationPage {
     if (!Number.isSafeInteger(before) || before < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > PAGE_SIZE)
       throw new AnnotationError(400, 'Invalid annotation page.')
     const args: (string | number)[] = [before]
     const conditions = ['a.id < ?']
     if (entryId !== undefined) { conditions.push('a.entry_id = ?'); args.push(entryId) }
+    const term = query?.trim().slice(0, 200)
+    if (term) {
+      const like = `%${term.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`
+      const fields = ['a.note', "json_extract(a.anchor, '$.quote.exact')", 'e.title', 'e.author', 'c.byline',
+        "(SELECT json_extract(anchor, '$.quote.exact') FROM annotations WHERE id = a.parent_id)"]
+      conditions.push(`(${fields.map(field => `annotation_lower(${field}) LIKE ? ESCAPE '\\'`).join(' OR ')})`)
+      args.push(...fields.map(() => like))
+    }
     const rows = this.db.prepare(`${annotationRows} WHERE ${conditions.join(' AND ')} ORDER BY a.id DESC LIMIT ?`).all(...args, limit + 1)
     const items = rows.slice(0, limit).map(annotationFromRow)
     const parents: Record<number, PassageAnchor> = {}
-    if (entryId === undefined) {
+    if (entryId === undefined || term) {
       const missing = new Set(items.flatMap(row => row.parentId === null ? [] : [row.parentId]))
       for (const row of items) missing.delete(row.id)
       if (missing.size) {

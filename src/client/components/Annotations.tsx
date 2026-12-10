@@ -4,7 +4,9 @@ import type { Annotation, PassageAnchor } from '../../shared/annotations'
 import { api } from '../api'
 import type { useAnnotations } from '../articleAnnotations'
 import { downloadAnnotations, downloadLibrary } from '../annotationExport'
+import { discardAnnotationChanges, saveAnnotation } from '../offlineQueue'
 import { anchorPassage } from '../passage'
+import type { Entry } from '../types'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 
@@ -12,15 +14,20 @@ const empty: Annotation[] = []
 
 type Editor = { note: string; editing?: Annotation; parentId?: number }
 
-export function ArticleNotes({ online, entryId, items, loading, error, refresh, found, passage, onClose, onKirby }: ReturnType<typeof useAnnotations> & {
+export function ArticleNotes({ online, entry, items, loading, error, pending, issue, refresh, found, focusId, passage, onClose, onKirby }: ReturnType<typeof useAnnotations> & {
   passage: () => { body: PassageAnchor['body']; text: string }
-  online: boolean; entryId: string; found: Set<number>; onClose: () => void; onKirby?: (quote: string) => void
+  online: boolean; entry: Entry; found: ReadonlyMap<number, Range>; focusId?: number; onClose: () => void; onKirby?: (quote: string) => void
 }) {
   const [editor, setEditor] = useState<Editor | null>(null)
   const [source, setSource] = useState<ReturnType<typeof passage> | null>(null)
   const passageField = useRef<HTMLTextAreaElement>(null)
+  const focusedRow = useRef<HTMLElement>(null)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
+  useEffect(() => {
+    if (editor || source || focusId === undefined) return
+    focusedRow.current?.focus()
+  }, [editor, source, focusId])
   async function write(operation: () => Promise<unknown>) {
     setBusy(true); setProblem('')
     try { await operation(); setEditor(null); setSource(null); refresh() }
@@ -29,7 +36,7 @@ export function ArticleNotes({ online, entryId, items, loading, error, refresh, 
   }
   function remove(item: Annotation) {
     const message = item.note ? 'Delete this note?' : 'Delete this highlight and its attached notes?'
-    if (window.confirm(message)) void write(() => api.removeAnnotation(item.id, item.revision))
+    if (window.confirm(message)) void write(() => saveAnnotation(entry, { kind: 'delete', id: item.id, revision: item.revision }))
   }
   const notes = new Map<number, Annotation[]>()
   for (const item of items) if (item.parentId !== null) {
@@ -43,7 +50,12 @@ export function ArticleNotes({ online, entryId, items, loading, error, refresh, 
   }
   return createPortal(<Modal title="Article notes" onClose={onClose} busy={busy} className="annotation-dialog">
     {(error || problem) && <p role="alert">{problem || error} <button onClick={refresh}>Reload notes</button></p>}
-    {!online && <p role="status">Reconnect to save your changes.</p>}
+    {issue ? <p role="alert">{issue} <button disabled={busy || !online} onClick={() => {
+      if (window.confirm('Discard all pending annotation changes for this article and reload the server copy?'))
+        void write(() => discardAnnotationChanges(entry.id))
+    }}>Discard pending changes</button></p> : (pending > 0 || !online) && <p role="status">
+      {online ? 'Changes pending sync.' : 'Changes stay on this device until Paper reconnects.'}
+    </p>}
     {loading && <p role="status">Loading notes...</p>}
     <fieldset disabled={busy}>
       {source ? <div>
@@ -51,34 +63,34 @@ export function ArticleNotes({ online, entryId, items, loading, error, refresh, 
         <label>Select a passage<textarea ref={passageField} autoFocus aria-readonly="true" rows={8} spellCheck={false}
           value={source.text} onBeforeInput={event => event.preventDefault()} onChange={() => {}} /></label>
         <div className="annotation-actions">
-          <button disabled={!online} onClick={() => {
+          <button onClick={() => {
             const field = passageField.current!
             const anchor = anchorPassage(source.text, { start: field.selectionStart, end: field.selectionEnd }, source.body)
             if (!anchor.quote.exact.trim()) { setProblem('Select text to highlight.'); field.focus(); return }
-            void write(() => api.addAnnotation({ entryId, anchor }))
+            void write(() => saveAnnotation(entry, { entryId: entry.id, anchor }))
           }}>Save highlight</button>
           <button onClick={() => setSource(null)}>Cancel</button>
         </div>
       </div> : editor ? <form onSubmit={event => {
         event.preventDefault()
-        if (!online) return
-        void write(() => editor.editing ? api.editNote(editor.editing.id, editor.editing.revision, editor.note)
-          : api.addAnnotation({ entryId, parentId: editor.parentId, note: editor.note }))
+        void write(() => editor.editing ? saveAnnotation(entry, { kind: 'edit', id: editor.editing.id, revision: editor.editing.revision, note: editor.note })
+          : saveAnnotation(entry, { entryId: entry.id, parentId: editor.parentId, note: editor.note }))
       }}>
         <label>{editor.editing ? 'Edit note' : editor.parentId ? 'Highlight note' : 'Article note'}
           <textarea autoFocus rows={4} maxLength={32000} value={editor.note} onChange={event => setEditor({ ...editor, note: event.target.value })} />
         </label>
-        <div className="annotation-actions"><button disabled={!online || !editor.note.trim()}>Save note</button><button type="button" onClick={() => setEditor(null)}>Cancel</button></div>
+        <div className="annotation-actions"><button disabled={!editor.note.trim()}>Save note</button><button type="button" onClick={() => setEditor(null)}>Cancel</button></div>
       </form> : <>
         <div className="annotation-actions">
-          <button disabled={!online} onClick={() => setSource(passage())}>Select passage</button>
+          <button onClick={() => setSource(passage())}>Select passage</button>
           <button onClick={() => setEditor({ note: '' })}>Add article note</button>
           <button disabled={!items.length} onClick={() => downloadAnnotations(items)}>Export Markdown</button></div>
-        {online && !loading && !error && !items.length && <p>No highlights or notes yet.</p>}
-        {items.filter(item => item.parentId === null).map(item => <section key={item.id} className="annotation-row">
+        {!loading && !error && !items.length && <p>No highlights or notes yet.</p>}
+        {items.filter(item => item.parentId === null).map(item => <section key={item.id} className="annotation-row"
+          ref={item.id === focusId ? focusedRow : undefined} tabIndex={item.id === focusId ? -1 : undefined}>
           {item.anchor ? <><blockquote>{item.anchor.quote.exact}</blockquote>
             <small>{item.anchor.body === 'full' ? 'Full text' : 'Feed text'}{!found.has(item.id) && ' · Passage not found'}</small>
-            <details><summary>Highlight options</summary><div className="annotation-actions">
+            <details open={item.id === focusId || undefined}><summary>Highlight options</summary><div className="annotation-actions">
               <button onClick={() => setEditor({ note: '', parentId: item.id })}>Add highlight note</button>
               {onKirby && <button onClick={() => onKirby(item.anchor!.quote.exact)}>Create note in Kirby</button>}
               <button onClick={() => remove(item)}>Delete highlight</button>
@@ -103,26 +115,24 @@ export function Highlights({ online, onBack, onNavigate }: { online: boolean; on
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => heading.current?.focus(), [])
   const before = pages.at(-1)
-  const term = query.trim().toLocaleLowerCase()
+  const term = query.trim()
   useEffect(() => {
     setPage(undefined); setError('')
     if (!online) return
     const controller = new AbortController()
-    async function load() {
-      let cursor = before
-      do {
-        const result = await api.annotationPage({ before: cursor, signal: controller.signal })
+    const load = () => {
+      void api.annotationPage({ before, query: term, signal: controller.signal }).then(result => {
+        if (controller.signal.aborted) return
         const parents = new Map(result.items.map(row => [row.id, row.anchor]))
         const items = result.items.map(row => row.parentId === null ? row : {
           ...row, anchor: parents.get(row.parentId) ?? result.parents[row.parentId] ?? null,
-        }).filter(row => !term || [row.note, row.anchor?.quote.exact ?? ''].some(text => text.toLocaleLowerCase().includes(term)))
-        if (controller.signal.aborted) return
-        if (items.length || !result.next) { setPage({ items, next: result.next }); return }
-        cursor = result.next
-      } while (cursor)
+        })
+        setPage({ items, next: result.next })
+      }).catch(error => { if (!controller.signal.aborted) setError(error.message) })
     }
-    void load().catch(error => { if (!controller.signal.aborted) setError(error.message) })
-    return () => controller.abort()
+    const timer = term ? setTimeout(load, 250) : undefined
+    if (timer === undefined) load()
+    return () => { clearTimeout(timer); controller.abort() }
   }, [online, before, term, version])
 
   async function exportLibrary(selection?: Map<number, string>) {
@@ -136,7 +146,7 @@ export function Highlights({ online, onBack, onNavigate }: { online: boolean; on
   const nextPage = page?.next
   return <main className="topics-library panel"><div className="topics-scroll"><div className="topics-column highlights-library">
     <header className="topics-header"><div className="topics-heading"><button className="topics-back mobile-back icon-button" onClick={onBack} aria-label="Back to sources"><Icon name="back" /></button><h1 ref={heading} tabIndex={-1}>Highlights</h1></div></header>
-    <input type="search" aria-label="Search highlights and notes" placeholder="Search highlights and notes" value={query} onChange={event => { setPages([]); setQuery(event.target.value) }} />
+    <input type="search" aria-label="Search highlights and notes" placeholder="Search highlights and notes" maxLength={200} value={query} onChange={event => { setPages([]); setQuery(event.target.value) }} />
     <div className="annotation-actions"><button disabled={!selected.size || !online || exporting} onClick={() => void exportLibrary(selected)}>Export selected ({selected.size})</button>
       <button disabled={!online || exporting} onClick={() => void exportLibrary()}>Export all</button></div>
     {exportError && <p role="alert">{exportError}</p>}
@@ -147,7 +157,7 @@ export function Highlights({ online, onBack, onNavigate }: { online: boolean; on
         const next = new Map(selected)
         if (event.target.checked) next.set(item.id, item.entryId); else next.delete(item.id)
         setSelected(next)
-      }} /><a href={`/a/${item.linkNumber}`} onClick={onNavigate}>{item.title}</a></header>
+      }} /><a href={`/a/${item.linkNumber}?annotation=${item.id}`} onClick={onNavigate}>{item.title}</a></header>
       {item.anchor && <blockquote>{item.anchor.quote.exact}</blockquote>}
       {item.note && <p>{item.note}</p>}
       <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleDateString()}</time>
