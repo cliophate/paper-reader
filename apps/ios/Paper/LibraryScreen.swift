@@ -5,6 +5,7 @@ struct LibraryScreen: View {
     @Environment(\.paperTheme) private var theme
     @State private var stream: Stream? = .all
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var setInitialColumns = false
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var selectedEntry: String?
     @State private var detail: Entry?
@@ -34,9 +35,14 @@ struct LibraryScreen: View {
             .id(active)
             .navigationSplitViewColumnWidth(min: 300, ideal: 356, max: 430)
             .background {
-                InitialColumnVisibility { columnVisibility = .doubleColumn }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                InitialColumnVisibility { splitView in
+                    guard !setInitialColumns else { return }
+                    setInitialColumns = true
+                    columnVisibility = .doubleColumn
+                    splitView?.hide(.primary)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -210,7 +216,7 @@ struct LibraryScreen: View {
 
 // UIKit restores the split view's display mode before its content appears.
 private struct InitialColumnVisibility: UIViewControllerRepresentable {
-    let applyVisibility: @MainActor () -> Void
+    let applyVisibility: @MainActor (UISplitViewController?) -> Void
 
     func makeUIViewController(context: Context) -> Controller {
         let controller = Controller()
@@ -221,14 +227,13 @@ private struct InitialColumnVisibility: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: Controller, context: Context) {}
 
     final class Controller: UIViewController {
-        var applyVisibility: (@MainActor () -> Void)?
+        var applyVisibility: (@MainActor (UISplitViewController?) -> Void)?
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             guard let applyVisibility else { return }
             self.applyVisibility = nil
-            applyVisibility()
-            splitViewController?.hide(.primary)
+            applyVisibility(splitViewController)
         }
     }
 }
