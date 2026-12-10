@@ -1,4 +1,4 @@
-import { choicesFor, readingChoices, type ReadingKey, type ReadingSnapshot, type ReadingValues, type ReadingWrite, type ReadingWriteResult } from '../server/reading-preference-values'
+import { choicesFor, readingChoices, readingValueOrDefault, type ReadingKey, type ReadingSnapshot, type ReadingValues, type ReadingWrite, type ReadingWriteResult } from '../server/reading-preference-values'
 import { automaticFullTextFeeds } from './fullTextPreferences'
 import { api, ApiError } from './api'
 import { indexedDatabase } from './indexedDatabase'
@@ -82,9 +82,8 @@ export function applyShared(state: DevicePreferences, shared: ReadingSnapshot): 
   const overrides = { ...state.overrides }
   let keptOverrides = false
   for (const key of new Set([...Object.keys(state.legacy), ...Object.keys(shared.values)]) as Set<ReadingKey>) {
-    const fallback = choicesFor(key)[0]
-    const previous = state.legacy[key] ?? fallback
-    if (previous !== (shared.values[key]?.value ?? fallback)) {
+    const previous = readingValueOrDefault(key, state.legacy[key])
+    if (previous !== readingValueOrDefault(key, shared.values[key]?.value)) {
       overrides[key] = previous
       keptOverrides = true
     }
@@ -94,14 +93,14 @@ export function applyShared(state: DevicePreferences, shared: ReadingSnapshot): 
 }
 
 export function currentReadingValue(state: DevicePreferences, key: ReadingKey): string {
-  if (state.overrides[key] !== undefined) return state.overrides[key]
-  if (state.legacy) return state.legacy[key] ?? choicesFor(key)[0]
+  if (state.overrides[key] !== undefined) return readingValueOrDefault(key, state.overrides[key])
+  if (state.legacy) return readingValueOrDefault(key, state.legacy[key])
   for (let i = state.pending.length - 1; i >= 0; i--) {
     const write = state.pending[i]
-    if (write.values[key] !== undefined) return write.values[key]
+    if (write.values[key] !== undefined) return readingValueOrDefault(key, write.values[key])
     if (write.action === 'reset') return choicesFor(key)[0]
   }
-  return state.shared.values[key]?.value ?? choicesFor(key)[0]
+  return readingValueOrDefault(key, state.shared.values[key]?.value)
 }
 
 function sameWrite(first: ReadingWrite | undefined, second: ReadingWrite) {

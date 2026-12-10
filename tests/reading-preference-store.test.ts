@@ -46,7 +46,7 @@ it('accepts distinct writers even when their device and sequence match', () => {
 })
 
 it('accepts only reading keys and their defined values', () => {
-  for (const values of [{ theme: 'light' }, { size: 'small' }, { 'fullText:': 'auto' }, { 'learned:f': 'always' },
+  for (const values of [{ theme: 'black' }, { uiFont: 'Inter' }, { font: 'unknown' }, { size: 'small' }, { 'fullText:': 'auto' }, { 'learned:f': 'always' },
     { 'fullText:sample': { articles: ['sample'] } }, { width: 'narrow', constructor: 'x' }, []]) {
     expect(validReadingWrite({ ...edit('a', 1, {}), values })).toBe(false)
   }
@@ -55,6 +55,21 @@ it('accepts only reading keys and their defined values', () => {
     expect(validReadingWrite({ ...write, ...invalid })).toBe(false)
   }
   expect(validReadingWrite(edit('a', 1, { width: 'narrow', 'fullText:feed/a': 'never', 'learned:feed/a': 'on' }))).toBe(true)
+})
+
+it.each(['newsreader', 'source-serif-4', 'alegreya', 'atkinson', 'opendyslexic'])('accepts %s as a reader font', font => {
+  expect(validReadingWrite(edit('a', 1, { font }))).toBe(true)
+})
+
+it('returns Literata for an unknown stored font and keeps its revision token', () => {
+  const db = new PaperDatabase(':memory:')
+  try {
+    const saved = db.readingPreferences.write(edit('a', 1, { font: 'source' })).values.font!
+    db.greaderDatabase.prepare("UPDATE reading_preferences SET value = 'unknown' WHERE key = 'font'").run()
+    expect(db.readingPreferences.snapshot().values.font).toEqual({ ...saved, value: 'literata' })
+    const change = { ...edit('a', 2, { font: 'newsreader' }), base: { font: saved.token } }
+    expect(db.readingPreferences.write(change).values.font).toMatchObject({ value: 'newsreader', revision: 2 })
+  } finally { db.close() }
 })
 
 it('backs up the prior schema and retains preferences and retry receipts after reopening', () => {

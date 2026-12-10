@@ -29,9 +29,13 @@ their Open Font License texts. Copies of the distributed notices follow.
 | @csstools/css-syntax-patches-for-csstree | 1.1.12 | MIT-0 | [LICENSE.md](licenses/npm/@csstools__css-syntax-patches-for-csstree/LICENSE.md) |
 | @csstools/css-tokenizer | 4.0.0 | MIT | [LICENSE.md](licenses/npm/@csstools__css-tokenizer/LICENSE.md) |
 | @exodus/bytes | 1.15.1 | MIT | [LICENSE](licenses/npm/@exodus__bytes/LICENSE) |
-| @fontsource-variable/inter | 5.3.0 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__inter/LICENSE) |
+| @fontsource-variable/alegreya | 5.3.1 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__alegreya/LICENSE) |
+| @fontsource-variable/atkinson-hyperlegible-next | 5.3.1 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__atkinson-hyperlegible-next/LICENSE) |
 | @fontsource-variable/jetbrains-mono | 5.3.0 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__jetbrains-mono/LICENSE) |
 | @fontsource-variable/literata | 5.3.0 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__literata/LICENSE) |
+| @fontsource-variable/newsreader | 5.3.1 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__newsreader/LICENSE) |
+| @fontsource-variable/source-serif-4 | 5.3.2 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__source-serif-4/LICENSE) |
+| @fontsource/opendyslexic | 5.3.1 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource__opendyslexic/LICENSE) |
 | @fontsource/source-sans-3 | 5.3.0 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource__source-sans-3/LICENSE) |
 | @hexagon/base64 | 1.1.28 | MIT | [LICENSE](licenses/npm/@hexagon__base64/LICENSE) |
 | @levischuck/tiny-cbor | 0.2.11 | MIT | [LICENSE](licenses/npm/@levischuck__tiny-cbor/LICENSE) |
@@ -102,6 +106,7 @@ their Open Font License texts. Copies of the distributed notices follow.
 | http-errors | 2.0.1 | MIT | [LICENSE](licenses/npm/http-errors/LICENSE) |
 | iconv-lite | 0.7.3 | MIT | [LICENSE](licenses/npm/iconv-lite/LICENSE) |
 | inherits | 2.0.4 | ISC | [LICENSE](licenses/npm/inherits/LICENSE) |
+| inter-ui | 4.1.1 | OFL-1.1 | [LICENSE.txt](licenses/npm/inter-ui/LICENSE.txt) |
 | ipaddr.js | 1.9.1 | MIT | [LICENSE](licenses/npm/ipaddr.js/LICENSE) |
 | is-plain-object | 5.1.0 | MIT | [LICENSE](licenses/npm/is-plain-object/LICENSE) |
 | is-potential-custom-element-name | 1.0.1 | MIT | [LICENSE-MIT.txt](licenses/npm/is-potential-custom-element-name/LICENSE-MIT.txt) |

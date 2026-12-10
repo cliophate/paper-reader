@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { ReadingKey, ReadingSnapshot, ReadingWrite, ReadingWriteResult } from './reading-preference-values.js'
+import { readingValueOrDefault, type ReadingKey, type ReadingSnapshot, type ReadingWrite, type ReadingWriteResult } from './reading-preference-values.js'
 import { transaction } from './transaction.js'
 
 export const READING_PREFERENCES_VERSION = 25
@@ -38,7 +38,10 @@ export class ReadingPreferenceStore {
       JOIN sync_state g ON g.key = 'reading_preferences_generation' LEFT JOIN reading_preferences p ON 1 WHERE s.key = 'reading_preferences_revision'`).all()
     const values: ReadingSnapshot['values'] = {}
     for (const row of rows) {
-      if (row.key !== null) values[row.key as ReadingKey] = { value: String(row.value), revision: Number(row.changed), token: String(row.token) }
+      if (row.key === null) continue
+      const key = row.key as ReadingKey
+      const value = String(row.value)
+      values[key] = { value: key === 'font' ? readingValueOrDefault(key, value) : value, revision: Number(row.changed), token: String(row.token) }
     }
     return { storeId: String(rows[0].storeId), revision: Number(rows[0].revision), generation: Number(rows[0].generation), values }
   }

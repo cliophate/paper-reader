@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { choicesFor, type ReadingKey } from '../../server/reading-preference-values'
+import { readerFontLabels } from '../appearance'
 import { currentReadingValue, ReadingPreferences } from '../readingPreferences'
 import type { Feed } from '../types'
 
@@ -42,7 +43,8 @@ export function PreferenceNotice() {
 }
 
 const labels: Record<string, string> = {
-  literata: 'Literata', source: 'Source Sans 3', automatic: 'After opening for one second', manual: 'Only when I mark them read',
+  ...readerFontLabels,
+  automatic: 'After opening for one second', manual: 'Only when I mark them read',
   auto: 'Auto', always: 'Always load full text', never: 'Never load automatically', on: 'On', off: 'Off',
 }
 
@@ -82,7 +84,7 @@ export function ReadingSettings({ feeds }: { feeds: Feed[] }) {
   }
   return <section className="reading-settings">
     <h3>Reading</h3>
-    <p>Changes apply to your other devices unless you set a device override. Theme and text size stay on this device under Appearance.</p>
+    <p>Changes apply to your other devices unless you set a device override. Theme, interface font and text size stay on this device under Appearance.</p>
     <PreferenceNotice />
     <PreferenceControl name="markRead" label="Mark articles read" />
     <PreferenceControl name="font" label="Typeface" />

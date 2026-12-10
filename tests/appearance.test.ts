@@ -5,6 +5,8 @@ describe('appearance toggle', () => {
   it('switches explicit themes', () => {
     expect(toggledTheme('light', false)).toBe('dark')
     expect(toggledTheme('dark', false)).toBe('light')
+    expect(isDarkTheme('black', false)).toBe(true)
+    expect(toggledTheme('black', false)).toBe('light')
   })
 
   it('switches away from the effective system theme', () => {
