@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Paper
 
@@ -126,7 +127,7 @@ final class PaperTests: XCTestCase {
         for (theme, paper, ink) in [
             (PaperTheme.light, "#ffffff", "#191918"),
             (.dark, "#232321", "#f1f0eb"),
-            (.black, "#111110", "#f1f0eb")
+            (.black, "#000000", "#f1f0eb")
         ] {
             let html = ReaderTemplate.render(article.entry, theme: theme)
             XCTAssertTrue(html.contains("http-equiv=\"Content-Security-Policy\""))
@@ -138,6 +139,32 @@ final class PaperTests: XCTestCase {
             XCTAssertTrue(html.contains("--paper: \(paper);"))
             XCTAssertTrue(html.contains("--ink: \(ink);"))
         }
+    }
+
+    @MainActor
+    func testReaderTypographyScalesAndUsesSharedPreferences() throws {
+        struct Item: Decodable { let entry: Article }
+        let article: Item = try fixture("article-harbor")
+        let defaults = ReadingPreferences.defaults
+        let standard = ReaderTemplate.fontSize(for: defaults.baseSize, typeSize: .large)
+        let larger = ReaderTemplate.fontSize(for: defaults.baseSize, typeSize: .accessibility2)
+        XCTAssertEqual(standard, 19, accuracy: 0.01)
+        XCTAssertGreaterThan(larger, standard)
+        XCTAssertEqual(defaults.lineHeight, 1.72)
+
+        let preferences = try JSONDecoder().decode(ReadingPreferences.self, from: Data(
+            #"{"values":{"size":{"value":"large"},"spacing":{"value":"spacious"},"font":{"value":"source"}}}"#.utf8
+        ))
+        XCTAssertEqual(preferences.baseSize, 21)
+        let html = ReaderTemplate.render(article.entry, theme: .black, fontSize: larger, lineHeight: preferences.lineHeight)
+        XCTAssertTrue(html.contains("font-size: \(larger)px;"))
+        XCTAssertTrue(html.contains("font: 1rem/1.88 Literata, Georgia, serif;"))
+        XCTAssertTrue(html.contains("@font-face { font-family: Literata; src: url('paper-reader://local/Literata-Italic.ttf'); font-style: italic;"))
+        XCTAssertTrue(html.contains("font-synthesis: none;"))
+        XCTAssertTrue(html.contains("header h1 { font-size: clamp(1.47rem"))
+        XCTAssertTrue(html.contains("article :is(h1, h2) { font-size: 1.25em; }"))
+        XCTAssertTrue(html.contains("article h3 { font-size: 1.1em; }"))
+        XCTAssertTrue(html.contains("article :is(h4, h5, h6) { font-size: 1em; }"))
     }
 
     private func fixture<T: Decodable>(_ name: String) throws -> T {

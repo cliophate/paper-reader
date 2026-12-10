@@ -25,6 +25,7 @@ enum Appearance: String, CaseIterable, Identifiable {
 struct PaperTheme {
     let bg, panel, panelStrong, soft, hover, selected, ink, muted, faint, line, signal, accentInk: Color
     let isDark: Bool
+    let readerBackground: Color
     var starAction: Color { isDark ? Color(hex: 0xa8443b) : signal }
 
     static let readAction = Color(hex: 0x3f6f55)
@@ -47,12 +48,13 @@ struct PaperTheme {
         bg: 0x000000, panel: 0x0a0a0a, panelStrong: 0x111110,
         soft: 0x151514, hover: 0x1c1c1a, selected: 0x232321,
         ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0x9b9a92, line: 0x262624,
-        signal: 0xe69a90, accentInk: 0x171716, isDark: true
+        signal: 0xe69a90, accentInk: 0x171716, isDark: true, readerBackground: 0x000000
     )
 
     private init(
         bg: UInt32, panel: UInt32, panelStrong: UInt32, soft: UInt32, hover: UInt32, selected: UInt32,
-        ink: UInt32, muted: UInt32, faint: UInt32, line: UInt32, signal: UInt32, accentInk: UInt32, isDark: Bool
+        ink: UInt32, muted: UInt32, faint: UInt32, line: UInt32, signal: UInt32, accentInk: UInt32, isDark: Bool,
+        readerBackground: UInt32? = nil
     ) {
         self.bg = Color(hex: bg)
         self.panel = Color(hex: panel)
@@ -67,6 +69,7 @@ struct PaperTheme {
         self.signal = Color(hex: signal)
         self.accentInk = Color(hex: accentInk)
         self.isDark = isDark
+        self.readerBackground = Color(hex: readerBackground ?? panelStrong)
     }
 }
 

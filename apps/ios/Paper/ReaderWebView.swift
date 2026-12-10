@@ -3,7 +3,9 @@ import WebKit
 
 struct ReaderWebView: UIViewRepresentable {
     @Environment(\.paperTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
     let article: Article
+    let preferences: ReadingPreferences
     let openLink: (URL) -> Void
     let onError: () -> Void
 
@@ -31,19 +33,28 @@ struct ReaderWebView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.openLink = openLink
         coordinator.onError = onError
-        let palette = UIColor(theme.panelStrong)
-        guard coordinator.palette != palette else { return }
+        let palette = UIColor(theme.readerBackground)
+        let fontSize = ReaderTemplate.fontSize(for: preferences.baseSize, typeSize: typeSize)
+        let lineHeight = preferences.lineHeight
+        guard coordinator.palette != palette || coordinator.fontSize != fontSize ||
+              coordinator.lineHeight != lineHeight else { return }
         coordinator.palette = palette
+        coordinator.fontSize = fontSize
+        coordinator.lineHeight = lineHeight
         view.backgroundColor = palette
         view.scrollView.backgroundColor = palette
         view.scrollView.indicatorStyle = theme.isDark ? .white : .black
-        coordinator.render(ReaderTemplate.render(article, theme: theme), in: view)
+        coordinator.render(
+            ReaderTemplate.render(article, theme: theme, fontSize: fontSize, lineHeight: lineHeight), in: view
+        )
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler {
         var openLink: ((URL) -> Void)?
         var onError: (() -> Void)?
         var palette: UIColor?
+        var fontSize: CGFloat?
+        var lineHeight: Double?
 
         private var documentURL: URL?
         private var document = Data()
@@ -115,6 +126,7 @@ struct ReaderWebView: UIViewRepresentable {
             let font: (name: String, ext: String, mime: String)
             switch url {
             case ReaderTemplate.literataURL: font = ("Literata", "ttf", "font/ttf")
+            case ReaderTemplate.literataItalicURL: font = ("Literata-Italic", "ttf", "font/ttf")
             case ReaderTemplate.interURL: font = ("Inter-Regular", "otf", "font/otf")
             default:
                 task.didFailWithError(URLError(.resourceUnavailable))

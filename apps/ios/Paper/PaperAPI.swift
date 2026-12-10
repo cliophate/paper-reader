@@ -141,6 +141,31 @@ struct Entry: Decodable, Identifiable {
     var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
 }
 
+struct ReadingPreferences: Decodable {
+    private struct Setting: Decodable {
+        let value: String
+    }
+
+    private var values: [String: Setting] = [:]
+    static let defaults = ReadingPreferences()
+
+    var baseSize: CGFloat {
+        switch values["size"]?.value {
+        case "small": 17
+        case "large": 21
+        default: 19
+        }
+    }
+
+    var lineHeight: Double {
+        switch values["spacing"]?.value {
+        case "compact": 1.55
+        case "spacious": 1.88
+        default: 1.72
+        }
+    }
+}
+
 struct Article: Decodable {
     struct Label: Decodable {
         let title: String
@@ -260,6 +285,11 @@ struct PaperAPI {
         if !search.isEmpty { query.append(URLQueryItem(name: "q", value: search)) }
         if !continuation.isEmpty { query.append(URLQueryItem(name: "continuation", value: continuation)) }
         let (data, _) = try await request("/api/entries", query: query)
+        return try decode(data)
+    }
+
+    func readingPreferences() async throws -> ReadingPreferences {
+        let (data, _) = try await request("/api/settings/reading")
         return try decode(data)
     }
 
