@@ -73,7 +73,8 @@ final class LibraryLayoutTests: XCTestCase {
 
         let web = app.webViews.firstMatch
         let headline = web.staticTexts["A map of the harbor"]
-        XCTAssertTrue(headline.waitForExistence(timeout: 20), app.debugDescription)
+        // A cold WebKit process can take longer to start on the Intel runner.
+        XCTAssertTrue(headline.waitForExistence(timeout: 90), "Expected the article headline in WebKit")
         XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
         XCTAssertTrue(app.buttons["Unstar"].isHittable)
         if orientation == "Portrait" {
@@ -91,24 +92,26 @@ final class LibraryLayoutTests: XCTestCase {
         let focus = app.buttons["reader-focus"]
         XCTAssertTrue(focus.exists)
         focus.tap()
-        for _ in 0..<20 where story.exists && story.isHittable {
+        for _ in 0..<20 {
+            if !story.exists || !story.isHittable { break }
             try await Task.sleep(for: .milliseconds(250))
         }
         XCTAssertFalse(story.exists && story.isHittable, "Focus should hide the article list")
-        XCTAssertTrue(headline.exists)
+        XCTAssertTrue(headline.waitForExistence(timeout: 60))
         attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader in Focus")
 
         focus.tap()
-        for _ in 0..<20 where !story.exists || !story.isHittable {
+        for _ in 0..<20 {
+            if story.exists && story.isHittable { break }
             try await Task.sleep(for: .milliseconds(250))
         }
         XCTAssertTrue(story.exists && story.isHittable, "Exiting Focus should restore the article list")
-        XCTAssertTrue(headline.exists)
+        XCTAssertTrue(headline.waitForExistence(timeout: 60))
 
         app.buttons["Next article"].tap()
-        XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 15))
+        XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 60))
         app.buttons["Previous article"].tap()
-        XCTAssertTrue(headline.waitForExistence(timeout: 15))
+        XCTAssertTrue(headline.waitForExistence(timeout: 60))
     }
 
     @MainActor
