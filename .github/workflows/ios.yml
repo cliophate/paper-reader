@@ -46,6 +46,15 @@ jobs:
           staging="$RUNNER_TEMP/ipa"
           mkdir -p "$staging/Payload"
           ditto "$archive/Products/Applications/Paper.app" "$staging/Payload/Paper.app"
+          python3 - "$staging/Payload/Paper.app/Info.plist" <<'PY'
+          import plistlib
+          import sys
+
+          with open(sys.argv[1], "rb") as plist:
+              info = plistlib.load(plist)
+          if info["UIDeviceFamily"] != [2] or info["MinimumOSVersion"] != "26.0":
+              raise SystemExit("Expected an iPad-only app targeting iPadOS 26.0")
+          PY
           cd "$staging"
           zip -qr Paper.ipa Payload
           unzip -tq Paper.ipa
