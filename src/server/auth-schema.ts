@@ -3,7 +3,8 @@ import { transaction } from './transaction.js'
 
 export const FEED_MAINTENANCE_VERSION = 21
 export const FEED_OVERRIDE_VERSION = 22
-export { REGEX_RULES_VERSION as DATABASE_VERSION } from './rule-regex.js'
+export const APP_TOKENS_VERSION = 35
+export const DATABASE_VERSION = APP_TOKENS_VERSION
 
 export function migrateAuth(db: DatabaseSync) {
   transaction(db, () => db.exec(`
@@ -22,5 +23,20 @@ export function migrateAuth(db: DatabaseSync) {
       hash TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, used INTEGER, revoked INTEGER);
     CREATE TABLE IF NOT EXISTS auth_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL);
     PRAGMA user_version = 15;
+  `))
+}
+
+export function migrateAppTokens(db: DatabaseSync) {
+  transaction(db, () => db.exec(`
+    CREATE TABLE auth_apps_next (id TEXT PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL CHECK(scope IN ('reader-sync', 'paper-app')),
+      hash TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, used INTEGER, revoked INTEGER,
+      article_labels INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO auth_apps_next(id, name, scope, hash, generation, created, used, revoked, article_labels)
+      SELECT id, name, scope, hash, generation, created, used, revoked, article_labels FROM auth_apps;
+    DROP TABLE auth_apps;
+    ALTER TABLE auth_apps_next RENAME TO auth_apps;
+    CREATE TABLE IF NOT EXISTS auth_device_codes (id TEXT PRIMARY KEY, name TEXT NOT NULL, code_challenge TEXT NOT NULL,
+      redirect_uri TEXT, state TEXT, code_hash TEXT UNIQUE, expires INTEGER NOT NULL, revision INTEGER NOT NULL);
+    PRAGMA user_version = ${APP_TOKENS_VERSION};
   `))
 }

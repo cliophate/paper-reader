@@ -9,13 +9,22 @@ import { SourceSetup } from './SourceSetup'
 import { subscribeLoginReturn } from '../subscribe'
 
 interface ReaderStatus { enabled: boolean; username: string; activeApps: number; addresses: { netNewsWire: string; readYou: string; capyReader: string } }
+type AppScope = 'paper-app' | 'reader-sync'
+const appScopes: Record<AppScope, string> = { 'paper-app': 'Paper app', 'reader-sync': 'Reader sync' }
 interface Access {
   username: string; passwordEnabled: boolean
   passkeys: Array<{ id: string; name: string; created: number; used: number | null }>
   sessions: Array<{ id: string; created: number; seen: number; agent: string; current: boolean }>
-  apps: Array<{ id: string; name: string; scope: string; articleLabels: boolean; created: number; used: number | null }>
+  apps: Array<{ id: string; name: string; scope: AppScope; articleLabels: boolean; created: number; used: number | null }>
 }
 const date = (value: number | null) => value ? new Date(value).toLocaleString() : 'Never'
+const requestIdPattern = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+
+export function authorizeLoginReturn(search: string) {
+  const target = new URLSearchParams(search).get('returnTo') || ''
+  const match = new RegExp(`^/authorize/?\\?request=(${requestIdPattern})$`, 'i').exec(target)
+  return match && match[0] === target ? `/authorize?request=${match[1].toLowerCase()}` : ''
+}
 
 export function OwnerForm({ setup, username = '', onSaved }: { setup: boolean; username?: string; onSaved: () => void }) {
   const [name, setName] = useState(username), [password, setPassword] = useState(''), [code, setCode] = useState('')
@@ -65,9 +74,56 @@ export function LoginPage({ status, onSignedIn }: { status: AuthStatus; onSigned
   </section></main>
 }
 
+function DeviceApprovalPage({ enabled }: { enabled: boolean }) {
+  const id = new URLSearchParams(location.search).get('request') || ''
+  const requestId = new RegExp(`^${requestIdPattern}$`, 'i').test(id) && id.length === 36 ? id.toLowerCase() : ''
+  const [request, setRequest] = useState<{ id: string; name: string; redirectUri: string | null }>()
+  const [approved, setApproved] = useState<{ code: string; redirectUrl?: string }>()
+  const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  useEffect(() => {
+    if (!enabled || !requestId) return
+    let active = true
+    authRequest<NonNullable<typeof request>>(`/device/request/${encodeURIComponent(requestId)}`).then(
+      value => { if (active) setRequest(value) },
+      reason => { if (active) setError((reason as Error).message) },
+    )
+    return () => { active = false }
+  }, [enabled, requestId])
+  async function approve() {
+    setBusy(true); setError('')
+    try {
+      const { code, redirectUrl } = await authRequest<NonNullable<typeof approved>>('/device/approve', { requestId: request!.id })
+      const redirect = redirectUrl ? new URL(redirectUrl) : undefined
+      // Cookies are scoped to a hostname, even when the callback uses a different port.
+      const destination = redirect?.protocol === 'http:' && redirect.hostname === location.hostname ? undefined : redirectUrl
+      setApproved({ code, redirectUrl: destination })
+      if (destination) location.assign(destination)
+    } catch (reason) { setError((reason as Error).message) } finally { setBusy(false) }
+  }
+  return <main className="login-page"><section className="login-card device-approval" aria-labelledby="device-title">
+    <h1 id="device-title">{approved ? 'App approved' : request ? <>Allow <bdi>{request.name}</bdi> to access Paper?</> : 'Connect an app'}</h1>
+    {!enabled ? <p>Enable owner login in Settings to connect an app.</p>
+      : !requestId ? <p>Start sign-in again from your app.</p>
+      : !request && !error ? <p role="status">Opening sign-in request...</p> : null}
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {approved ? <div className="access-secret">
+      <label>Copy this code to your app. It expires in two minutes.<input readOnly autoFocus value={approved.code} onFocus={event => event.target.select()} /></label>
+      {approved.redirectUrl && <p><a href={approved.redirectUrl}>Open app</a></p>}
+    </div> : request && <div>
+      {request.redirectUri && <p>Callback <bdi>{request.redirectUri}</bdi></p>}
+      <div className="access-actions">
+        <button disabled={busy} onClick={() => void approve()}>{busy ? 'Approving...' : 'Approve'}</button>
+        <button disabled={busy} onClick={() => location.replace('/')}>Cancel</button>
+      </div>
+    </div>}
+    {(!enabled || !requestId || (!request && error)) && <a href="/">Go to Paper</a>}
+  </section></main>
+}
+
 export function AuthBoundary({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<AuthStatus | null>(null), [error, setError] = useState('')
   const requestVersion = useRef(0)
+  const authorizePage = /^\/authorize\/?$/i.test(location.pathname)
   const load = async () => {
     const version = ++requestVersion.current
     try {
@@ -80,8 +136,12 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
       if (version !== requestVersion.current) return
       if (value.authenticated || !value.enabled) localStorage.removeItem('paper-login-required')
       localStorage.setItem('paper-login-enabled', String(value.enabled))
-      const destination = location.pathname === '/login' ? subscribeLoginReturn(location.search) : ''
+      const destination = location.pathname === '/login' ? authorizeLoginReturn(location.search) || subscribeLoginReturn(location.search) : ''
       if (destination && (value.authenticated || !value.enabled)) { location.replace(destination); return }
+      if (authorizePage && value.enabled && !value.authenticated) {
+        location.replace(`/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`)
+        return
+      }
       setStatus(value); setError('')
     } catch {
       if (version !== requestVersion.current) return
@@ -107,6 +167,7 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
   </section></main>
   if (!status) return <main className="login-page"><section className="login-card"><p role="status">{error || 'Opening Paper...'}</p>{error && <button onClick={() => void load()}>Try again</button>}</section></main>
   if (status.enabled && !status.authenticated) return <LoginPage status={status} onSignedIn={() => void load()} />
+  if (authorizePage) return <DeviceApprovalPage enabled={status.enabled} />
   if (status.setup) return <SourceSetup initial={status.setup} onSaved={() => void load()} />
   return children
 }
@@ -115,7 +176,9 @@ export function AccessSettings() {
   const [reader, setReader] = useState<ReaderStatus | null>(null), [apiUsername, setApiUsername] = useState('')
   const [access, setAccess] = useState<Access | null>(null), [enabled, setEnabled] = useState<boolean | null>(null)
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [message, setMessage] = useState('')
-  const [keyName, setKeyName] = useState(''), [appName, setAppName] = useState(''), [appPassword, setAppPassword] = useState('')
+  const [keyName, setKeyName] = useState(''), [appName, setAppName] = useState('')
+  const [appScope, setAppScope] = useState<AppScope>('paper-app')
+  const [appSecret, setAppSecret] = useState<{ value: string; label: 'token' | 'password' }>()
   const [articleLabels, setArticleLabels] = useState(false)
   const load = async () => { const status = await authRequest<AuthStatus & { reader?: ReaderStatus }>('/status'); setEnabled(status.enabled); if (status.reader) { setReader(status.reader); setApiUsername(status.reader.username) } if (status.enabled) setAccess(await authRequest<Access>('/access')) }
   useEffect(() => { void load().catch(reason => setError((reason as Error).message)) }, [])
@@ -142,19 +205,40 @@ export function AccessSettings() {
         <button disabled={busy}>Add passkey</button>
       </form>
       <div className="settings-list">{access.passkeys.map(key => <article className="settings-list-row" key={key.id}><div><strong>{key.name}</strong><span>Added {date(key.created)} · Last used {date(key.used)}</span></div><button disabled={busy || (!access.passwordEnabled && access.passkeys.length === 1)} aria-label={`Remove passkey ${key.name}`} onClick={() => { if (confirm(`Remove passkey ${key.name}?`)) void run(() => authRequest(`/passkeys/${encodeURIComponent(key.id)}`, undefined, 'DELETE')) }}>Remove</button></article>)}</div>
-      <h4>Sessions</h4><div className="access-actions"><button disabled={busy} onClick={() => void run(() => authRequest('/sessions/sign-out-others', {}), 'Other sessions signed out.')}>Sign out other sessions</button><button disabled={busy} onClick={() => void run(signOut)}>Sign out</button></div>
-      <div className="settings-list">{access.sessions.map(session => <article className="settings-list-row" key={session.id}><div><strong>{session.current ? 'This session' : 'Other session'}</strong><span>{session.agent || 'Unknown browser'}</span><span>Created {date(session.created)} · Last seen {date(session.seen)}</span></div></article>)}</div>
-      <h4>App passwords</h4><p>Use a separate password for each reader app. These passwords authorize the Google Reader sync API. It does not grant access to Settings or an owner session.</p>
-      <form className="access-form" onSubmit={event => { event.preventDefault(); void run(async () => { const result = await authRequest<{ password: string }>('/apps', { name: appName, scope: 'reader-sync', articleLabels }); setAppPassword(result.password); setAppName(''); setArticleLabels(false) }, 'App password created.') }}>
+      <h4>Sessions</h4><div className="access-actions"><button disabled={busy} onClick={() => void run(signOut)}>Sign out</button><button disabled={busy} onClick={() => void run(() => authRequest('/sessions/sign-out-others', {}), 'Other sessions signed out.')}>Sign out other sessions</button></div>
+      <div className="settings-list">{access.sessions.map(session => <article className="settings-list-row" key={session.id}>
+        <div><strong>{session.current ? 'This session' : 'Other session'}</strong><span>{session.agent || 'Unknown browser'}</span><span>Created {date(session.created)} · Last seen {date(session.seen)}</span></div>
+        <button disabled={busy} aria-label={`Sign out ${session.current ? 'this session' : session.agent || 'other session'}`}
+          onClick={() => void run(session.current ? signOut : () => authRequest(`/sessions/${session.id}`, undefined, 'DELETE'), 'Session signed out.')}>Sign out</button>
+      </article>)}</div>
+      <h4>App access</h4><p>Use a Paper app token for native Paper apps or a Reader sync password for Google Reader clients.</p>
+      <form className="access-form" onSubmit={event => { event.preventDefault(); void run(async () => {
+        const body = { name: appName, scope: appScope, articleLabels }
+        if (appScope === 'paper-app') {
+          const result = await authRequest<{ token: string }>('/apps', body)
+          setAppSecret({ value: result.token, label: 'token' })
+        } else {
+          const result = await authRequest<{ password: string }>('/apps', body)
+          setAppSecret({ value: result.password, label: 'password' })
+        }
+        setAppName(''); setArticleLabels(false)
+      }, 'App credential created.') }}>
         <label>App name<input required maxLength={80} value={appName} onChange={event => setAppName(event.target.value)} placeholder="Phone reader" /></label>
-        <label>Scope<select disabled><option>reader-sync</option></select></label>
-        <label className="access-toggle"><input type="checkbox" checked={articleLabels} onChange={event => setArticleLabels(event.target.checked)} /> Article labels</label>
-        <p>Some apps show article labels as folders.</p>
-        <button disabled={busy}>Create app password</button>
+        <label>Scope<select value={appScope} onChange={event => setAppScope(event.target.value as AppScope)}>
+          <option value="paper-app">Paper app</option><option value="reader-sync">Reader sync</option>
+        </select></label>
+        {appScope === 'reader-sync' && <>
+          <label className="access-toggle"><input type="checkbox" checked={articleLabels} onChange={event => setArticleLabels(event.target.checked)} /> Article labels</label>
+          <p>Some apps show article labels as folders.</p>
+        </>}
+        <button disabled={busy}>Create {appScope === 'paper-app' ? 'app token' : 'app password'}</button>
       </form>
-      {appPassword && <div className="access-secret"><label>Copy this password now. Paper will not show it again.<input readOnly autoFocus value={appPassword} onFocus={event => event.target.select()} /></label><div className="access-actions"><button onClick={() => void navigator.clipboard.writeText(appPassword).then(() => setMessage('Copied.'), () => setError('Select and copy the password above.'))}>Copy password</button><button onClick={() => setAppPassword('')}>Done</button></div></div>}
-      <div className="settings-list">{access.apps.map(app => <article className="settings-list-row" key={app.id}><div><strong>{app.name}</strong><span>{app.scope} · Article labels {app.articleLabels ? 'on' : 'off'} · Created {date(app.created)} · Last used {date(app.used)}</span></div><button disabled={busy} aria-label={`Revoke app password ${app.name}`} onClick={() => { if (confirm(`Revoke app password ${app.name}?`)) void run(() => authRequest(`/apps/${app.id}`, undefined, 'DELETE')) }}>Revoke</button></article>)}</div>
-      <button disabled={busy || !access.apps.length} onClick={() => { if (confirm('Revoke every app password?')) void run(async () => { await authRequest('/apps', undefined, 'DELETE'); setAppPassword('') }) }}>Revoke all app passwords</button>
+      {appSecret && <div className="access-secret"><label>Copy this {appSecret.label} now. Paper shows it once.<input readOnly autoFocus value={appSecret.value} onFocus={event => event.target.select()} /></label><div className="access-actions"><button onClick={() => void navigator.clipboard.writeText(appSecret.value).then(() => setMessage('Copied.'), () => setError(`Select and copy the ${appSecret.label} above.`))}>Copy {appSecret.label}</button><button onClick={() => setAppSecret(undefined)}>Done</button></div></div>}
+      <div className="settings-list">{access.apps.map(app => <article className="settings-list-row" key={app.id}>
+        <div><strong>{app.name}</strong><span>{appScopes[app.scope]}{app.scope === 'reader-sync' && ` · Article labels ${app.articleLabels ? 'on' : 'off'}`} · Created {date(app.created)} · Last used {date(app.used)}</span></div>
+        <button disabled={busy} aria-label={`Revoke access for ${app.name}`} onClick={() => { if (confirm(`Revoke access for ${app.name}?`)) void run(() => authRequest(`/apps/${app.id}`, undefined, 'DELETE')) }}>Revoke</button>
+      </article>)}</div>
+      <button disabled={busy || !access.apps.length} onClick={() => { if (confirm('Revoke access for every app?')) void run(async () => { await authRequest('/apps', undefined, 'DELETE'); setAppSecret(undefined) }) }}>Revoke all app access</button>
     </>}
     {reader && <>
       <h4>Reader apps</h4>

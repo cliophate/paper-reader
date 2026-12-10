@@ -16,7 +16,7 @@ import { RetentionStore } from './retention-store.js'
 import { advanceReaderClock, ARTICLE_LABELS_VERSION, migrateArticleLabels, migrateGreader } from './greader-schema.js'
 import { ENTRY_STATE_VERSION, ENTRY_STATE_WRITES_VERSION, migrateEntryState, migrateEntryStateWrites } from './entry-state-schema.js'
 import { ANNOTATIONS_VERSION, AnnotationStore, hasAnnotations, migrateAnnotations } from './annotations.js'
-import { DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, migrateAuth } from './auth-schema.js'
+import { APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
 import { AuthStore } from './auth-store.js'
 import { StateConflictError, UndoExpiredError } from './state-errors.js'
 import crypto from 'node:crypto'
@@ -343,6 +343,10 @@ export class PaperDatabase {
         if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < REGEX_RULES_VERSION || !hasRegexRules(this.db)) {
           if (version > 0 && version < REGEX_RULES_VERSION) this.backupBeforeMigration(REGEX_RULES_VERSION, 'regex-rules')
           migrateRegexRules(this.db)
+        }
+        if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < APP_TOKENS_VERSION) {
+          if (version > 0) this.backupBeforeMigration(APP_TOKENS_VERSION, 'app-tokens')
+          migrateAppTokens(this.db)
         }
         if (!this.db.prepare(hasNormalizedContent).get()) transaction(this.db, () => {
           this.ensureColumn('entries', 'content_normalized', 'INTEGER NOT NULL DEFAULT 0')

@@ -120,15 +120,58 @@ it('classifies every route and router mount in index.ts and every mounted router
     expect(routeAccess(method, pathname, true), route).toBe(classification)
   }
 })
-it('denies every session-protected API and page on the running server, including mounted routers', async () => {
+it('denies unauthenticated access to every protected API and page, including mounted routers', async () => {
   for (const [route, classification] of Object.entries(classifications)) {
-    if (classification !== 'session') continue
+    if (classification !== 'session' && classification !== 'session-or-bearer') continue
     let [method, pathname] = route.split(' ')
     if (['STATIC'].includes(method) || pathname.includes('(inline')) continue
     if (method === 'USE') method = 'GET'
     pathname = pathname.replace(/:[^/]+/g, 'fixture').replace('*splat', '/feeds/1/fixture')
     const response = await fetch(base + pathname, { method, redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: ['POST', 'PATCH', 'PUT'].includes(method) ? '{}' : undefined })
     expect(response.status, route).toBe(pathname.startsWith('/api') || !['GET', 'HEAD'].includes(method) ? 401 : 303)
+  }
+})
+
+it('accepts Paper app tokens on native API routes and preserves cookie-only management', async () => {
+  const db = new PaperDatabase(path.join(directory, 'paper.sqlite'))
+  const session = db.auth.newSession('', 'Native access fixture')
+  let paperId = '', readerId = ''
+  try {
+    const cookie = 'paper_session=' + session
+    const created = await fetch(base + '/api/auth/apps', { method: 'POST', headers: { cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope: 'paper-app', name: 'Paper fixture' }) })
+    expect(created.status).toBe(200)
+    const { id, token } = await created.json()
+    paperId = id
+    const reader = await db.auth.createApp('Reader fixture', session)
+    readerId = reader.id
+    expect((await fetch(base + '/api/navigation', { headers: { Authorization: 'Bearer ' + reader.password } })).status).toBe(401)
+    const headers = { Authorization: 'bEaReR ' + token, 'Content-Type': 'application/json' }
+    const navigation = await fetch(base + '/api/navigation', { headers })
+    expect(navigation.status).toBe(200)
+    expect(navigation.headers.get('cache-control')).toBe('no-store')
+    expect((await fetch(base + '/API/SETTINGS/READING/', { headers })).status).toBe(200)
+    expect((await fetch(base + '/api/discussion/stop', { method: 'POST', headers, body: '{}' })).status).toBe(200)
+    expect((await fetch(base + '/api/discussion/stop', { method: 'POST', headers: { ...headers, Origin: 'https://other.example.test' }, body: '{}' })).status).toBe(403)
+    for (const pathname of ['/api/auth/access', '/API/AUTH/ACCESS/', '/api/settings/connections', '/api/settings/ai/activity',
+      '/api/settings/source', '/api/feed-overrides/fixture']) {
+      expect((await fetch(base + pathname, { headers })).status, pathname).toBe(401)
+    }
+    expect((await fetch(base + '/api/internal/briefings/generate', { method: 'POST', headers, body: '{}' })).status).toBe(401)
+    expect((await fetch(base + '/api/auth/sessions/fixture', { method: 'DELETE', headers })).status).toBe(401)
+    const status = await fetch(base + '/api/auth/status', { headers })
+    expect(status.status).toBe(200)
+    expect(await status.json()).toMatchObject({ enabled: true, authenticated: false })
+    expect((await fetch(base + '/feeds/1/fixture', { headers, redirect: 'manual' })).status).toBe(303)
+    expect((await fetch(base + '/authorize?request=fixture', { headers, redirect: 'manual' })).status).toBe(303)
+    const access = await (await fetch(base + '/api/auth/access', { headers: { cookie, ...headers } })).json()
+    expect(access.apps).toContainEqual(expect.objectContaining({ id, scope: 'paper-app', used: expect.any(Number) }))
+    expect(JSON.stringify(access)).not.toContain(token)
+  } finally {
+    db.auth.logout(session)
+    db.auth.revokeApp(paperId)
+    db.auth.revokeApp(readerId)
+    db.close()
   }
 })
 it('leaves only health, login assets and exact self-authenticating routes outside the gate', async () => {
@@ -205,6 +248,9 @@ it('returns the same absolute icon URL to Reader API clients', async () => {
     const app = await db.auth.createApp('Fixture', owner)
     reader.configure(true, 'owner')
     const root = base + '/api/greader.php'
+    const paper = await db.auth.createApp('Paper fixture', owner, { scope: 'paper-app' })
+    expect((await fetch(root + '/reader/api/0/token', { headers: { Authorization: 'Bearer ' + paper.password } })).status).toBe(401)
+    db.auth.revokeApp(paper.id)
     const login = await fetch(root + '/accounts/ClientLogin', { method: 'POST',
       body: new URLSearchParams({ Email: 'owner', Passwd: app.password }) })
     expect(login.status).toBe(200)
@@ -248,6 +294,33 @@ it.each([
 
 const streamAliases = ['/api/events', '/api/events/', '/API/EVENTS', '/API/EVENTS/',
   '/api/discussion/events', '/api/discussion/events/', '/API/DISCUSSION/EVENTS', '/API/DISCUSSION/EVENTS/']
+it.each(['single app', 'all apps', 'recovery'])('closes Bearer SSE streams after revoking %s', async action => {
+  const db = new PaperDatabase(path.join(directory, 'paper.sqlite'))
+  const session = db.auth.newSession('', 'Native stream fixture')
+  const { id, password } = await db.auth.createApp('Paper stream', session, { scope: 'paper-app' })
+  const headers = { Authorization: 'Bearer ' + password }
+  const controller = new AbortController()
+  try {
+    const readers = await Promise.all(streamAliases.map(async route => {
+      const response = await fetch(base + route, { headers, signal: controller.signal })
+      expect(response.status, route).toBe(200)
+      expect(response.headers.get('cache-control')).toContain('no-store')
+      const reader = response.body!.getReader()
+      expect((await reader.read()).done).toBe(false)
+      return reader
+    }))
+    if (action === 'recovery') await db.auth.recover('revoke-all')
+    else {
+      const route = '/api/auth/apps' + (action === 'single app' ? '/' + id : '')
+      expect((await fetch(base + route, { method: 'DELETE', headers: { cookie: 'paper_session=' + session } })).status).toBe(200)
+    }
+    const timeout = setTimeout(() => controller.abort(), 2500)
+    try { await Promise.all(readers.map(async reader => expect((await reader.read()).done).toBe(true))) }
+    finally { clearTimeout(timeout) }
+    expect((await fetch(base + '/api/navigation', { headers })).status).toBe(401)
+  } finally { controller.abort(); db.auth.logout(session); db.auth.revokeApp(id); db.close() }
+})
+
 it.each(['setup', 'logout', 'sign-out-others', 'reset-password', 'remove-passkeys', 'revoke-all', 'disable', 'idle expiry', 'absolute expiry'])(
   'closes every SSE alias after %s', async action => {
     const db = new PaperDatabase(path.join(directory, 'paper.sqlite'))
@@ -287,5 +360,6 @@ it.each(['setup', 'logout', 'sign-out-others', 'reset-password', 'remove-passkey
 
 it('keeps Reader authentication within the exact path boundary', () => {
   for (const p of ['/api/greader.php', '/api/greader.php/', '/api/greader.php/reader/api/0/token', '/api/greader.php/reader/api/0/stream/contents/user%2F-%2Flabel%2FA%2FB', '/API/GREADER.PHP', '/Api/Greader.php/reader/api/0/token']) expect(routeAccess('GET', p)).toBe('app')
-  for (const p of ['/api/greader.phpx', '/api/greader.php/../', '/api/greader.php%2freader', '/api/greader.php/%2e%2e/api']) expect(routeAccess('GET', p)).toBe('session')
+  for (const p of ['/api/greader.phpx', '/api/greader.php%2freader']) expect(routeAccess('GET', p)).toBe('session-or-bearer')
+  for (const p of ['/api/greader.php/../', '/api/greader.php/%2e%2e/api']) expect(routeAccess('GET', p)).toBe('session')
 })

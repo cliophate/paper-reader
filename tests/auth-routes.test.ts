@@ -2,23 +2,30 @@ import express, { type Response } from 'express'
 import { AuthConnections } from '../src/server/auth-connections'
 import http from 'node:http'
 import { once } from 'node:events'
+import { createHash } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { AuthStore } from '../src/server/auth-store'
-import { migrateAuth } from '../src/server/auth-schema'
-import { migrateArticleLabels } from '../src/server/greader-schema'
+import { migrateAppTokens, migrateAuth } from '../src/server/auth-schema'
 import { authGate, authRoutes, trustedProxyHops } from '../src/server/auth-routes'
 import { requireAllowedHost, requireSameOrigin } from '../src/server/request-origin'
 import { softwareAuthenticator } from './fixtures/software-authenticator'
+import { authorizeLoginReturn } from '../src/client/components/AccessSettings'
 
 let db: DatabaseSync, store: AuthStore, server: ReturnType<ReturnType<typeof express>['listen']>, base: string
 let cookies = new Map<string, string>()
 let activeStreams: Response[] = []
 let pending: (() => void) | undefined
 const password = 'synthetic owner password'
+const codeVerifier = 'synthetic-pkce-verifier-'.repeat(3)
+const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url')
 beforeEach(async () => {
-  db = new DatabaseSync(':memory:'); migrateAuth(db); migrateArticleLabels(db); store = new AuthStore(db); cookies = new Map()
+  db = new DatabaseSync(':memory:')
+  migrateAuth(db)
+  db.exec('ALTER TABLE auth_apps ADD COLUMN article_labels INTEGER NOT NULL DEFAULT 0')
+  migrateAppTokens(db)
+  store = new AuthStore(db); cookies = new Map()
   activeStreams = []
   const app = express(); app.set('trust proxy', trustedProxyHops())
   app.use(requireAllowedHost('http://localhost')); app.use(requireSameOrigin('http://localhost'))
@@ -68,11 +75,12 @@ it('rejects cross-site setup, login and all access writes before processing cred
   expect((await call('/api/auth/setup', { code, username: 'owner', password }, 'POST', { origin: 'https://evil.test' })).status).toBe(403)
   expect(store.enabled()).toBe(false)
   await setup()
-  for (const route of ['/login', '/password', '/password/enabled', '/apps', '/logout', '/passkeys/options', '/passkeys/register/options', '/passkeys/register/verify', '/sessions/sign-out-others']) {
+  for (const route of ['/login', '/password', '/password/enabled', '/apps', '/logout', '/device/start', '/device/approve', '/device/exchange', '/passkeys/options', '/passkeys/register/options', '/passkeys/register/verify', '/sessions/sign-out-others']) {
     expect((await call('/api/auth' + route, {}, 'POST', { origin: 'https://evil.test' })).status).toBe(403)
     expect((await call('/api/auth' + route, {}, 'POST', { 'sec-fetch-site': 'cross-site' })).status).toBe(403)
   }
   expect((await call('/api/auth/apps', undefined, 'DELETE', { origin: 'https://evil.test' })).status).toBe(403)
+  expect((await call('/api/auth/sessions/fixture', undefined, 'DELETE', { origin: 'https://evil.test' })).status).toBe(403)
   const hostStatus = await new Promise<number | undefined>(resolve => { http.get(base + '/api/private', { headers: { host: 'evil.test' } }, response => { response.resume(); resolve(response.statusCode) }) })
   expect(hostStatus).toBe(421)
 })
@@ -139,6 +147,116 @@ it('returns app secrets only on creation and redacts malformed request bodies', 
   expect(access.apps).toContainEqual(expect.objectContaining({ id: created.id, articleLabels: true }))
   await call('/api/auth/apps/' + created.id, undefined, 'DELETE')
   expect(store.apps()).toEqual([])
+})
+
+it('preserves a device request through passkey-only browser sign-in and exchanges it once', async () => {
+  const uri = 'paper://auth/callback?source=fixture', state = 'fixture & state'
+  const start = () => call('/api/auth/device/start', { name: 'Paper phone', codeChallenge, redirectUri: uri, state })
+  expect((await start()).status).toBe(403)
+  await setup()
+  const device = softwareAuthenticator()
+  const options = await (await call('/api/auth/passkeys/register/options', {})).json()
+  expect((await call('/api/auth/passkeys/register/verify', { name: 'Phone', response: device.register(options.challenge) })).status).toBe(200)
+  expect((await call('/api/auth/password/enabled', { enabled: false })).status).toBe(200)
+  await call('/api/auth/logout', {})
+
+  const started = await start()
+  expect(started.status).toBe(200)
+  expect(started.headers.get('cache-control')).toBe('no-store')
+  const { requestId, authorizeUrl, expiresAt } = await started.json()
+  expect(authorizeUrl).toBe('/authorize?request=' + requestId)
+  const navigation = await call(authorizeUrl)
+  const loginUrl = new URL(navigation.headers.get('location')!, base)
+  expect(navigation.status).toBe(303)
+  expect(loginUrl.pathname).toBe('/login')
+  expect(authorizeLoginReturn(loginUrl.search)).toBe(authorizeUrl)
+  for (const target of ['//example.test/authorize', 'https://example.test' + authorizeUrl, authorizeUrl + '#fragment', authorizeUrl + '&redirect=https://example.test', authorizeUrl + '\n']) {
+    expect(authorizeLoginReturn(new URLSearchParams({ returnTo: target }).toString())).toBe('')
+  }
+  const detail = '/api/auth/device/request/' + requestId
+  const approve = () => call('/api/auth/device/approve', { requestId })
+  expect((await call(detail)).status).toBe(401)
+  expect((await approve()).status).toBe(401)
+  const login = await (await call('/api/auth/passkeys/options', {})).json()
+  expect((await call('/api/auth/passkeys/verify', device.authenticate(login.challenge))).status).toBe(200)
+  expect(await (await call(detail)).json()).toEqual({ id: requestId, name: 'Paper phone', redirectUri: uri, expiresAt })
+  const { code, redirectUrl } = await (await approve()).json()
+  expect((await approve()).status).toBe(404)
+  const redirect = new URL(redirectUrl)
+  expect(redirect.href).toMatch(/^paper:\/\/auth\/callback\?/)
+  expect(Object.fromEntries(redirect.searchParams)).toEqual({ code, state, source: 'fixture' })
+
+  cookies.clear()
+  const exchange = (verifier: string) => call('/api/auth/device/exchange', { code, codeVerifier: verifier })
+  expect((await exchange('a'.repeat(43))).status).toBe(400)
+  const responses = await Promise.all([exchange(codeVerifier), exchange(codeVerifier)])
+  expect(responses.map(response => response.status).sort()).toEqual([200, 400])
+  const credential = await responses.find(response => response.ok)!.json()
+  expect(credential).toEqual({ id: expect.any(String), name: 'Paper phone', scope: 'paper-app', token: expect.any(String) })
+  expect((await exchange(codeVerifier)).status).toBe(400)
+  expect(store.apps('paper-app')).toHaveLength(1)
+  expect((await call('/api/private', undefined, 'GET', { authorization: 'Bearer ' + credential.token })).status).toBe(200)
+})
+
+it('validates callback URLs, names and challenges and allows loopback callbacks', async () => {
+  await setup()
+  const start = (input: Record<string, unknown> = {}) => call('/api/auth/device/start', { name: 'Phone', codeChallenge, ...input })
+  for (const redirectUri of ['javascript://host/%0Aalert(1)', 'data:text/html,test', 'https://external.test/callback',
+    'http://external.test:8080/callback', 'http://localhost/callback', 'http://127.0.0.1:8080@external.test/',
+    'http://127.1:8080/', 'file:///tmp/fixture']) {
+    expect((await start({ redirectUri })).status, redirectUri).toBe(400)
+  }
+  const localhost = await (await start({ redirectUri: 'http://localhost:59321/callback' })).json()
+  const callback = await (await call('/api/auth/device/approve', { requestId: localhost.requestId })).json()
+  expect(new URL(callback.redirectUrl).searchParams.get('code')).toBe(callback.code)
+  const other = store.startDevice('Phone', codeChallenge, 'http://127.0.0.1:59321/callback')
+  expect(store.deviceRequest(other.requestId).redirectUri).toBe('http://127.0.0.1:59321/callback')
+  expect(() => store.startDevice('', codeChallenge)).toThrow()
+  expect(() => store.startDevice('Phone', 'invalid')).toThrow()
+  expect(() => store.startDevice('Phone', codeChallenge, undefined, { invalid: true })).toThrow()
+})
+
+it('expires sign-in requests and codes at the HTTP endpoints and budgets start and exchange separately', async () => {
+  await setup()
+  const start = () => call('/api/auth/device/start', { name: 'Phone', codeChallenge })
+  const approve = (requestId: string) => call('/api/auth/device/approve', { requestId })
+  const first = await (await start()).json()
+  db.prepare('UPDATE auth_device_codes SET expires = 0 WHERE id = ?').run(first.requestId)
+  expect((await call('/api/auth/device/request/' + first.requestId)).status).toBe(404)
+  expect((await approve(first.requestId)).status).toBe(404)
+  const second = await (await start()).json()
+  const approval = await (await approve(second.requestId)).json()
+  expect(approval).toEqual({ code: expect.any(String) })
+  db.prepare('UPDATE auth_device_codes SET expires = 0 WHERE id = ?').run(second.requestId)
+  cookies.clear()
+  const exchange = () => call('/api/auth/device/exchange', { code: approval.code, codeVerifier })
+  for (let i = 0; i < 10; i++) expect((await exchange()).status).toBe(400)
+  const limited = await exchange()
+  expect(limited.status).toBe(429)
+  expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0)
+  for (let i = 0; i < 8; i++) expect((await start()).status).toBe(200)
+  expect((await start()).status).toBe(429)
+})
+
+it('revokes an individual session, immediately closes its stream and clears the current session cookie', async () => {
+  await setup()
+  const current = cookies.get('paper_session')!
+  const other = store.newSession('', 'Other browser')
+  const remove = (id: string) => call('/api/auth/sessions/' + id, undefined, 'DELETE')
+  const id = store.session(other)!.id
+  const stream = await call('/api/stream', undefined, 'GET', { cookie: 'paper_session=' + other })
+  const reader = stream.body!.getReader()
+  expect((await reader.read()).done).toBe(false)
+  expect((await remove(id)).status).toBe(200)
+  expect(activeStreams[0].writableEnded).toBe(true)
+  expect((await reader.read()).done).toBe(true)
+  expect(store.session(other)).toBeUndefined()
+  expect(store.session(current)).toBeDefined()
+  const removed = await remove(store.session(current)!.id)
+  expect(removed.status).toBe(200)
+  expect(removed.headers.get('set-cookie')).toMatch(/^paper_session=;/)
+  expect((await call('/api/private')).status).toBe(401)
+  expect((await remove(id)).status).toBe(401)
 })
 it('sets Secure for HTTPS and trusts forwarding addresses only for an explicit hop count', async () => {
   const app = express(); app.set('trust proxy', trustedProxyHops('1'))

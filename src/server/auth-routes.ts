@@ -22,10 +22,12 @@ export function trustedProxyHops(value = process.env.PAPER_TRUST_PROXY_HOPS || '
 export const PUBLIC_AUTH_ROUTES = [
   'GET /api/auth/status', 'POST /api/auth/setup', 'POST /api/auth/login',
   'POST /api/auth/passkeys/options', 'POST /api/auth/passkeys/verify',
+  'POST /api/auth/device/start', 'POST /api/auth/device/exchange',
 ]
-export function routeAccess(method: string, pathname: string, feedIconsEnabled = false): 'public' | 'token' | 'session' | 'app' {
+export function routeAccess(method: string, pathname: string, feedIconsEnabled = false): 'public' | 'token' | 'session' | 'app' | 'session-or-bearer' {
   if (greaderPath(pathname)) {
     try { if (!/(?:^|[\/\\])\.\.?(?:[\/\\]|$)/.test(decodeURIComponent(pathname))) return 'app' } catch { /* Malformed paths retain the session gate. */ }
+    return 'session'
   }
   const read = method === 'GET' || method === 'HEAD'
   if (read && feedIconsEnabled && feedIconPath(pathname)) return 'public'
@@ -36,20 +38,32 @@ export function routeAccess(method: string, pathname: string, feedIconsEnabled =
     || ['/sw.js', '/offline-assets.json', '/manifest.webmanifest', '/favicon.svg', '/brand/paper-logo.svg', '/brand/paper-logo-light.svg', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-maskable-192.png', '/icons/icon-maskable-512.png', '/icons/icon-monochrome.svg', '/apple-touch-icon.png', '/favicon.ico', '/favicon-16x16.png', '/favicon-32x32.png'].includes(pathname))) return 'public'
   if (method === 'POST' && /^\/api\/internal\/briefings\/(?:generate|[^/]+\/(?:render|delivered))$/.test(pathname)) return 'token'
   if (['GET', 'HEAD', 'POST'].includes(method) && /^\/briefings\/[^/]+\/confirm$/.test(pathname)) return 'token'
+  if (pathname === '/api/settings/reading' || (pathname.startsWith('/api/')
+    && !/^\/api\/(?:auth|internal|settings|feed-overrides)(?:\/|$)/.test(pathname))) return 'session-or-bearer'
   return 'session'
 }
 export function authGate(store: AuthStore, connections = new AuthConnections(store), feedIconsEnabled = false) {
   return (request: Request, response: Response, next: NextFunction) => {
-    if (routeAccess(request.method, request.path, feedIconsEnabled) !== 'session') return next()
+    const access = routeAccess(request.method, request.path, feedIconsEnabled)
+    if (access !== 'session' && access !== 'session-or-bearer') return next()
     const enabled = store.enabled(), token = cookie(request)
     if (enabled) response.set('Cache-Control', 'no-store')
     if (enabled && !store.session(token, true)) {
+      const bearer = access === 'session-or-bearer' && /^Bearer +([^\s]+)$/i.exec(request.header('authorization') || '')?.[1]
+      if (bearer && store.checkBearer(bearer, true)) {
+        if (connections.registerBearer(bearer, response)) next()
+        return
+      }
       if (/^\/api(?:\/|$)/i.test(request.path) || !['GET', 'HEAD'].includes(request.method)) return response.status(401).json({ error: 'Sign in to Paper.', code: 'login-required' })
-      return response.redirect(303, request.path === '/subscribe' ? `/login?returnTo=${encodeURIComponent(request.originalUrl)}` : '/login')
+      return response.redirect(303, request.path === '/subscribe' || /^\/authorize\/?$/i.test(request.path)
+        ? `/login?returnTo=${encodeURIComponent(request.originalUrl)}` : '/login')
     }
     // Register every protected response, including files and handlers that wait
     // before sending headers. Streaming handlers also register at their source.
-    if (connections.register(token, response)) next()
+    if (connections.register(token, response)) {
+      if (request.method === 'DELETE' && /^\/api\/auth\//i.test(request.path)) response.once('finish', () => connections.check())
+      next()
+    }
   }
 }
 export function authRoutes(store: AuthStore, publicUrl: string, reader?: GreaderAuth, setup?: 'freshrss' | 'miniflux') {
@@ -110,18 +124,41 @@ export function authRoutes(store: AuthStore, publicUrl: string, reader?: Greader
     })
     session(req, res, revision)
   })
+  router.post('/device/start', (req, res) => {
+    requireTransport()
+    store.limitChallengeIssuance(req.ip || '', 'device-start')
+    res.json(store.startDevice(req.body?.name, req.body?.codeChallenge, req.body?.redirectUri, req.body?.state))
+  })
+  router.post('/device/exchange', (req, res) => {
+    requireTransport()
+    store.limitChallengeIssuance(req.ip || '', 'device-exchange')
+    res.json(store.exchangeDevice(req.body?.code, req.body?.codeVerifier))
+  })
   // Enforce a session here even while login is off. The outer gate preserves
   // legacy access to ordinary reader routes when no owner exists.
   router.use((req, _res, next) => { store.requireSession(cookie(req)); next() })
+  router.get('/device/request/:id', (req, res) => res.json(store.deviceRequest(req.params.id)))
+  router.post('/device/approve', (req, res) => {
+    requireTransport()
+    res.json(store.approveDevice(typeof req.body?.requestId === 'string' ? req.body.requestId : '', cookie(req)))
+  })
   router.get('/access', (req, res) => res.json({ username: store.owner()!.username, passwordEnabled: !!store.owner()!.password_enabled,
     passkeys: store.passkeys().map(({ id, name, created, used }) => ({ id, name, created, used })),
-    sessions: store.sessions().map(item => ({ ...item, current: item.id === store.session(cookie(req))?.id })), apps: store.apps() }))
+    sessions: store.sessions().map(item => ({ ...item, current: item.id === store.session(cookie(req))?.id })), apps: store.apps('all') }))
   router.post('/reader', (req, res) => {
     if (!reader || typeof req.body?.enabled !== 'boolean') throw new AuthError('Choose whether reader apps are enabled.')
     reader.configure(req.body.enabled, req.body.username || store.owner()!.username); res.json(reader.status())
   })
   router.post('/logout', (req, res) => { res.locals.authSessionChange = true; store.logout(cookie(req)); res.clearCookie(sessionCookie, cookieOptions).json({ ok: true }) })
   router.post('/sessions/sign-out-others', (req, res) => { store.signOutOthers(cookie(req)); res.json({ ok: true }) })
+  router.delete('/sessions/:id', (req, res) => {
+    if (store.session(cookie(req))?.id === req.params.id) {
+      res.locals.authSessionChange = true
+      res.clearCookie(sessionCookie, cookieOptions)
+    }
+    store.revokeSession(req.params.id)
+    res.json({ ok: true })
+  })
   router.post('/password', async (req, res) => {
     res.locals.authSessionChange = true
     const revision = await store.changePassword(cookie(req), req.body?.username, req.body?.password)
@@ -156,8 +193,11 @@ export function authRoutes(store: AuthStore, publicUrl: string, reader?: Greader
   })
   router.delete('/passkeys/:id', (req, res) => { store.removePasskey(String(req.params.id)); res.json({ ok: true }) })
   router.post('/apps', async (req, res) => {
-    if (req.body?.scope !== 'reader-sync') throw new AuthError('Choose the reader-sync scope.')
-    res.json(await store.createApp(req.body?.name, cookie(req), req.body?.articleLabels === true))
+    const scope = req.body?.scope
+    if (scope !== 'reader-sync' && scope !== 'paper-app') throw new AuthError('Choose an app scope.')
+    if (scope === 'paper-app') requireTransport()
+    const app = await store.createApp(req.body?.name, cookie(req), { scope, articleLabels: req.body?.articleLabels === true })
+    res.json(scope === 'paper-app' ? { id: app.id, token: app.password } : app)
   })
   router.delete('/apps', (_req, res) => { store.revokeAllApps(); res.json({ ok: true }) })
   router.delete('/apps/:id', (req, res) => { store.revokeApp(String(req.params.id)); res.json({ ok: true }) })
