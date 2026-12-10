@@ -69,6 +69,7 @@ struct LibraryScreen: View {
         .background(theme.bg.ignoresSafeArea())
         .onChange(of: stream) {
             stories.search = ""
+            stories.searchPresented = false
             stories.selection = nil
             compactColumn = .content
             if width < 900 { columnVisibility = .doubleColumn }

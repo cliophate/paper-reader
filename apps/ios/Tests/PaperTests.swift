@@ -153,9 +153,11 @@ final class PaperTests: XCTestCase {
         XCTAssertEqual(defaults.lineHeight, 1.72)
 
         let preferences = try JSONDecoder().decode(ReadingPreferences.self, from: Data(
-            #"{"values":{"size":{"value":"large"},"spacing":{"value":"spacious"},"font":{"value":"source"}}}"#.utf8
+            #"{"values":{"size":{"value":"large"},"spacing":{"value":"spacious"},"width":{"value":"narrow"},"font":{"value":"source"}}}"#.utf8
         ))
         XCTAssertEqual(preferences.baseSize, 21)
+        XCTAssertEqual(preferences.measure, 60)
+        XCTAssertTrue(ReaderTemplate.render(article.entry, theme: .light, measure: preferences.measure).contains("max-width: 60ch;"))
         let html = ReaderTemplate.render(article.entry, theme: .black, fontSize: larger, lineHeight: preferences.lineHeight)
         XCTAssertTrue(html.contains("font-size: \(larger)px;"))
         XCTAssertTrue(html.contains("font: 1rem/1.88 Literata, Georgia, serif;"))

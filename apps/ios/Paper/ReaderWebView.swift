@@ -36,16 +36,18 @@ struct ReaderWebView: UIViewRepresentable {
         let palette = UIColor(theme.readerBackground)
         let fontSize = ReaderTemplate.fontSize(for: preferences.baseSize, typeSize: typeSize)
         let lineHeight = preferences.lineHeight
+        let measure = preferences.measure
         guard coordinator.palette != palette || coordinator.fontSize != fontSize ||
-              coordinator.lineHeight != lineHeight else { return }
+              coordinator.lineHeight != lineHeight || coordinator.measure != measure else { return }
         coordinator.palette = palette
         coordinator.fontSize = fontSize
         coordinator.lineHeight = lineHeight
+        coordinator.measure = measure
         view.backgroundColor = palette
         view.scrollView.backgroundColor = palette
         view.scrollView.indicatorStyle = theme.isDark ? .white : .black
         coordinator.render(
-            ReaderTemplate.render(article, theme: theme, fontSize: fontSize, lineHeight: lineHeight), in: view
+            ReaderTemplate.render(article, theme: theme, fontSize: fontSize, lineHeight: lineHeight, measure: measure), in: view
         )
     }
 
@@ -55,6 +57,7 @@ struct ReaderWebView: UIViewRepresentable {
         var palette: UIColor?
         var fontSize: CGFloat?
         var lineHeight: Double?
+        var measure: Int?
 
         private var documentURL: URL?
         private var document = Data()

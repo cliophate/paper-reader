@@ -157,6 +157,15 @@ struct ReadingPreferences: Decodable {
         }
     }
 
+    /// Reader measure in ch, matching the web reader's narrow, standard and wide widths.
+    var measure: Int {
+        switch values["width"]?.value {
+        case "narrow": 60
+        case "wide": 78
+        default: 68
+        }
+    }
+
     var lineHeight: Double {
         switch values["spacing"]?.value {
         case "compact": 1.55

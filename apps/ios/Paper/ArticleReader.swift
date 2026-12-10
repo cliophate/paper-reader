@@ -5,7 +5,7 @@ struct ArticleReader: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var narrowReader = false
+    @State private var narrowReader = true
     @State private var article: Article?
     @State private var issue: String?
     @State private var retry = 0
@@ -72,7 +72,7 @@ struct ArticleReader: View {
                 }
                 .keyboardShortcut(shortcut("s"))
                 .disabled(updating)
-                if narrowWindow || narrowReader || horizontalSizeClass == .compact {
+                if narrowReader || horizontalSizeClass == .compact {
                     Menu("More", systemImage: "ellipsis.circle") { articleActions }
                 } else {
                     articleActions

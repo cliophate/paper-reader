@@ -18,11 +18,12 @@ struct StoryList: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
                 }
+                .focusEffectDisabled()
                 .listRowInsets(.init())
                 .listRowSeparatorTint(theme.line)
                 .listRowBackground(rowBackground(selected: stories.selection == entry.id))
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                    Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "circle.fill" : "checkmark") {
+                    Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "envelope.badge" : "envelope.open") {
                         Task { await update(entry, operation: entry.read ? .unread : .read) }
                     }
                     .tint(PaperTheme.readAction)

@@ -15,7 +15,7 @@ enum ReaderTemplate {
     }
 
     static func render(
-        _ article: Article, theme: PaperTheme, fontSize: CGFloat = 19, lineHeight: Double = 1.72
+        _ article: Article, theme: PaperTheme, fontSize: CGFloat = 19, lineHeight: Double = 1.72, measure: Int = 68
     ) -> String {
         let entry = article.summary
         let nonce = UUID().uuidString
@@ -62,14 +62,14 @@ enum ReaderTemplate {
             main {
               box-sizing: content-box;
               margin-inline: auto;
-              max-width: 68ch;
+              max-width: \(measure)ch;
               padding: clamp(24px, 5vw, 56px) clamp(20px, 5vw, 56px) 64px;
               overflow-wrap: anywhere;
               font: 1rem/\(lineHeight) Literata, Georgia, serif;
             }
             header { padding-bottom: 20px; margin-bottom: 24px; border-bottom: 1px solid var(--rule); }
             header h1 { font-size: clamp(1.47rem, calc(5.2vw * \(fontSize / 19)), 2.21rem); line-height: 1.17; letter-spacing: -.025em; margin: 8px 0 12px; }
-            .feed, .metadata, .labels { font: 13px/1.5 Inter, system-ui, sans-serif; color: var(--muted); }
+            .feed, .metadata, .labels { font: max(13px, .68rem)/1.5 Inter, system-ui, sans-serif; color: var(--muted); }
             .feed { margin: 0; }
             .metadata, .labels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
             .labels { list-style: none; padding: 0; margin-top: 12px; gap: 6px; }
@@ -96,7 +96,7 @@ enum ReaderTemplate {
             code { font-size: .85em; padding: .1em .3em; }
             pre code { background: none; border: 0; padding: 0; }
             table { border-collapse: collapse; }
-            th, td { padding: .45em .7em; border-bottom: 1px solid var(--rule); text-align: start; }
+            th, td { overflow-wrap: normal; padding: .45em .7em; border-bottom: 1px solid var(--rule); text-align: start; }
             hr { border: 0; border-top: 1px solid var(--rule); }
           </style>
         </head>
