@@ -1,15 +1,118 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { AuthError, AuthStore, ABSOLUTE_MS, IDLE_MS, SETUP_MS, digest } from '../src/server/auth-store'
-import { migrateAuth } from '../src/server/auth-schema'
-import { migrateArticleLabels } from '../src/server/greader-schema'
+import { APP_TOKENS_VERSION, migrateAppTokens, migrateAuth } from '../src/server/auth-schema'
+import { PaperDatabase } from '../src/server/db'
 import { modelEnvironment } from '../src/server/model-process'
 
 let db: DatabaseSync, store: AuthStore, now: number
 const password = 'a synthetic owner password'
-beforeEach(() => { now = 1_800_000_000_000; db = new DatabaseSync(':memory:'); migrateAuth(db); migrateArticleLabels(db); store = new AuthStore(db, () => now) })
+beforeEach(() => {
+  now = 1_800_000_000_000
+  db = new DatabaseSync(':memory:')
+  migrateAuth(db)
+  db.exec('ALTER TABLE auth_apps ADD COLUMN article_labels INTEGER NOT NULL DEFAULT 0')
+  migrateAppTokens(db)
+  store = new AuthStore(db, () => now)
+})
 afterEach(() => db.close())
 const setup = async () => { const code = store.setupCode(); await store.setup(code, 'owner', password); return store.newSession('', 'test browser') }
+
+it('backs up v34 and preserves all Reader credential fields during the v35 upgrade', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-app-migration-'))
+  const file = path.join(directory, 'paper.sqlite')
+  try {
+    const initialized = new PaperDatabase(file)
+    await initialized.auth.setup(initialized.auth.setupCode(), 'owner', password)
+    const session = initialized.auth.newSession('', 'migration fixture')
+    const live = await initialized.auth.createApp('Reader', session, true)
+    const revoked = await initialized.auth.createApp('Old reader', session)
+    initialized.auth.revokeApp(revoked.id)
+    await initialized.auth.checkApp('owner', live.password, 'fixture')
+    initialized.close()
+
+    const previous = new DatabaseSync(file)
+    const rows = previous.prepare('SELECT * FROM auth_apps ORDER BY id').all()
+    previous.exec(`
+      ALTER TABLE auth_apps RENAME TO current_auth_apps;
+      CREATE TABLE auth_apps (id TEXT PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL CHECK(scope = 'reader-sync'),
+        hash TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, used INTEGER, revoked INTEGER,
+        article_labels INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO auth_apps SELECT * FROM current_auth_apps;
+      DROP TABLE current_auth_apps;
+      DROP TABLE auth_device_codes;
+      PRAGMA user_version = 34;
+    `)
+    previous.close()
+
+    const upgraded = new PaperDatabase(file)
+    try {
+      const sql = upgraded.greaderDatabase
+      expect(sql.prepare('PRAGMA user_version').get()?.user_version).toBe(APP_TOKENS_VERSION)
+      expect(sql.prepare('SELECT * FROM auth_apps ORDER BY id').all()).toEqual(rows)
+      const backup = new DatabaseSync(file + '.before-app-tokens-v35', { readOnly: true })
+      try {
+        expect(backup.prepare('PRAGMA user_version').get()?.user_version).toBe(34)
+        expect(backup.prepare('SELECT * FROM auth_apps ORDER BY id').all()).toEqual(rows)
+      } finally { backup.close() }
+      await expect(upgraded.auth.checkApp('owner', live.password, 'fixture')).resolves.toMatchObject({ scope: 'reader-sync', articleLabels: true })
+      await expect(upgraded.auth.checkApp('owner', revoked.password, 'fixture')).rejects.toMatchObject({ status: 401 })
+      const app = await upgraded.auth.createApp('Paper', session, { scope: 'paper-app' })
+      expect(upgraded.auth.checkBearer(app.password)).toBe(true)
+    } finally { upgraded.close() }
+  } finally { fs.rmSync(directory, { recursive: true, force: true }) }
+})
+
+it('hashes Bearer credentials with SHA-256 and throttles use updates', async () => {
+  await expect(store.createApp('Paper', null, { scope: 'paper-app' })).rejects.toMatchObject({ status: 403 })
+  const session = await setup()
+  const paper = await store.createApp('Paper', session, { scope: 'paper-app', articleLabels: true })
+  const reader = await store.createApp('Reader', session, true)
+  expect(db.prepare('SELECT hash FROM auth_apps WHERE id = ?').get(paper.id)?.hash).toBe(digest(paper.password))
+  expect(store.apps().map(app => app.id)).toEqual([reader.id])
+  expect(store.apps('paper-app')[0]).toMatchObject({ articleLabels: false, used: null })
+  expect(store.checkBearer(reader.password)).toBe(false)
+  expect(store.checkBearer(paper.id + '.' + 'z'.repeat(43))).toBe(false)
+  await expect(store.checkApp('owner', paper.password, 'fixture')).rejects.toMatchObject({ status: 401 })
+  expect(store.checkBearer(paper.password)).toBe(true)
+  expect(store.apps('paper-app')[0].used).toBeNull()
+  expect(store.checkBearer(paper.password, true)).toBe(true)
+  const firstUse = now
+  now += 59_999
+  expect(store.checkBearer(paper.password, true)).toBe(true)
+  expect(store.apps('paper-app')[0].used).toBe(firstUse)
+  now++
+  expect(store.checkBearer(paper.password, true)).toBe(true)
+  expect(store.apps('paper-app')[0].used).toBe(now)
+  store.revokeApp(paper.id)
+  expect(store.checkBearer(paper.password)).toBe(false)
+})
+
+it('expires pending requests and approved codes, and clears both on blanket revocation', async () => {
+  const session = await setup(), verifier = 'x'.repeat(43)
+  const challenge = createHash('sha256').update(verifier).digest('base64url')
+  const request = store.startDevice('Paper', challenge)
+  expect(request.expiresAt).toBe(now + 300_000)
+  now += 300_000
+  expect(() => store.deviceRequest(request.requestId)).toThrow(/expired/)
+  expect(() => store.approveDevice(request.requestId, session)).toThrow(/expired/)
+  const started = store.startDevice('Paper', challenge)
+  expect(db.prepare('SELECT id FROM auth_device_codes').all()).toEqual([{ id: started.requestId }])
+  const approval = store.approveDevice(started.requestId, session)
+  expect(db.prepare('SELECT code_hash FROM auth_device_codes').get()?.code_hash).toBe(digest(approval.code))
+  now += 120_000
+  expect(() => store.exchangeDevice(approval.code, verifier)).toThrow(/expired/)
+  const pending = store.startDevice('Paper', challenge)
+  const approved = store.startDevice('Paper', challenge)
+  const { code } = store.approveDevice(approved.requestId, session)
+  store.revokeAllApps()
+  expect(() => store.deviceRequest(pending.requestId)).toThrow(/expired/)
+  expect(() => store.exchangeDevice(code, verifier)).toThrow(/expired/)
+})
 
 describe('owner credentials', () => {
   it('starts off; issues expiring, replaceable, single-use setup codes with hashes only', async () => {

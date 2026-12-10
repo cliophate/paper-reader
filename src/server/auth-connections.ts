@@ -9,6 +9,10 @@ export class AuthConnections {
   private timer?: ReturnType<typeof setInterval>
   constructor(private store: AuthStore) {}
 
+  registerBearer(token: string, response: Response): boolean {
+    return this.register('', response, () => this.store.checkBearer(token))
+  }
+
   register(token: string, response: Response, appPermitted?: () => boolean): boolean {
     const existing = this.connections.get(response)
     if (existing) return existing()

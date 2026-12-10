@@ -226,6 +226,13 @@ arrivals or defers rules to keep each batch within 2 MiB. Each rule
 commits its hidden memberships and cursor together. Restart resumes from the
 last committed cursor.
 
+Schema v35 adds Paper app tokens and short-lived device sign-in requests.
+Paper saves `paper.sqlite.before-app-tokens-v35` before upgrading an existing
+database and preserves Reader sync passwords. To roll back, stop Paper and
+preserve the current data directory. In a separate copy, restore the backup as
+`paper.sqlite` without the newer WAL and SHM files, then start the v34 build
+against that copy.
+
 Use Node 24 or newer. From the repository root:
 
 ```sh

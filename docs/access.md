@@ -38,8 +38,8 @@ succeeds. Existing installations and authenticated proxies keep working.
 Set `PUBLIC_URL` to the browser's exact origin before setup. Remote login needs
 HTTPS. HTTP is allowed only for a loopback public URL.
 
-Access settings let you change the username and password, add named passkeys,
-remove passkeys, view sessions, sign out, and sign out other sessions. Passkeys
+Access settings let you change the username and password, manage passkeys,
+and sign out one session or all other sessions. Passkeys
 use the hostname and origin from `PUBLIC_URL`. They require user verification,
 such as a device PIN or fingerprint. Changing the hostname can make existing
 passkeys unusable. Keep a password or use server recovery before changing it.
@@ -51,11 +51,15 @@ and SameSite=Lax, with Secure set for an HTTPS `PUBLIC_URL`. Password changes
 sign out other sessions. Session IDs rotate at login and password changes.
 Paper stores hashes of passwords and session IDs, never their plaintext.
 
-Each app password has a name, the `reader-sync` scope, creation and last-used
-times, and revocation generations. Copy it when creating it. Paper shows it
-once and stores only a salted scrypt hash. Revoke one or all in Access settings.
-These credentials authorize the opt-in [Reader API](greader-api.md). They do
-not log in to the web app or grant access to Settings, AI or internal automation. Use one per client.
+Access settings show the scope, creation time and last use of each app
+credential. Copy the secret when creating it. Paper shows it once. Revoke one
+credential or all of them from the same page. Use one credential per app.
+
+- Paper stores a salted scrypt hash for each `reader-sync` password.
+  [Reader API setup](greader-api.md)
+- `paper-app` tokens authorize the library API on standalone, FreshRSS and
+  Miniflux when owner login is enabled. Send `Authorization: Bearer <token>`
+  with each request. Paper stores a SHA-256 hash.
 
 Five failed logins per username/IP or 30 across the installation in 15 minutes
 return HTTP 429 with `Retry-After`. Paper runs at most two password hash jobs
@@ -77,24 +81,46 @@ Copies already held on another offline device cannot be remotely erased.
 Lost access? Use the [container recovery commands](recovery.md#owner-login-recovery).
 Do not delete the reading database to reset login.
 
+### Native app sign-in
+
+Create a Paper app token in **Settings > Access**, or start sign-in from an app
+that supports Paper's browser approval flow. Browser approval also works with
+passkey-only owner login.
+
+1. The app generates a random PKCE verifier and posts its base64url SHA-256
+   challenge as `codeChallenge` with the app `name` to `/api/auth/device/start`.
+   It opens the returned `authorizeUrl` in the browser within five minutes.
+2. The owner signs in and approves the request. If the app supplied a
+   `redirectUri`, Paper appends the approval `code` and optional `state` to it.
+   Paper accepts app schemes such as `paper://` and loopback HTTP URLs with an
+   explicit port. For a loopback callback on Paper's hostname, the approval
+   page offers a copyable code to keep the owner cookie on Paper.
+3. The app posts `code` and `codeVerifier` to `/api/auth/device/exchange` within
+   two minutes. A successful exchange returns `id`, `name`, `scope` and `token`,
+   and consumes the code. Start and exchange each allow 10 requests per IP and
+   100 across the installation in five minutes.
+
 ### Route access
 
-The host and same-origin checks still run before authentication. With login
-on, all APIs and reader pages need an owner session except these routes:
+The host and same-origin checks run before authentication. Native clients can
+make API requests without browser origin headers. With owner login enabled,
+Paper checks route access as follows.
 
 | Access | Routes |
 | --- | --- |
-| Public | `GET /health`, `GET /api/auth/status`, `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/passkeys/options`, `POST /api/auth/passkeys/verify` |
+| Public | `GET /health`, `GET /api/auth/status`, `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/passkeys/options`, `POST /api/auth/passkeys/verify`, `POST /api/auth/device/start`, `POST /api/auth/device/exchange` |
 | Login shell | `GET /login`, built assets in `/assets/`, `/sw.js`, `/offline-assets.json`, `/manifest.webmanifest`, the favicon, app icons and the two Paper SVG logos |
 | Internal secret | `POST /api/internal/briefings/generate`, `POST /api/internal/briefings/:id/render`, `POST /api/internal/briefings/:id/delivered` |
 | Briefing token | `GET /briefings/:id/confirm`, `POST /briefings/:id/confirm` |
 | App password | `/api/greader.php` and slash-delimited descendants, with separate Auth and T checks |
-| Owner session | Every other route, including Access settings, all mounted API routers including retention, event streams and reader pages |
+| Owner session | Browser pages including `/authorize`, private files, access management under `/api/auth`, admin settings under `/api/settings`, feed overrides and private internal routes |
+| Owner session or Paper app token | Other library routes under `/api/`, including event streams, media and shared reading preferences under `/api/settings/reading` |
 
 GET routes also accept HEAD. Email confirmation routes validate their signed
 briefing token. Internal routes validate `x-paper-secret`. Neither bypass gives
 access to other routes. Unauthenticated APIs return JSON with HTTP 401; reader
-pages redirect to the login page. Open event streams stop after session revocation.
+pages redirect to the login page. Open event and media streams stop when
+their session or app credential is revoked.
 The full reviewed route inventory is in
 [the route classification fixture](../tests/fixtures/auth-route-classification.json).
 A test checks every declaration in `index.ts` and its mounted routers against it.

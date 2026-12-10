@@ -7,6 +7,8 @@ export const ABSOLUTE_MS = 30 * 86400_000
 export const SETUP_MS = 15 * 60_000
 const LIMIT_MS = 15 * 60_000
 const LIMIT_ROWS = 1000
+const DEVICE_REQUEST_MS = 300_000
+const DEVICE_CODE_MS = 120_000
 const secret = () => randomBytes(32).toString('base64url')
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 export class AuthError extends Error {
@@ -41,8 +43,22 @@ export function authText(value: unknown, kind: 'name' | 'username' | 'password')
 interface Owner { username: string; password_hash: string; password_enabled: number; user_id: string }
 // id is an independent display identifier, never the cookie or its hash.
 export interface Session { id: string; created: number; seen: number; agent: string }
-export interface AppCredential { id: string; name: string; scope: 'reader-sync'; articleLabels: boolean; generation: number; globalGeneration: number; created: number; used: number | null }
+export type AppScope = 'reader-sync' | 'paper-app'
+export interface AppCredential { id: string; name: string; scope: AppScope; articleLabels: boolean; generation: number; globalGeneration: number; created: number; used: number | null }
 export interface Passkey { id: string; name: string; public_key: Uint8Array; counter: number; transports: string; created: number; used: number | null }
+
+function deviceRedirect(value: unknown) {
+  if (value === undefined) return null
+  const invalid = new AuthError('Use an app callback or a loopback HTTP address.')
+  if (typeof value !== 'string' || value.length > 2048 || /[\s\\\x00-\x1f\x7f]/.test(value)
+    || !/^[a-z][a-z0-9+.-]*:\/\/[^/?#]/i.test(value)) throw invalid
+  const url = URL.parse(value)
+  if (!url || url.username || url.password) throw invalid
+  if (url.protocol === 'http:') {
+    if (!/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]{1,5}(?:[/?#]|$)/i.test(value)) throw invalid
+  } else if (['https:', 'javascript:', 'data:', 'file:', 'blob:', 'about:', 'view-source:', 'intent:', 'ftp:', 'ws:', 'wss:'].includes(url.protocol)) throw invalid
+  return url.href
+}
 
 export class AuthStore {
   constructor(private db: DatabaseSync, private now = Date.now) {}
@@ -128,6 +144,7 @@ export class AuthStore {
   private pruneSessions() { this.db.prepare('DELETE FROM auth_sessions WHERE created <= ? OR seen <= ?').run(this.now() - ABSOLUTE_MS, this.now() - IDLE_MS) }
   sessions() { this.pruneSessions(); return this.db.prepare('SELECT id, created, seen, agent FROM auth_sessions ORDER BY seen DESC').all() as unknown as Session[] }
   logout(token: string) { this.db.prepare('DELETE FROM auth_sessions WHERE hash = ?').run(digest(token)) }
+  revokeSession(id: string) { this.db.prepare('DELETE FROM auth_sessions WHERE id = ?').run(id) }
   signOutOthers(token: string) { this.requireSession(token); this.db.prepare('DELETE FROM auth_sessions WHERE hash != ?').run(digest(token)) }
   async changePassword(token: string, username: string, password: string) {
     this.requireSession(token)
@@ -172,15 +189,16 @@ export class AuthStore {
     const result = this.db.prepare('UPDATE auth_passkeys SET counter = ?, used = ? WHERE id = ? AND counter = ?').run(counter, this.now(), id, previousCounter)
     if (!result.changes) throw new AuthError('Could not sign in.', 401)
   }
-  limitChallengeIssuance(ip: string) {
+  limitChallengeIssuance(ip: string, purpose: 'passkey' | 'device-start' | 'device-exchange' = 'passkey') {
     // Successful issuance spends the budget too. No anonymous request can grow
     // the IP table beyond the global issuance budget, even behind a proxy.
     transaction(this.db, () => {
       this.db.prepare('DELETE FROM auth_limits WHERE expires <= ?').run(this.now())
-      const keys = ['challenge:global', `challenge:ip:${digest(ip)}`]
+      const pool = purpose === 'passkey' ? 'challenge' : purpose
+      const keys = [`${pool}:global`, `${pool}:ip:${digest(ip)}`]
       for (const [i, key] of keys.entries()) {
         const row = this.db.prepare('SELECT * FROM auth_limits WHERE key = ?').get(key)
-        if (row && Number(row.count) >= (i ? 10 : 100)) throw new AuthError('Too many passkey requests. Try again later.', 429, Math.max(1, Math.ceil((Number(row.expires) - this.now()) / 1000)))
+        if (row && Number(row.count) >= (i ? 10 : 100)) throw new AuthError(`Too many ${purpose === 'passkey' ? 'passkey' : 'device sign-in'} requests. Try again later.`, 429, Math.max(1, Math.ceil((Number(row.expires) - this.now()) / 1000)))
       }
       for (const key of keys) this.db.prepare('INSERT INTO auth_limits VALUES(?, 1, ?) ON CONFLICT(key) DO UPDATE SET count = count + 1').run(key, this.now() + 300_000)
     })
@@ -207,23 +225,107 @@ export class AuthStore {
     if (purpose === 'register') this.requireSession(token)
     return { challenge: String(row.challenge), revision: Number(row.revision) }
   }
-  apps(): AppCredential[] { return this.db.prepare('SELECT id, name, scope, generation, created, used, article_labels AS articleLabels FROM auth_apps WHERE revoked IS NULL ORDER BY created').all().map(row => ({ ...row, articleLabels: Boolean(row.articleLabels), globalGeneration: this.generation() })) as unknown as AppCredential[] }
-  async createApp(name: string, token: string | null, articleLabels = false) {
+  startDevice(name: unknown, codeChallenge: unknown, redirectUri?: unknown, state?: unknown) {
+    const appName = authText(name, 'name')
+    if (typeof codeChallenge !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) throw new AuthError('Send a valid PKCE challenge.')
+    if (state !== undefined && (typeof state !== 'string' || state.length > 1024 || /[\x00-\x1f\x7f]/.test(state))) throw new AuthError('Send a valid device sign-in state.')
+    const redirect = deviceRedirect(redirectUri)
+    return transaction(this.db, () => {
+      if (!this.enabled()) throw new AuthError('Enable owner login before connecting an app.', 403)
+      const now = this.now(), revision = this.revision(), requestId = randomUUID(), expiresAt = now + DEVICE_REQUEST_MS
+      this.db.prepare('DELETE FROM auth_device_codes WHERE expires <= ? OR revision != ?').run(now, revision)
+      if (Number(this.db.prepare('SELECT count(*) AS count FROM auth_device_codes').get()!.count) >= 100) {
+        throw new AuthError('Too many device sign-in requests. Try again later.', 429, 300)
+      }
+      this.db.prepare('INSERT INTO auth_device_codes VALUES(?, ?, ?, ?, ?, NULL, ?, ?)')
+        .run(requestId, appName, codeChallenge, redirect, state ?? null, expiresAt, revision)
+      return { requestId, authorizeUrl: `/authorize?request=${requestId}`, expiresAt }
+    })
+  }
+  private pendingDevice(id: string) {
+    return this.db.prepare('SELECT name, redirect_uri, state, expires FROM auth_device_codes WHERE id = ? AND code_hash IS NULL AND expires > ? AND revision = ?')
+      .get(id, this.now(), this.revision())
+  }
+  deviceRequest(id: string) {
+    const row = this.pendingDevice(id)
+    if (!row) throw new AuthError('This sign-in request has expired or was already approved.', 404)
+    return { id, name: String(row.name), redirectUri: row.redirect_uri as string | null, expiresAt: Number(row.expires) }
+  }
+  approveDevice(id: string, token: string) {
+    return transaction(this.db, () => {
+      this.requireSession(token)
+      const row = this.pendingDevice(id)
+      if (!row) throw new AuthError('This sign-in request has expired or was already approved.', 404)
+      const code = secret()
+      this.db.prepare('UPDATE auth_device_codes SET code_hash = ?, expires = ? WHERE id = ?')
+        .run(digest(code), this.now() + DEVICE_CODE_MS, id)
+      if (!row.redirect_uri) return { code }
+      const redirect = new URL(String(row.redirect_uri))
+      redirect.searchParams.set('code', code)
+      if (row.state !== null) redirect.searchParams.set('state', String(row.state))
+      return { code, redirectUrl: redirect.href }
+    })
+  }
+  exchangeDevice(code: unknown, codeVerifier: unknown) {
+    if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(code)
+      || typeof codeVerifier !== 'string' || !/^[A-Za-z0-9._~-]{43,128}$/.test(codeVerifier)) throw new AuthError('Send a valid device code and PKCE verifier.')
+    return transaction(this.db, () => {
+      const row = this.db.prepare('DELETE FROM auth_device_codes WHERE code_hash = ? AND expires > ? AND revision = ? RETURNING name, code_challenge')
+        .get(digest(code), this.now(), this.revision())
+      const actual = createHash('sha256').update(codeVerifier).digest('base64url')
+      const expected = String(row?.code_challenge ?? '')
+      if (!row || !this.enabled() || actual.length !== expected.length || !timingSafeEqual(Buffer.from(actual), Buffer.from(expected))) {
+        throw new AuthError('The device code or verifier is invalid or expired.')
+      }
+      const name = String(row.name), id = randomUUID(), token = `${id}.${secret()}`
+      this.insertApp(id, name, 'paper-app', digest(token), false)
+      return { id, name, scope: 'paper-app' as const, token }
+    })
+  }
+  // Reader API and CLI callers use the default scope.
+  apps(scope: AppScope | 'all' = 'reader-sync'): AppCredential[] {
+    const globalGeneration = this.generation()
+    return this.db.prepare("SELECT id, name, scope, generation, created, used, article_labels AS articleLabels FROM auth_apps WHERE revoked IS NULL AND (scope = ? OR ? = 'all') ORDER BY created")
+      .all(scope, scope).map(row => ({ ...row, articleLabels: Boolean(row.articleLabels), globalGeneration })) as unknown as AppCredential[]
+  }
+  private insertApp(id: string, name: string, scope: AppScope, hash: string, articleLabels: boolean) {
+    if (Number(this.db.prepare('SELECT count(*) AS count FROM auth_apps WHERE revoked IS NULL').get()!.count) >= 100) throw new AuthError('Revoke an app credential before adding another.')
+    this.db.prepare('INSERT INTO auth_apps(id, name, scope, hash, created, article_labels) VALUES(?, ?, ?, ?, ?, ?)')
+      .run(id, name, scope, hash, this.now(), Number(scope === 'reader-sync' && articleLabels))
+  }
+  async createApp(name: string, token: string | null, options: boolean | { scope: AppScope; articleLabels?: boolean } = false) {
     name = authText(name, 'name'); if (token !== null) this.requireSession(token)
+    const { scope, articleLabels = false } = typeof options === 'boolean' ? { scope: 'reader-sync' as const, articleLabels: options } : options
+    if (scope === 'paper-app' && !this.enabled()) throw new AuthError('Enable owner login before connecting an app.', 403)
     const revision = this.revision(), generation = this.generation()
-    const id = randomUUID(), password = `${id}.${secret()}`, hash = await hashPassword(password)
+    const id = randomUUID(), password = `${id}.${secret()}`
+    const hash = scope === 'paper-app' ? digest(password) : await hashPassword(password)
     transaction(this.db, () => {
       this.assertRevision(revision); if (token !== null) this.requireSession(token)
       if (generation !== this.generation()) throw new AuthError('Access settings changed. Try again.', 409)
-      if (this.apps().length >= 100) throw new AuthError('Revoke an app password before adding another.')
-      this.db.prepare("INSERT INTO auth_apps(id, name, scope, hash, created, article_labels) VALUES(?, ?, 'reader-sync', ?, ?, ?)").run(id, name, hash, this.now(), Number(articleLabels))
+      this.insertApp(id, name, scope, hash, articleLabels)
     })
     return { id, password }
+  }
+  checkBearer(token: string, touch = false) {
+    if (!/^[a-f0-9-]{36}\.[A-Za-z0-9_-]{43}$/.test(token)) return false
+    const id = token.slice(0, 36)
+    const row = this.db.prepare("SELECT hash, used FROM auth_apps WHERE id = ? AND scope = 'paper-app' AND revoked IS NULL AND EXISTS (SELECT 1 FROM auth_owner WHERE id = 1)").get(id)
+    const hash = Buffer.from(String(row?.hash ?? ''), 'hex')
+    if (!row || hash.length !== 32 || !timingSafeEqual(Buffer.from(digest(token), 'hex'), hash)) return false
+    if (touch) {
+      const now = this.now()
+      if (row.used === null || Number(row.used) <= now - 60_000) {
+        this.db.prepare('UPDATE auth_apps SET used = ? WHERE id = ? AND revoked IS NULL AND (used IS NULL OR used <= ?)')
+          .run(now, id, now - 60_000)
+      }
+    }
+    return true
   }
   // Reader API credentials only. This never creates an owner session.
   async checkApp(username: string, password: string, ip: string, apiUsername?: string): Promise<AppCredential> {
     return this.attempt(username, ip, async () => {
-      const row = this.db.prepare('SELECT * FROM auth_apps WHERE id = ? AND revoked IS NULL').get(password.slice(0, 36))
+      const row = this.db.prepare("SELECT * FROM auth_apps WHERE id = ? AND scope = 'reader-sync' AND revoked IS NULL").get(password.slice(0, 36))
       const generation = this.generation(), revision = this.revision()
       const valid = await verifyPassword(password.slice(0, 1024), row ? String(row.hash) : undefined)
       return transaction(this.db, () => {
@@ -238,7 +340,7 @@ export class AuthStore {
   revokeAllApps() {
     transaction(this.db, () => {
       this.db.prepare("UPDATE auth_apps SET revoked = ?, hash = '', generation = generation + 1 WHERE revoked IS NULL").run(this.now())
-      this.db.exec('UPDATE auth_meta SET generation = generation + 1')
+      this.db.exec('UPDATE auth_meta SET generation = generation + 1; DELETE FROM auth_device_codes')
     })
   }
   async recover(action: 'reset-password' | 'remove-passkeys' | 'revoke-all' | 'disable', password?: string) {
