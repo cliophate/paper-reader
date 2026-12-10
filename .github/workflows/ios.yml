@@ -32,8 +32,11 @@ jobs:
       - name: Generate the Xcode project
         run: |
           xcodebuild -version
-          brew install xcodegen
-          xcodegen generate
+          generator="$RUNNER_TEMP/xcodegen.zip"
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip -o "$generator"
+          printf '%s  %s\n' ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53 "$generator" | shasum -a 256 -c -
+          unzip -q "$generator" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
       - name: Test on an iPad mini
         timeout-minutes: 8
         run: |
