@@ -57,7 +57,7 @@ it('accepts only reading keys and their defined values', () => {
   expect(validReadingWrite(edit('a', 1, { width: 'narrow', 'fullText:feed/a': 'never', 'learned:feed/a': 'on' }))).toBe(true)
 })
 
-it.each(['newsreader', 'source-serif-4', 'atkinson', 'opendyslexic'])('accepts %s as a reader font', font => {
+it.each(['newsreader', 'source-serif-4', 'alegreya', 'atkinson', 'opendyslexic'])('accepts %s as a reader font', font => {
   expect(validReadingWrite(edit('a', 1, { font }))).toBe(true)
 })
 

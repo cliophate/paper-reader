@@ -10,6 +10,7 @@ export const readerFontLabels: Record<ReaderFont, string> = {
   literata: 'Literata',
   newsreader: 'Newsreader',
   'source-serif-4': 'Source Serif 4',
+  alegreya: 'Alegreya',
   atkinson: 'Atkinson Hyperlegible Next',
   source: 'Source Sans 3',
   opendyslexic: 'OpenDyslexic',

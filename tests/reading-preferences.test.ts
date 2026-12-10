@@ -130,7 +130,7 @@ it('syncs each new reader font through the revisioned store', async () => {
   try {
     const tab = browser()
     await vi.waitFor(() => expect(tab.getSnapshot().hasSnapshot).toBe(true))
-    for (const [index, font] of ['newsreader', 'source-serif-4', 'atkinson', 'opendyslexic'].entries()) {
+    for (const [index, font] of ['newsreader', 'source-serif-4', 'alegreya', 'atkinson', 'opendyslexic'].entries()) {
       await tab.set('font', font)
       expect(tab.value('font')).toBe(font)
       expect(store.snapshot().values.font).toMatchObject({ value: font, revision: index + 1 })

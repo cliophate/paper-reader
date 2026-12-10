@@ -29,6 +29,7 @@ their Open Font License texts. Copies of the distributed notices follow.
 | @csstools/css-syntax-patches-for-csstree | 1.1.12 | MIT-0 | [LICENSE.md](licenses/npm/@csstools__css-syntax-patches-for-csstree/LICENSE.md) |
 | @csstools/css-tokenizer | 4.0.0 | MIT | [LICENSE.md](licenses/npm/@csstools__css-tokenizer/LICENSE.md) |
 | @exodus/bytes | 1.15.1 | MIT | [LICENSE](licenses/npm/@exodus__bytes/LICENSE) |
+| @fontsource-variable/alegreya | 5.3.1 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__alegreya/LICENSE) |
 | @fontsource-variable/atkinson-hyperlegible-next | 5.3.1 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__atkinson-hyperlegible-next/LICENSE) |
 | @fontsource-variable/jetbrains-mono | 5.3.0 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__jetbrains-mono/LICENSE) |
 | @fontsource-variable/literata | 5.3.0 | OFL-1.1 | [LICENSE](licenses/npm/@fontsource-variable__literata/LICENSE) |

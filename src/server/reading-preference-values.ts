@@ -1,6 +1,6 @@
 // Used by both the reader and the HTTP endpoint. The first choice is the default.
 export const readingChoices = {
-  font: ['literata', 'newsreader', 'source-serif-4', 'atkinson', 'source', 'opendyslexic'],
+  font: ['literata', 'newsreader', 'source-serif-4', 'alegreya', 'atkinson', 'source', 'opendyslexic'],
   spacing: ['comfortable', 'compact', 'spacious'],
   width: ['standard', 'narrow', 'wide'],
   markRead: ['automatic', 'manual'],
