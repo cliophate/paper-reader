@@ -14,6 +14,10 @@ export interface ArticleEdgeState {
   ready: boolean
 }
 
+export function isInsideSwipeArea(x: number, viewportWidth: number): boolean {
+  return x >= 24 && x <= viewportWidth - 24
+}
+
 export function swipeDirection(
   start: GesturePoint,
   end: GesturePoint,

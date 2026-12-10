@@ -38,7 +38,7 @@ import { duplicateFeedGroups, feedMatchesAge, type FeedFilter } from './feedFilt
 import { recordFullTextSuccess } from './fullTextPreferences'
 import { movementDirection } from './keyboard'
 import { readReaderLocation, readerLocationUrl, resolveReaderLocation, type ReaderLinks, type MobilePane, type ReaderLocation } from './location'
-import { articleEdgeState, swipeDirection, type GesturePoint } from './mobileGestures'
+import { articleEdgeState, isInsideSwipeArea, swipeDirection, type GesturePoint } from './mobileGestures'
 import { initialReaderChromeScrollState, readerChromeCanAutoHide, updateReaderChromeScroll } from './readerChrome'
 import { authorLine, resistedPullDistance, shouldAutoMarkRead, shouldAutomaticallyFetchFullArticle, shouldFetchFullArticle, shouldReleaseToRefresh } from './reading'
 import { formatXPostHtml } from './socialHtml'
@@ -64,6 +64,7 @@ type ArticleBoundaryDirection = 'previous' | 'next'
 
 const ARTICLE_BOUNDARY_DISTANCE = 56
 const ARTICLE_BOUNDARY_ZONE_SIZE = 96
+const TABLET_LAYOUT = '(700px <= width <= 1040px)'
 
 const allStream: StreamRef = { kind: 'all', id: 'all', title: 'All articles' }
 function articleContent(entry: Entry): Partial<Entry> { return { contentHtml: entry.contentHtml, excerpt: entry.excerpt, readingMinutes: entry.readingMinutes, author: entry.author, fullText: Boolean(entry.fullText) } }
@@ -174,9 +175,15 @@ function Reader() {
   const [topicsRefreshKey, setTopicsRefreshKey] = useState(0)
   const [fetchingFullTextId, setFetchingFullTextId] = useState('')
   const [fullTextError, setFullTextError] = useState<{ id: string; message: string } | null>(null)
-  const [sidebarVisible, setSidebarVisible] = useState(true)
+  const [sidebarOverride, setSidebarOverride] = useState<{ reading: boolean; visible: boolean }>()
   const [mobilePane, setMobilePane] = useState<MobilePane>(initialLocation.mobilePane)
   const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia('(max-width: 1040px)').matches)
+  const [tabletLayout, setTabletLayout] = useState(() => window.matchMedia(TABLET_LAYOUT).matches)
+  const tabletReading = tabletLayout && view === 'reader' && mobilePane === 'article' && Boolean(selectedId)
+  const sidebarVisible = sidebarOverride?.reading === tabletReading ? sidebarOverride.visible : !tabletReading
+  const toggleSidebar = useCallback(() => {
+    setSidebarOverride({ reading: tabletReading, visible: !sidebarVisible })
+  }, [sidebarVisible, tabletReading])
   const [overlays, setOverlays] = useState<OverlayState>(closedOverlays)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('feeds')
   const [settingsFeedId, setSettingsFeedId] = useState('')
@@ -871,15 +878,19 @@ function Reader() {
 
   useEffect(() => {
     const mobile = window.matchMedia('(max-width: 1040px)')
+    const tablet = window.matchMedia(TABLET_LAYOUT)
     const onChange = () => {
       setMobileLayout(mobile.matches)
+      setTabletLayout(tablet.matches)
       if (!mobile.matches) revealReaderChrome()
     }
     onChange()
     mobile.addEventListener('change', onChange)
+    tablet.addEventListener('change', onChange)
     window.addEventListener('orientationchange', revealReaderChrome)
     return () => {
       mobile.removeEventListener('change', onChange)
+      tablet.removeEventListener('change', onChange)
       window.removeEventListener('orientationchange', revealReaderChrome)
     }
   }, [revealReaderChrome])
@@ -954,7 +965,13 @@ function Reader() {
 
   const beginStoryGesture = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
     const touch = event.touches[0]
-    if (!touch || event.touches.length !== 1) return
+    storyGestureStart.current = null
+    storyGestureLast.current = null
+    if (!touch || event.touches.length !== 1 || !isInsideSwipeArea(touch.clientX, window.innerWidth)) {
+      pullEligible.current = false
+      setPullDistance(0)
+      return
+    }
     if (stream.kind === 'category') {
       pullEligible.current = false
       setPullDistance(0)
@@ -981,11 +998,14 @@ function Reader() {
     const end = changed ? { x: changed.clientX, y: changed.clientY } : storyGestureLast.current
     storyGestureStart.current = null
     storyGestureLast.current = null
+    if (event.type === 'touchcancel') pullEligible.current = false
     releasePull()
-    if (!start || !end) return
+    if (!start || !end || event.type === 'touchcancel') return
     const swipe = swipeDirection(start, end)
-    if (swipe === 'left') switchFolder(1)
-    if (swipe === 'right') switchFolder(-1)
+    if (!(event.target instanceof Element && event.target.closest('.story-row'))) {
+      if (swipe === 'left') switchFolder(1)
+      if (swipe === 'right') switchFolder(-1)
+    }
     if (stream.kind === 'category' && swipe === 'up' && start.atBottom) switchFolder(1)
     if (stream.kind === 'category' && swipe === 'down' && start.atTop) switchFolder(-1)
   }, [releasePull, stream.kind, switchFolder])
@@ -1037,13 +1057,14 @@ function Reader() {
 
   const openSources = useCallback(() => {
     setPulseContext(null)
+    if (tabletLayout) setSidebarOverride(undefined)
     pushLocation({ view: 'reader', selectedId: '', query: '', mobilePane: 'sources', collection: undefined })
     setView('reader')
     setSelectedId('')
     setQuery('')
     setMobilePane('sources')
     requestAnimationFrame(() => sourceListRef.current?.focus())
-  }, [pushLocation])
+  }, [pushLocation, tabletLayout])
 
   useEffect(() => playback.subscribe(({ id, url, position, updatedAt }) => {
     const update = (files: Entry['enclosures']) => files?.map(file => file.url === url && (file.updatedAt ?? 0) < updatedAt
@@ -1227,6 +1248,11 @@ function Reader() {
     }
     void loadNavigation().catch(() => notify('The change was saved. Counts will refresh shortly.'))
   }, [loadNavigation, notify, updateEntry, online, status.backend])
+
+  const swipeStory = useCallback((entry: Entry, direction: 'left' | 'right') => {
+    const operation = direction === 'left' ? (entry.starred ? 'unstar' : 'star') : (entry.read ? 'unread' : 'read')
+    void setEntryState(entry, operation)
+  }, [setEntryState])
 
   const markTopicRead = useCallback(async (ids: string[], expectedRevisions?: Record<string, number>): Promise<boolean> => {
     if (!ids.length) return true
@@ -1712,7 +1738,7 @@ function Reader() {
       } else if (key === 'Escape' || key === 'u') {
         closeEntry()
       } else if (key === '[') {
-        setSidebarVisible(value => !value)
+        toggleSidebar()
       } else if (key === ',') {
         setOverlays({ ...closedOverlays, settings: true })
       } else if (key === '?') {
@@ -1724,7 +1750,7 @@ function Reader() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [view, closeEntry, move, openEntry, overlays, selected, refresh, fetchFullText, markAllRead, chooseSaveFor, startSave, setEntryState, discussionTarget, bulkPreview, reportEntry, selectionContext, entryContext])
+  }, [view, closeEntry, move, openEntry, overlays, selected, refresh, fetchFullText, markAllRead, chooseSaveFor, startSave, setEntryState, discussionTarget, bulkPreview, reportEntry, selectionContext, entryContext, toggleSidebar])
 
   function openSettings() {
     setSettingsFeedId('')
@@ -1741,6 +1767,7 @@ function Reader() {
     <div
       className={`${appClass}${discussionTarget ? ' discussion-open' : ''}`}
       data-mobile-pane={mobilePane}
+      data-tablet-reading={tabletReading || undefined}
       data-view={view}
       onPointerDownCapture={beginReaderChromeTap}
       onPointerMoveCapture={moveReaderChromeTap}
@@ -1750,16 +1777,19 @@ function Reader() {
       onKeyDownCapture={() => { if (readerChromeHidden) revealReaderChrome() }}
     >
       <header className="topbar">
-        <button className="wordmark" onClick={() => openStream(allStream)} aria-label="Open all articles">
-          <img className="brand-logo brand-logo-dark" src="/brand/paper-logo.svg" alt="" />
-          <img className="brand-logo brand-logo-light" src="/brand/paper-logo-light.svg" alt="" />
-        </button>
+        <div className="topbar-start">
+          <button className="wordmark" onClick={() => openStream(allStream)} aria-label="Open all articles">
+            <img className="brand-logo brand-logo-dark" src="/brand/paper-logo.svg" alt="" />
+            <img className="brand-logo brand-logo-light" src="/brand/paper-logo-light.svg" alt="" />
+          </button>
+          <button className="icon-button sidebar-toggle" aria-label="Toggle sidebar" aria-controls="reader-sidebar" aria-expanded={sidebarVisible} title={sidebarVisible ? 'Hide sidebar' : 'Show sidebar'} onClick={toggleSidebar}><Icon name="sidebar" /></button>
+        </div>
         <SearchBox inputRef={searchRef} query={query} scope={`${view}:${libraryMode}:${stream.kind}:${stream.id}`} hasHint={Boolean(searchHint)} onSearch={search}
           onHelp={() => setOverlays({ ...closedOverlays, help: 'search' })} />
         <button className="command-button" onClick={() => setOverlays({ ...closedOverlays, command: true })}><span>Commands</span><kbd>Ctrl K</kbd></button>
       </header>
 
-      <aside className="sidebar panel">
+      <aside id="reader-sidebar" className="sidebar panel">
         <div className="sidebar-heading">
           <span>Library</span>
           {mobileLayout && <>
@@ -1802,7 +1832,7 @@ function Reader() {
         </footer>
       </aside>
 
-      {view === 'reader' ? <><section className="story-pane panel">
+      {view === 'reader' ? <><section className="story-pane panel" inert={tabletReading && sidebarVisible}>
         <div className="story-toolbar">
           <button className="mobile-back icon-button" onClick={() => changeMobilePane('sources')} aria-label="Back to sources"><Icon name="back" /></button>
           <div className="stream-title"><h1>{query ? 'Search' : libraryMode === 'recent' ? 'Continue reading' : libraryMode === 'offline' ? 'Offline articles' : stream.title}</h1><span>{visibleStreamTotal === null ? entries.length : `${visibleStreamTotal} unread`}</span></div>
@@ -1867,6 +1897,7 @@ function Reader() {
               active={entry.id === selectedId}
               onOpen={openStory}
               onContext={openEntryContext}
+              onSwipe={swipeStory}
             />)}
             {listError && <div className="list-error" role="alert"><p>{listError}</p><button onClick={() => void loadEntries()}>Try again</button></div>}
             {!listError && !loading && !entries.length && <EmptyList onAddFeed={status.backend === 'standalone' && navigation && !uniqueFeeds(navigation).length ? () => { setSettingsSection('feeds'); setOverlays({ ...closedOverlays, settings: true }) } : undefined} query={query} libraryMode={libraryMode} unreadOnly={streamUnreadOnly} onShowAll={() => changeUnreadOnly(false)} />}
@@ -2115,9 +2146,10 @@ function SearchBox({ inputRef, query, scope, hasHint, onSearch, onHelp }: {
   </form>
 }
 
-const StoryRow = memo(function StoryRow({ rowRefs, checked, onCheck, entry, thumbnail, active, onOpen, onContext }: {
+const StoryRow = memo(function StoryRow({ rowRefs, checked, onCheck, entry, thumbnail, active, onOpen, onContext, onSwipe }: {
   rowRefs: Map<string, HTMLElement>; checked?: boolean; onCheck: (entry: Entry) => void; entry: Entry; thumbnail?: string; active: boolean
   onOpen: (entry: Entry) => void; onContext: (entry: Entry, left: number, top: number) => void
+  onSwipe: (entry: Entry, direction: 'left' | 'right') => void
 }) {
   const register = useCallback((element: HTMLElement | null) => {
     if (!element) return
@@ -2125,7 +2157,7 @@ const StoryRow = memo(function StoryRow({ rowRefs, checked, onCheck, entry, thum
     return () => { rowRefs.delete(entry.id) }
   }, [entry.id, rowRefs])
   const pressTimer = useRef<number | undefined>(undefined)
-  const pressOrigin = useRef({ x: 0, y: 0 })
+  const pressOrigin = useRef<(GesturePoint & { pointerId: number; canSwipe: boolean }) | null>(null)
   const suppressClick = useRef(false)
 
   const cancelPress = () => {
@@ -2136,29 +2168,56 @@ const StoryRow = memo(function StoryRow({ rowRefs, checked, onCheck, entry, thum
   useEffect(() => cancelPress, [])
   return <article
     ref={register}
-    onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
+    onKeyDown={event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        suppressClick.current = false
+        event.stopPropagation()
+      }
+    }}
     className={`story-row kind-${entry.kind} ${thumbnail ? '' : 'no-thumbnail'} ${active ? 'active' : ''} ${entry.read ? 'read' : ''}`}
     onPointerDown={event => {
-      if (event.pointerType === 'mouse') return
       cancelPress()
+      pressOrigin.current = null
+      if (!event.isPrimary) return
       suppressClick.current = false
-      const { clientX, clientY } = event
-      pressOrigin.current = { x: clientX, y: clientY }
+      if (event.pointerType === 'mouse' || !isInsideSwipeArea(event.clientX, window.innerWidth)
+        || (event.target instanceof Element && event.target.closest('.row-options, .download-check'))) return
+      const { clientX, clientY, pointerId } = event
+      pressOrigin.current = { x: clientX, y: clientY, pointerId, canSwipe: checked === undefined && event.pointerType === 'touch' }
       pressTimer.current = window.setTimeout(() => {
+        pressOrigin.current = null
         suppressClick.current = true
         navigator.vibrate?.(12)
         onContext(entry, clientX, clientY)
       }, 450)
     }}
     onPointerMove={event => {
-      if (Math.hypot(event.clientX - pressOrigin.current.x, event.clientY - pressOrigin.current.y) > 8) cancelPress()
+      const start = pressOrigin.current
+      if (!start || start.pointerId !== event.pointerId) return
+      const end = { x: event.clientX, y: event.clientY }
+      if (Math.hypot(end.x - start.x, end.y - start.y) <= 8) return
+      cancelPress()
+      suppressClick.current = true
+      const direction = swipeDirection(start, end, 10)
+      if (direction === 'up' || direction === 'down') start.canSwipe = false
     }}
-    onPointerUp={cancelPress}
-    onPointerCancel={cancelPress}
+    onPointerUp={event => {
+      const start = pressOrigin.current
+      if (!start || start.pointerId !== event.pointerId) return
+      cancelPress()
+      pressOrigin.current = null
+      if (!start.canSwipe) return
+      const direction = swipeDirection(start, { x: event.clientX, y: event.clientY })
+      if (direction !== 'left' && direction !== 'right') return
+      suppressClick.current = true
+      onSwipe(entry, direction)
+    }}
+    onPointerCancel={() => { cancelPress(); pressOrigin.current = null }}
     onContextMenu={event => {
       event.preventDefault()
       event.stopPropagation()
       cancelPress()
+      pressOrigin.current = null
       onContext(entry, event.clientX, event.clientY)
     }}
     onClick={event => {
@@ -2244,7 +2303,9 @@ const ArticleView = forwardRef<HTMLElement, {
   const found = usePassageRanges(content, annotations.items, body, entry.contentHtml)
   const [notesFor, setNotesFor] = useState('')
   const chrome = useRef<HTMLDivElement>(null)
+  const [enlargedImage, setEnlargedImage] = useState<{ src: string; alt: string } | null>(null)
   const [hasSelection, setHasSelection] = useState(false)
+  useLayoutEffect(() => setEnlargedImage(null), [active, entry.id, entry.contentHtml])
   useLayoutEffect(() => {
     const scroll = content.current
     const controls = chrome.current
@@ -2255,10 +2316,25 @@ const ArticleView = forwardRef<HTMLElement, {
       const height = controls.offsetHeight
       if (height) scroll.style.setProperty('--reader-controls-height', `${height}px`)
     }
+    const updateProgress = () => {
+      if (!scroll.clientHeight) return
+      const inset = window.innerWidth <= 1040 ? ARTICLE_BOUNDARY_ZONE_SIZE : 0
+      const distance = scroll.scrollHeight - scroll.clientHeight - inset * 2
+      const progress = distance > 0 ? Math.max(0, Math.min(1, (scroll.scrollTop - inset) / distance)) : 1
+      controls.style.setProperty('--reading-progress', String(progress))
+    }
     measure()
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    updateProgress()
+    scroll.addEventListener('scroll', updateProgress, { passive: true })
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { measure(); updateProgress() })
     observer?.observe(controls)
-    return () => observer?.disconnect()
+    observer?.observe(scroll)
+    const article = scroll.querySelector('.article-document')
+    if (article) observer?.observe(article)
+    return () => {
+      observer?.disconnect()
+      scroll.removeEventListener('scroll', updateProgress)
+    }
   }, [active, entry.id, collectionTitle, online, actionError, fullTextError, hasSelection])
   useEffect(() => {
     const update = () => {
@@ -2296,11 +2372,20 @@ const ArticleView = forwardRef<HTMLElement, {
   const openSelectionContext = (event: React.MouseEvent<HTMLDivElement>) => {
     if (selectedPassage(event.clientX, event.clientY)) { event.preventDefault(); event.stopPropagation() }
   }
+  const enlargeImage = (target: EventTarget) => {
+    if (!(target instanceof HTMLImageElement) || !target.hasAttribute('data-enlarge')) return false
+    const src = target.currentSrc || target.getAttribute('src')
+    if (!src) return false
+    target.focus({ preventScroll: true })
+    setEnlargedImage({ src, alt: target.alt })
+    return true
+  }
   return <article className={`article-view kind-${entry.kind}`} tabIndex={-1} ref={ref} onKeyDown={event => {
     if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && selectedPassage(24, 160)) event.preventDefault()
   }}>
     {notesFor === entry.id && <Suspense fallback={null}><ArticleNotes online={online} key={entry.id} entryId={entry.id} {...annotations} found={found} onKirby={onKirby}
       passage={() => { const root = articleBody(); return { body, text: root ? passageText(root).text : '' } }} onClose={() => setNotesFor('')} /></Suspense>}
+    {enlargedImage && <ImageLightbox {...enlargedImage} onClose={() => setEnlargedImage(null)} />}
     <div ref={chrome} className="reader-chrome">
       <div className="reader-toolbar">
         <button className="reader-back-button" onClick={onBack} aria-label={backLabel} title={backLabel}><Icon name="back" /></button>
@@ -2323,6 +2408,12 @@ const ArticleView = forwardRef<HTMLElement, {
         {collectionTitle && <button className="collection-return" title="Back to collection" onClick={onBack}>{collectionTitle}</button>}
         <button disabled={!previousAvailable || navigationBusy} onClick={onPrevious}>Previous</button><button disabled={!nextAvailable || navigationBusy} onClick={onNext}>Next</button>
         <details><summary>Article options</summary><div className="article-options-menu">
+          {entry.url && typeof navigator.share === 'function' && <button onClick={async event => {
+            const details = event.currentTarget.closest('details')
+            if (details) { details.open = false; details.querySelector('summary')?.focus() }
+            try { await navigator.share({ title: entry.displayTitle || entry.title, url: entry.url }) }
+            catch (error) { if ((error as Error)?.name !== 'AbortError') notify('Could not share the article') }
+          }}>Share article</button>}
           {entry.kind === 'article' && <><button disabled={!entry.fullText || !online} onClick={onFeedText}>Show feed version</button><button disabled={fullTextBusy || !online} onClick={onRefreshText}>Refresh full article</button><label>Full text for this feed<select value={fullMode} onChange={event => onFullMode(event.target.value as FullTextMode)}><option value="auto">Auto</option><option value="always">Always</option><option value="never">Never automatically</option></select></label></>}
           {saveLabel && <button disabled={saveDisabled} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); onSave() }}>{saveLabel}</button>}
           <button disabled={!online} onClick={event => {
@@ -2346,7 +2437,10 @@ const ArticleView = forwardRef<HTMLElement, {
       </div>
     </div>
     {navigationBusy && <div className="article-navigation-status" role="status">Loading article...</div>}
-    <div ref={content} className="article-scroll" onScroll={onScroll} onTouchEndCapture={() => onTouchEnd(Boolean(content.current && selectedTextWithin(content.current)))} onTouchCancelCapture={() => onTouchEnd(true)} onContextMenu={openSelectionContext}>
+    <div ref={content} className="article-scroll" onScroll={onScroll} onTouchEndCapture={() => onTouchEnd(Boolean(content.current && selectedTextWithin(content.current)))} onTouchCancelCapture={() => onTouchEnd(true)} onContextMenu={openSelectionContext}
+      onClick={event => enlargeImage(event.target)} onKeyDown={event => {
+        if ((event.key === 'Enter' || event.key === ' ') && enlargeImage(event.target)) event.preventDefault()
+      }}>
       <ArticleEdgeZone direction="previous" title={previousTitle} available={previousAvailable} store={boundaryStore} />
       <div key={entry.id} className="article-document">
         <ArticleDocument entry={entry} feedIconUrl={feedIconUrl} showPlayers={showPlayers} />
@@ -2355,6 +2449,18 @@ const ArticleView = forwardRef<HTMLElement, {
     </div>
   </article>
 })
+
+function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => { ref.current?.showModal() }, [])
+  return <dialog ref={ref} className="image-lightbox" aria-label="Article image" onClose={onClose}
+    onKeyDown={event => event.stopPropagation()} onClick={event => {
+      if (event.target === event.currentTarget) event.currentTarget.close()
+    }}>
+    <button className="icon-button" aria-label="Close image" onClick={() => ref.current?.close()}><Icon name="close" /></button>
+    <img src={src} alt={alt} />
+  </dialog>
+}
 
 function ArticleEdgeZone({ direction, title, available, store }: {
   direction: ArticleBoundaryDirection
@@ -2401,7 +2507,7 @@ function ArticleLeadImage({ entry, html }: { entry: Entry; html: string }) {
   useEffect(() => setFailed(false), [entry.id, entry.thumbnailUrl])
   const show = useMemo(() => shouldShowArticleLeadImage(entry.thumbnailUrl, html, entry.url), [entry.thumbnailUrl, html, entry.url])
   if (failed || !articleImageSource(entry) || !show) return null
-  return <figure className="article-lead-image"><img src={articleImageSource(entry)} alt="" onError={() => setFailed(true)} /></figure>
+  return <figure className="article-lead-image"><img src={articleImageSource(entry)} alt="" data-enlarge="" role="button" tabIndex={0} aria-label="Enlarge image" onError={() => setFailed(true)} /></figure>
 }
 
 function SocialArticle({ entry, feedIconUrl, html, children }: { entry: Entry; feedIconUrl: string; html: string; children: React.ReactNode }) {
@@ -2501,6 +2607,13 @@ function ArticleBody({ html, className = '' }: { html: string; className?: strin
     const root = ref.current
     if (!root || renderedHtml.current === html) return
     root.innerHTML = html
+    for (const image of root.querySelectorAll('img')) {
+      if (image.closest('a, button')) continue
+      image.dataset.enlarge = ''
+      image.tabIndex = 0
+      image.setAttribute('role', 'button')
+      image.setAttribute('aria-label', image.alt ? `Enlarge image: ${image.alt}` : 'Enlarge image')
+    }
     renderedHtml.current = html
   }, [html])
 
