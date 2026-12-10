@@ -42,17 +42,17 @@ final class LibraryLayoutTests: XCTestCase {
         note.buttons["OK"].tap()
 
         try await verifyColumns(in: app, width: 744, orientation: "Portrait", appearance: "Black")
+        app.buttons["Library options"].tap()
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Disconnect"].exists)
+
         app.terminate()
         app.launchArguments = ["-appearance", "Light"]
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
         try await verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: "Light")
         XCTAssertFalse(note.exists)
-
-        app.buttons["Library options"].tap()
-        app.buttons["Settings"].tap()
-        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Disconnect"].exists)
     }
 
     @MainActor
