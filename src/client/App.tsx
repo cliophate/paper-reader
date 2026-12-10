@@ -1,7 +1,7 @@
 import { queueArticleEdit, replayArticleEdits } from './offlineQueue'
 import { searchCopies } from './offlineSearch'
 import { OfflineDownloads, useOfflineDownload } from './components/OfflineDownloads'
-import { EnclosurePlayers } from './components/EnclosurePlayers'
+import { AudioPlayback, EnclosurePlayers } from './components/EnclosurePlayers'
 import { MAX_DISPLAYED_SEARCH_IDS, searchHint as getSearchHint } from '../server/search-query'
 import { useAnnotations, usePassageRanges } from './articleAnnotations'
 import { anchorPassage, passageText } from './passage'
@@ -1695,7 +1695,7 @@ function Reader() {
       if (chooseSaveFor || discussionTarget || bulkPreview || reportEntry || selectionContext || entryContext) return
       const target = event.target instanceof Element ? event.target : document.body
       const typing = Boolean(target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])'))
-      if (event.defaultPrevented || target.closest('[role="dialog"],[role="menu"],[data-organization-handle],.enclosure-player')) return
+      if (event.defaultPrevented || target.closest('[role="dialog"],[role="menu"],[data-organization-handle],.enclosure-player,.audio-mini-player')) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setOverlays({ ...closedOverlays, command: true })
@@ -1761,6 +1761,17 @@ function Reader() {
     setSettingsFeedView('manage')
   }
 
+  const openAudioArticle = (entry: Entry) => {
+    if (view === 'reader' && selectedId === entry.id) {
+      if (mobilePane !== 'article') openEntry(entry)
+      return
+    }
+    const url = entry.linkNumber ? `/a/${entry.linkNumber}?unread=0`
+      : '/?' + new URLSearchParams({ entry: entry.id, pane: 'article', unread: '0' })
+    history.pushState(null, '', url)
+    resolveLocation()
+  }
+
   const appClass = `app ${sidebarVisible ? '' : 'sidebar-hidden'} ${readerChromeHidden ? 'mobile-reader-chrome-hidden' : ''}`
   return (<>
     {!overlays.settings && <PreferenceNotice />}
@@ -1776,6 +1787,7 @@ function Reader() {
       onFocusCapture={() => { if (readerChromeHidden) revealReaderChrome() }}
       onKeyDownCapture={() => { if (readerChromeHidden) revealReaderChrome() }}
     >
+      <AudioPlayback online={online} onOpenArticle={openAudioArticle}>
       <header className="topbar">
         <div className="topbar-start">
           <button className="wordmark" onClick={() => openStream(allStream)} aria-label="Open all articles">
@@ -1996,6 +2008,7 @@ function Reader() {
         <button className={view !== 'reader' || mobilePane === 'stories' ? 'active' : ''} onClick={() => view === 'briefings' || view === 'highlights' ? openLibraryView(view) : view === 'pulse' ? openTopics() : changeMobilePane('stories')}><Icon name={view === 'highlights' ? 'bookmark' : view === 'briefings' ? 'reader' : view === 'pulse' ? 'topics' : 'feed'} /><span>{view === 'highlights' ? 'Highlights' : view === 'briefings' ? 'Briefings' : view === 'pulse' ? 'Pulse' : 'Stories'}</span></button>
         <button className={mobilePane === 'article' ? 'active' : ''} disabled={!selected} onClick={() => selected && changeMobilePane('article')}><Icon name="bookmark" /><span>Reading</span></button>
       </MobileTabs>
+      </AudioPlayback>
 
       {chooseSaveFor && <Modal title="Save article to" onClose={() => setChooseSaveFor(null)}>
         <div className="command-list">{destinations.map(destination => <button key={destination.id} disabled={!online || (destination.id === 'readwise' && !!chooseSaveFor.readwiseSavedAt)}

@@ -1,7 +1,7 @@
 import type { SVGProps } from 'react'
 
 // Feather 4.29.2, MIT. See licenses/feather/LICENSE and docs/provenance.md.
-type IconName = 'archive' | 'back' | 'bookmark' | 'check' | 'chevron' | 'close' | 'copy' | 'discussion' | 'edit' | 'external' | 'feed' | 'folder' | 'info' | 'moon' | 'plus' | 'reader' | 'refresh' | 'report' | 'search' | 'settings' | 'sidebar' | 'star' | 'sun' | 'topics'
+type IconName = 'archive' | 'back' | 'bookmark' | 'check' | 'chevron' | 'close' | 'copy' | 'discussion' | 'edit' | 'external' | 'feed' | 'folder' | 'info' | 'moon' | 'pause' | 'play' | 'plus' | 'reader' | 'refresh' | 'report' | 'search' | 'settings' | 'sidebar' | 'star' | 'sun' | 'topics'
 
 const paths: Record<IconName, React.ReactNode> = {
   info: <><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></>,
@@ -18,6 +18,8 @@ const paths: Record<IconName, React.ReactNode> = {
   feed: <><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></>,
   folder: <><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></>,
   moon: <><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></>,
+  pause: <><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></>,
+  play: <polygon points="5 3 19 12 5 21 5 3"/>,
   plus: <><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></>,
   reader: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></>,
   refresh: <><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></>,

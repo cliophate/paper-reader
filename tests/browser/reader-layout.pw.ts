@@ -33,6 +33,8 @@ async function openReader(page: Page, short = false, crossFeeds = false, episode
       : pathname === '/api/status' ? { backend: 'freshrss', backendInstance: 'fixture', discussionConfigured: false, readwiseConfigured: true, saveDestinations: [{ id: 'linkding', name: 'Linkding' }], kirbyConfigured: false, briefingConfigured: false, sync: { lastCompletedAt: null } }
       : pathname === '/api/entries' ? { items, continuation: '' }
       : pathname === '/api/entries/item' ? { entry: items.find(item => item.id === route.request().postDataJSON().id) }
+      : pathname === '/api/pulse' ? { revision: 'fixture', collections: [], status: { enabled: false, running: false, lastCompletedAt: null, failed: false } }
+      : pathname === '/api/briefings' ? []
       : pathname === '/api/annotations' ? { items: [], parents: {}, next: null } : pathname === '/api/reading' ? [] : { ok: true }
     if (pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' })
     await route.fulfill({ json })
@@ -711,13 +713,15 @@ test('keeps a video enclosure in the same space when playback starts', async ({ 
   expect(await player.boundingBox()).toEqual(before)
 })
 
-test('plays attachments on demand and leaves them out of offline downloads', async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 812 })
+test('keeps the mini-player through articles, libraries and layout changes', async ({ page, context }) => {
+  await page.setViewportSize({ width: 320, height: 812 })
   const url = 'https://media.example.test/episode.wav'
   const video = 'https://media.example.test/clip.mp4'
   const requests: string[] = []
-  // Eight seconds of silent mono PCM at 8 kHz.
-  const wave = Buffer.concat([Buffer.from('UklGRiT6AABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQD6AAA=', 'base64'), Buffer.alloc(64_000, 128)])
+  // Two minutes of silent mono PCM at 8 kHz.
+  const wave = Buffer.concat([Buffer.from('UklGRiT6AABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQD6AAA=', 'base64'), Buffer.alloc(960_000, 128)])
+  wave.writeUInt32LE(wave.length - 8, 4)
+  wave.writeUInt32LE(wave.length - 44, 40)
   await page.route('https://media.example.test/**', async route => {
     requests.push(route.request().url())
     if (route.request().url() !== url) return route.abort()
@@ -730,24 +734,77 @@ test('plays attachments on demand and leaves them out of offline downloads', asy
   })
   await openReader(page, false, false, { enclosures: [{ url, type: 'audio/wav', position: 2.5 }, { url: video, type: 'video/mp4' }],
     contentHtml: `<video controls preload="auto"><source src="${video}"></video><p>Episode notes.</p>` })
-  const audio = page.locator('.enclosure-player audio')
+  const audio = page.locator('audio')
+  const mini = page.getByRole('region', { name: 'Audio mini-player' })
+  const tabs = page.getByRole('navigation', { name: 'Mobile navigation' })
+  const play = page.getByRole('button', { name: 'Play audio 1 for Synthetic article a' })
   await expect(audio).toHaveAttribute('preload', 'none')
   await expect(page.locator('.article-content video')).toHaveCount(0)
   await expect(page.locator('.enclosure-player video')).toHaveAttribute('preload', 'none')
   await page.getByText('Article options', { exact: true }).click()
   await page.getByRole('button', { name: 'Save offline' }).click()
   await expect(page.getByText('Saved for offline reading on this device')).toBeVisible()
+  await context.setOffline(true)
+  await expect(play).toBeDisabled()
+  await expect(page.getByText('Connect to the internet to start audio.')).toBeVisible()
+  await context.setOffline(false)
+  await expect(play).toBeEnabled()
   expect(requests).toEqual([])
-  const play = page.getByRole('button', { name: 'Play audio 1 for Synthetic article a' })
   await play.focus()
   await play.press('Enter')
   await expect.poll(() => requests).toContain(url)
   expect(requests).not.toContain(video)
   await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThanOrEqual(2.5)
-  const saved = page.waitForRequest(request => request.url().endsWith('/api/playback') && request.postDataJSON().position >= 5)
-  await audio.evaluate((el: HTMLAudioElement) => { el.pause(); el.currentTime = 5 })
+  await expect(mini.getByRole('button', { name: 'Pause audio' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Playing in mini-player' })).toBeVisible()
+  if (await page.evaluate(() => typeof MediaMetadata === 'function' && !!navigator.mediaSession)) {
+    await expect.poll(() => page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe('Synthetic article a')
+  }
+
+  const readerPane = page.locator('.reader-pane')
+  for (const width of [320, 820, 1200, 320]) {
+    await page.setViewportSize({ width, height: 812 })
+    await expect(readerPane).toBeVisible()
+    const bar = (await mini.boundingBox())!
+    const reader = (await readerPane.boundingBox())!
+    expect(reader.y + reader.height).toBeCloseTo(bar.y, 0)
+    expect(bar.x + bar.width).toBeLessThanOrEqual(width)
+    if (width <= 1040) expect(bar.y + bar.height).toBeCloseTo((await tabs.boundingBox())!.y, 0)
+  }
+
+  await audio.evaluate(el => { el.dataset.originalPlayer = 'true' })
+  await tabs.getByRole('button', { name: 'Stories' }).click()
+  await page.getByRole('button', { name: 'Synthetic article b', exact: true }).click()
+  await expect(page.locator('.article-header h1')).toHaveText('Synthetic article b')
+  for (const library of ['Pulse', 'Briefings', 'Highlights']) {
+    await tabs.getByRole('button', { name: 'Sources' }).click()
+    await page.locator('.source-nav').getByRole('button', { name: library, exact: true }).click()
+    await expect(page.getByRole('heading', { name: library, exact: true })).toBeVisible()
+    await expect(mini.getByRole('button', { name: 'Pause audio' })).toBeVisible()
+    await expect(audio).toHaveAttribute('data-original-player', 'true')
+    if (library === 'Pulse') {
+      const collections = (await page.getByRole('group', { name: 'Collections' }).boundingBox())!
+      expect(collections.y + collections.height).toBeLessThan((await mini.boundingBox())!.y)
+    }
+  }
+  await mini.getByRole('button', { name: 'Open article Synthetic article a' }).click()
+  await expect(page.locator('.article-header h1')).toHaveText('Synthetic article a')
+  await expect(audio).toHaveCount(1)
+  expect(await audio.evaluate((el: HTMLAudioElement) => el.paused)).toBe(false)
+  await mini.getByRole('button', { name: 'Pause audio' }).click()
+  const progress = mini.getByRole('slider', { name: 'Audio position' })
+  await progress.press('Home')
+  await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBe(0)
+  await mini.getByRole('button', { name: 'Skip forward 30 seconds' }).click()
+  await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBe(30)
+  const saved = page.waitForRequest(request => request.url().endsWith('/api/playback') && request.postDataJSON().position === 5)
+  await audio.evaluate((el: HTMLAudioElement) => { el.currentTime = 5 })
   expect((await saved).postDataJSON()).toMatchObject({ id: 'a', url, position: 5, updatedAt: expect.any(Number) })
-  await page.getByRole('button', { name: 'Sources', exact: true }).click()
+  await mini.getByRole('button', { name: 'Close mini-player' }).click()
+  await expect(mini).toBeHidden()
+  await expect(audio).not.toHaveAttribute('src', /.+/)
+  if (await page.evaluate(() => !!navigator.mediaSession)) expect(await page.evaluate(() => navigator.mediaSession.metadata)).toBeNull()
+  await tabs.getByRole('button', { name: 'Sources' }).click()
   await page.getByRole('button', { name: 'Offline articles' }).click()
   await page.locator('.story-row').filter({ hasText: 'Synthetic article a' }).click()
   await audio.evaluate((el: HTMLAudioElement) => {
