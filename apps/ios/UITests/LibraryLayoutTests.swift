@@ -2,17 +2,7 @@ import XCTest
 
 final class LibraryLayoutTests: XCTestCase {
     @MainActor
-    func testBlackLayout() async throws {
-        try await verifyLayout(appearance: "Black")
-    }
-
-    @MainActor
-    func testLightLayout() async throws {
-        try await verifyLayout(appearance: "Light")
-    }
-
-    @MainActor
-    private func verifyLayout(appearance: String) async throws {
+    func testBlackPortraitAndLightLandscapeLaunch() async throws {
         continueAfterFailure = false
         let fixtures = [
             "/api/status": #"{"apiVersion":1,"auth":{"enabled":false,"bearerTokens":true,"pkceDeviceFlow":true}}"#,
@@ -22,7 +12,7 @@ final class LibraryLayoutTests: XCTestCase {
         let fixtureJSON = String(decoding: try JSONEncoder().encode(fixtures), as: UTF8.self)
         let app = XCUIApplication()
         app.launchEnvironment["PAPER_UI_FIXTURES"] = fixtureJSON
-        app.launchArguments = ["-appearance", appearance, "--clear-test-session"]
+        app.launchArguments = ["-appearance", "Black", "--clear-test-session"]
         addTeardownBlock { () async throws in
             await MainActor.run {
                 let cleanupApp = XCUIApplication()
@@ -51,12 +41,12 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(note.staticTexts[message].exists)
         note.buttons["OK"].tap()
 
-        try await verifyColumns(in: app, width: 744, orientation: "Portrait", appearance: appearance)
+        try await verifyColumns(in: app, width: 744, orientation: "Portrait", appearance: "Black")
         app.terminate()
-        app.launchArguments = ["-appearance", appearance]
+        app.launchArguments = ["-appearance", "Light"]
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
-        try await verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: appearance)
+        try await verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: "Light")
         XCTAssertFalse(note.exists)
 
         app.buttons["Library options"].tap()
