@@ -12,14 +12,21 @@ struct PaperApp: App {
 
 private struct PaperRoot: View {
     @AppStorage("appearance") private var appearance: Appearance = .system
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.webAuthenticationSession) private var webAuthentication
     @State private var address = ""
     @State private var library: LibraryModel?
     @State private var hasSavedSession = false
+    @State private var savedSessionHasToken = false
+    @State private var wasBackgrounded = false
+    @State private var foregroundCheck: UUID?
     @State private var isWorking = true
     @State private var issue: String?
     @State private var showingSettings = false
+    @State private var showingNoLoginNote = false
+
+    private let noLoginNote = "This server has no login. Anyone who can reach it can read and change your library."
 
     private var theme: PaperTheme { appearance.palette(for: colorScheme) }
 
@@ -32,6 +39,26 @@ private struct PaperRoot: View {
             }
         }
         .task { await restore() }
+        .onChange(of: scenePhase) {
+            switch scenePhase {
+            case .background:
+                wasBackgrounded = true
+                foregroundCheck = nil
+            case .active where wasBackgrounded:
+                wasBackgrounded = false
+                if library != nil { foregroundCheck = UUID() }
+            default:
+                break
+            }
+        }
+        .task(id: foregroundCheck) {
+            if foregroundCheck != nil { await recheckSignInMode() }
+        }
+        .alert("No login required", isPresented: $showingNoLoginNote) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(noLoginNote)
+        }
         .sheet(isPresented: $showingSettings) {
             NavigationStack {
                 Form {
@@ -42,8 +69,13 @@ private struct PaperRoot: View {
                     Section {
                         if let library {
                             LabeledContent("Server", value: library.api.server.url.host() ?? address)
+                            if library.api.token == nil {
+                                Text(noLoginNote)
+                                    .font(.inter(13, relativeTo: .footnote))
+                                    .foregroundStyle(theme.muted)
+                            }
                         }
-                        signOutButton
+                        disconnectButton
                     }
                     .listRowBackground(theme.panel)
                     if let issue {
@@ -111,7 +143,7 @@ private struct PaperRoot: View {
                         Text("Reconnect").foregroundStyle(theme.accentInk)
                     }
                     .buttonStyle(.borderedProminent)
-                    signOutButton
+                    disconnectButton
                 } else {
                     Button { Task { await signInToServer() } } label: {
                         Text("Connect").foregroundStyle(theme.accentInk)
@@ -129,9 +161,10 @@ private struct PaperRoot: View {
         .background(theme.bg.ignoresSafeArea())
     }
 
-    private var signOutButton: some View {
-        Button(role: .destructive) { signOut() } label: {
-            Text("Sign out")
+    private var disconnectButton: some View {
+        let hasToken = library.map { $0.api.token != nil } ?? savedSessionHasToken
+        return Button(role: .destructive) { signOut() } label: {
+            Text(hasToken ? "Sign out" : "Disconnect")
                 .foregroundStyle(theme.signal)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
@@ -146,11 +179,18 @@ private struct PaperRoot: View {
         issue = nil
         defer { isWorking = false }
         do {
+            #if DEBUG && targetEnvironment(simulator)
+            if PaperAPI.simulatorFixtures != nil,
+               ProcessInfo.processInfo.arguments.contains("--clear-test-session") {
+                try SessionKeychain.remove()
+            }
+            #endif
             guard let saved = try SessionKeychain.load() else {
                 hasSavedSession = false
                 return
             }
             hasSavedSession = true
+            savedSessionHasToken = saved.token != nil
             address = saved.server.absoluteString
             var api = PaperAPI(server: try PaperServer(address), token: saved.token)
             let mode = try await api.signInMode()
@@ -158,6 +198,7 @@ private struct PaperRoot: View {
             if mode == .tokenless, api.token != nil {
                 api.token = nil
                 try SessionKeychain.save(.init(server: api.server.url, token: nil))
+                savedSessionHasToken = false
             } else if mode == .deviceFlow, api.token == nil {
                 throw PaperError.expiredSignIn
             }
@@ -195,13 +236,43 @@ private struct PaperRoot: View {
             try Task.checkCancellation()
             try SessionKeychain.save(.init(server: server.url, token: api.token))
             hasSavedSession = true
+            savedSessionHasToken = api.token != nil
             library = LibraryModel(api: api)
+            showingNoLoginNote = api.token == nil
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
             return
         } catch is CancellationError {
             return
         } catch {
             issue = error.localizedDescription
+        }
+    }
+
+    @MainActor private func recheckSignInMode() async {
+        guard let library else { return }
+        let api = library.api
+        do {
+            let mode = try await api.signInMode()
+            try Task.checkCancellation()
+            guard self.library === library else { return }
+            if mode == .tokenless {
+                library.api.token = nil
+                if savedSessionHasToken {
+                    try SessionKeychain.save(.init(server: api.server.url, token: nil))
+                    savedSessionHasToken = false
+                    issue = nil
+                }
+            } else if api.token == nil {
+                signOut(message: PaperError.expiredSignIn.localizedDescription)
+            }
+        } catch PaperError.expiredSignIn {
+            if !Task.isCancelled, self.library === library {
+                signOut(message: PaperError.expiredSignIn.localizedDescription)
+            }
+        } catch let error as KeychainError {
+            issue = error.localizedDescription
+        } catch {
+            // Keep the session if the server is temporarily unreachable.
         }
     }
 
@@ -224,6 +295,8 @@ private struct PaperRoot: View {
             try SessionKeychain.remove()
             library = nil
             hasSavedSession = false
+            savedSessionHasToken = false
+            showingNoLoginNote = false
             showingSettings = false
             issue = message
         } catch {
@@ -236,8 +309,9 @@ private struct PaperRoot: View {
     }
 
     private func libraryView(model: LibraryModel, showSettings: @escaping @MainActor () -> Void) -> some View {
-        LibraryScreen(model: model, showSettings: showSettings) {
-            if library === model {
+        let token = model.api.token
+        return LibraryScreen(model: model, showSettings: showSettings) {
+            if library === model, model.api.token == token {
                 signOut(message: PaperError.expiredSignIn.localizedDescription)
             }
         }
@@ -246,7 +320,7 @@ private struct PaperRoot: View {
 
 @Observable @MainActor
 final class LibraryModel {
-    let api: PaperAPI
+    var api: PaperAPI
     private(set) var navigation: NavigationSnapshot?
     private(set) var navigationError: String?
     private var etag: String?
@@ -258,6 +332,7 @@ final class LibraryModel {
 
     func refresh(onExpired: @MainActor () -> Void) async {
         let id = UUID()
+        let api = self.api
         refreshID = id
         do {
             let result = try await api.navigation(etag: etag)
@@ -269,7 +344,7 @@ final class LibraryModel {
             }
             navigationError = nil
         } catch PaperError.expiredSignIn {
-            onExpired()
+            if !Task.isCancelled, self.api.token == api.token { onExpired() }
         } catch is CancellationError {
             return
         } catch {

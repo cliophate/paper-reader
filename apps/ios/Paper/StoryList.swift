@@ -43,7 +43,7 @@ struct StoryList: View {
                     Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.slash" : "star") {
                         Task { await update(entry, operation: entry.starred ? .unstar : .star) }
                     }
-                    .tint(theme.signal)
+                    .tint(theme.starAction)
                     .disabled(updating)
                 }
             }
@@ -75,16 +75,6 @@ struct StoryList: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(theme.panel.ignoresSafeArea())
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if api.token == nil {
-                Text("This server has no login. Anyone who can reach it can read it.")
-                    .font(.inter(12, relativeTo: .footnote))
-                    .foregroundStyle(theme.faint)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(theme.panelStrong)
-            }
-        }
         .scrollEdgeEffectStyle(.hard, for: .all)
         .font(.inter(14))
         .navigationTitle(title)
@@ -216,7 +206,7 @@ private struct StoryRow: View {
                     }
                     FeedMark(title: entry.feedTitle, url: entry.feedUrl)
                     Text(entry.feedTitle)
-                        .font(.inter(11, .bold, relativeTo: .caption))
+                        .font(.inter(11, .semibold, relativeTo: .caption))
                         .textCase(.uppercase)
                         .tracking(0.35)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
@@ -228,8 +218,8 @@ private struct StoryRow: View {
             .foregroundStyle(theme.faint)
 
             Text(entry.headline)
-                .font(.inter(15, entry.read ? .semibold : .bold, relativeTo: .headline))
-                .foregroundStyle(theme.ink)
+                .font(.inter(15, entry.read ? .regular : .bold, relativeTo: .headline))
+                .foregroundStyle(entry.read ? theme.muted : theme.ink)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
 
             if !entry.excerpt.isEmpty {

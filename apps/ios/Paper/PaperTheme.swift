@@ -25,12 +25,14 @@ enum Appearance: String, CaseIterable, Identifiable {
 struct PaperTheme {
     let bg, panel, panelStrong, soft, hover, selected, ink, muted, faint, line, signal, accentInk: Color
     let isDark: Bool
+    var starAction: Color { isDark ? Color(hex: 0xa8443b) : signal }
+
     static let readAction = Color(hex: 0x3f6f55)
 
     static let light = PaperTheme(
         bg: 0xf4f3ef, panel: 0xfbfaf7, panelStrong: 0xffffff,
         soft: 0xefeee9, hover: 0xe9e8e3, selected: 0xe3e2dd,
-        ink: 0x191918, muted: 0x74736d, faint: 0x66655e, line: 0xdeddd7,
+        ink: 0x191918, muted: 0x66655e, faint: 0x66655e, line: 0xdeddd7,
         signal: 0x9c4037, accentInk: 0xffffff, isDark: false
     )
 

@@ -2,36 +2,73 @@ import XCTest
 
 final class LibraryLayoutTests: XCTestCase {
     @MainActor
-    func testListAndReaderFitBothMiniOrientations() async throws {
+    func testBlackLayout() async throws {
+        try await verifyLayout(appearance: "Black")
+    }
+
+    @MainActor
+    func testLightLayout() async throws {
+        try await verifyLayout(appearance: "Light")
+    }
+
+    @MainActor
+    private func verifyLayout(appearance: String) async throws {
         continueAfterFailure = false
         let fixtures = [
             "/api/status": #"{"apiVersion":1,"auth":{"enabled":false,"bearerTokens":true,"pkceDeviceFlow":true}}"#,
             "/api/navigation": try fixture("navigation"),
             "/api/entries": try fixture("entries")
         ]
+        let fixtureJSON = String(decoding: try JSONEncoder().encode(fixtures), as: UTF8.self)
         let app = XCUIApplication()
-        app.launchEnvironment["PAPER_UI_FIXTURES"] = String(decoding: try JSONEncoder().encode(fixtures), as: UTF8.self)
-        app.launchArguments += ["-appearance", "Black"]
-        XCUIDevice.shared.orientation = .portrait
-        defer { XCUIDevice.shared.orientation = .portrait }
-        app.launch()
-
-        let address = app.textFields["Server address"]
-        if app.buttons["Connect"].waitForExistence(timeout: 5) {
-            address.tap()
-            address.typeText("https://paper.example.org")
-            app.buttons["Connect"].tap()
+        app.launchEnvironment["PAPER_UI_FIXTURES"] = fixtureJSON
+        app.launchArguments = ["-appearance", appearance, "--clear-test-session"]
+        addTeardownBlock { () async throws in
+            await MainActor.run {
+                let cleanupApp = XCUIApplication()
+                cleanupApp.terminate()
+                XCUIDevice.shared.orientation = .portrait
+                cleanupApp.launchEnvironment["PAPER_UI_FIXTURES"] = fixtureJSON
+                cleanupApp.launchArguments = ["--clear-test-session"]
+                cleanupApp.launch()
+                defer { cleanupApp.terminate() }
+                XCTAssertTrue(cleanupApp.buttons["Connect"].waitForExistence(timeout: 10), "Expected test session to be cleared")
+            }
         }
 
-        try await verifyColumns(in: app, width: 744, orientation: "Portrait")
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        let address = app.textFields["Server address"]
+        address.tap()
+        address.typeText("https://paper.example.org")
+        connect.tap()
+
+        let note = app.alerts["No login required"]
+        let message = "This server has no login. Anyone who can reach it can read and change your library."
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        XCTAssertTrue(note.staticTexts[message].exists)
+        note.buttons["OK"].tap()
+
+        try await verifyColumns(in: app, width: 744, orientation: "Portrait", appearance: appearance)
         app.terminate()
+        app.launchArguments = ["-appearance", appearance]
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
-        try await verifyColumns(in: app, width: 1133, orientation: "Landscape")
+        try await verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: appearance)
+        XCTAssertFalse(note.exists)
+
+        app.buttons["Library options"].tap()
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Disconnect"].exists)
     }
 
     @MainActor
-    private func verifyColumns(in app: XCUIApplication, width: CGFloat, orientation: String) async throws {
+    private func verifyColumns(
+        in app: XCUIApplication, width: CGFloat, orientation: String, appearance: String
+    ) async throws {
         let window = app.windows.firstMatch
         var windowFrame = window.frame
         for _ in 0..<30 where abs(windowFrame.width - width) >= 1 {
@@ -54,7 +91,7 @@ final class LibraryLayoutTests: XCTestCase {
         print("Verified \(orientation) with list and reader at \(windowFrame.width) pt")
 
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "iPad mini \(orientation)"
+        screenshot.name = "iPad mini \(orientation) \(appearance)"
         screenshot.lifetime = .keepAlways
         add(screenshot)
     }
