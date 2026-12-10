@@ -11,7 +11,8 @@ export class BriefingLibraryService {
 
   constructor(private readonly db: PaperDatabase, private readonly markEntriesRead: (ids: string[]) => Promise<unknown>) {}
 
-  summary(briefing: BriefingRecord): BriefingSummary {
+  summary(briefing: BriefingRecord | BriefingSummary): BriefingSummary {
+    if ('entryCount' in briefing) return briefing
     return { id: briefing.id, kind: briefing.kind, subject: briefing.subject, status: briefing.status,
       windowStart: briefing.windowStart, cutoff: briefing.cutoff, createdAt: briefing.createdAt,
       deliveredAt: briefing.deliveredAt, acknowledgedAt: briefing.acknowledgedAt,

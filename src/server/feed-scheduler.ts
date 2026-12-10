@@ -9,6 +9,7 @@ import { boundedFetch, FeedHttpError, FEED_HTTP_DEFAULTS, validLastModified, typ
 import type { FeedLease, FetchCompletion } from './feed-fetch-state.js'
 import { subscriptionUrl } from './subscription-url.js'
 import { completeFeed } from './feed-completion.js'
+import { retryBusy } from './transaction.js'
 
 const LEASE_MARGIN_MS = 5000
 
@@ -200,12 +201,16 @@ export class StandaloneFeedScheduler {
       if (result.committed && parsed) this.db.rules.scheduleRegex()
       return { kind: !result.committed ? 'stale' : status === 304 ? 'notModified' : 'fetched', ambiguous: result.committed ? result.value : 0 }
     } catch (error) {
+      if (signal?.aborted) {
+        await retryBusy(() => this.db.feedFetch.release(lease))
+        return { kind: 'stale', ambiguous: 0 }
+      }
       const now = Date.now()
       const failures = Math.min(lease.failures + 1, 1000)
       const backoff = Math.min(this.retryMax, this.retryBase * 2 ** Math.min(failures - 1, 30))
       // Jitter spreads recovery work without shortening the publisher's delay.
       const nextFetchAt = Math.max(now + Math.round(backoff * (0.8 + Math.random() * 0.2)), retryAfterTime(retryAfter, now))
-      const lastError = error instanceof FeedHttpError ? error.code : signal?.aborted ? 'aborted' : status === 200 ? 'ingestion' : `http-${status}`
+      const lastError = error instanceof FeedHttpError ? error.code : status === 200 ? 'ingestion' : `http-${status}`
       const result = this.db.feedFetch.complete(lease, now, { nextFetchAt, failures, redirectsJson, lastStatus: status, lastError, retryAfterUntil: retryAfterTime(retryAfter, now),
         ...(discardValidators ? { etag: '', lastModified: '' } : {}) }, () => {})
       return { kind: result.committed ? 'failed' : 'stale', ambiguous: 0 }

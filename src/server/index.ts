@@ -1293,6 +1293,7 @@ async function shutdown() {
   await iconsStopped
   await hooksStopped
   await deliveryStopped
+  await database.drain(true)
   storage.close()
   clearTimeout(deadline)
 }

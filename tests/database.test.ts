@@ -56,7 +56,7 @@ describe('Paper read model', () => {
     database.upsertEntries([entry({ id: 'keep', title: 'Revised title', timestamp: 100, feedId: 'updated-feed' })])
     expectMatchingEntryState(current)
     const filter = await database.createMuteFilter('revised', 'title')
-    await database.backfillMuteFilters()
+    await database.drain()
     expect(database.muteFilters()[0].matchCount).toBe(1)
     expectMatchingEntryState(current)
     database.deleteMuteFilter(filter.id)
@@ -482,13 +482,37 @@ describe('Paper read model', () => {
     expect(database.localEntriesPage({ kind: 'all', id: 'all', title: 'All' }, { query: 'peculiar compositor' }).items.map(item => item.id)).toEqual(['one'])
   })
 
+  it('decorates a page with the latest Readwise save across current and former URLs', () => {
+    database.replaceNavigation(navigation)
+    const oldUrl = 'https://example.test/old'
+    const url = 'https://example.test/current'
+    const audio = { url: 'https://example.test/episode.mp3', type: 'audio/mpeg' }
+    database.upsertEntries([entry({ url: oldUrl })])
+    database.upsertEntries([entry({ url, enclosures: [audio] }), entry({ id: 'two', url: 'https://example.test/other' })])
+    database.saveReadingProgress('one', 0.6)
+    const save = database.greaderDatabase.prepare('INSERT INTO readwise_saves (url, saved_at) VALUES (?, ?)')
+    save.run(url, '2026-09-01T10:00:00Z')
+    save.run(oldUrl, '2026-09-02T10:00:00Z')
+    const page = database.localEntriesPage({ kind: 'all', id: 'all', title: 'All' }).items
+    const decorated = page.find(item => item.id === 'one')
+    expect(decorated).toMatchObject({ readingPosition: 0.6, readwiseSavedAt: '2026-09-02T10:00:00Z', linkNumber: 1, enclosures: [audio] })
+    expect(page.find(item => item.id === 'two')?.readwiseSavedAt).toBeUndefined()
+    expect(database.recentReading()).toEqual([decorated])
+  })
+
   it('reports database storage and can checkpoint a large WAL', () => {
+    const sql = database.greaderDatabase
+    expect(sql.prepare('PRAGMA synchronous').get()?.synchronous).toBe(1)
+    expect(sql.prepare('PRAGMA temp_store').get()?.temp_store).toBe(2)
+    expect(sql.prepare('PRAGMA cache_size').get()?.cache_size).toBe(-65536)
     database.replaceNavigation(navigation)
     database.upsertEntries([entry({ id: 'one' })])
 
     const before = database.storageStatus()
     expect(before.databaseBytes).toBeGreaterThan(0)
+    sql.exec('PRAGMA busy_timeout = 250')
     expect(database.checkpointWalIfLarge(0)).toBe(true)
+    expect(sql.prepare('PRAGMA busy_timeout').get()?.timeout).toBe(250)
     expect(database.storageStatus().walBytes).toBeLessThanOrEqual(before.walBytes)
   })
 

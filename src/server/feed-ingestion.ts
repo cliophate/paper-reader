@@ -1,7 +1,9 @@
 import type { PaperDatabase } from './db.js'
 import { parseFeed, feedUrl, type ParsedFeed } from './feed-parser.js'
 import { detectKind } from './entry-kind.js'
-import { excerpt, firstImage, readingMinutes } from './text.js'
+import { decodeHtmlText, firstImage, plainText } from './text.js'
+import { normalizeFeedContent, normalizeFeedThumbnail } from './feed-content.js'
+import { displayFeedTitle } from './feed-url-display.js'
 
 export interface FeedEndpoint {
   backendId: string
@@ -64,21 +66,29 @@ export function ingestFeed(db: PaperDatabase, input: FeedEndpoint & ({ xml: stri
     }
     changes.set(id, previous)
   }
-  const items = parsed.entries.map(item => ({
-    identity: {
-      externalId: item.externalId, previousExternalIds: item.externalId ? changes.get(item.externalId) : undefined,
-      url: item.url, publishedAt: item.publishedAt, title: item.title, author: item.author,
-    },
-    entry: {
-      feedTitle: parsed.title, feedUrl: parsed.siteUrl, title: item.title || 'Untitled', author: item.author,
-      url: item.url, contentHtml: item.contentHtml, excerpt: excerpt(item.contentHtml),
-      publishedAt: item.publishedAt, timestamp: item.publishedAt ? Date.parse(item.publishedAt) : fetchedTime,
-      crawledAt: fetchedTime, readingMinutes: readingMinutes(item.contentHtml),
-      enclosures: item.enclosures,
-      thumbnailUrl: firstImage(item.contentHtml) || item.thumbnailUrl,
-      kind: detectKind(parsed.title, item.url, parsed.siteUrl),
-    },
-  }))
+  const feedTitle = displayFeedTitle(decodeHtmlText(parsed.title))
+  const items = parsed.entries.map(item => {
+    const title = item.title || 'Untitled'
+    const contentHtml = normalizeFeedContent({ contentHtml: item.contentHtml, feedTitle, title: decodeHtmlText(title), url: item.url })
+    const normalizedContentText = plainText(contentHtml)
+    const excerpt = normalizedContentText.length <= 220 ? normalizedContentText : `${normalizedContentText.slice(0, 220).replace(/\s+\S*$/, '')}...`
+    return {
+      identity: {
+        externalId: item.externalId, previousExternalIds: item.externalId ? changes.get(item.externalId) : undefined,
+        url: item.url, publishedAt: item.publishedAt, title: item.title, author: item.author,
+      },
+      entry: {
+        feedTitle: parsed.title, feedUrl: parsed.siteUrl, title, author: item.author,
+        url: item.url, contentHtml, normalizedContentText, excerpt,
+        publishedAt: item.publishedAt, timestamp: item.publishedAt ? Date.parse(item.publishedAt) : fetchedTime,
+        crawledAt: fetchedTime, readingMinutes: Math.max(1, Math.ceil(normalizedContentText.split(' ').length / 230)),
+        enclosures: item.enclosures,
+        thumbnailUrl: normalizeFeedThumbnail({ url: item.url, thumbnailUrl: firstImage(item.contentHtml) || item.thumbnailUrl,
+          contentHtml, originalContentHtml: item.contentHtml }),
+        kind: detectKind(parsed.title, item.url, parsed.siteUrl),
+      },
+    }
+  })
   // Counts are returned from persisted identity outcomes. The checkpoint records
   // successful batch delivery, including explicitly recorded ambiguities.
   const checkpoint = { fetchedAt: new Date(fetchedTime).toISOString(), requestUrl, responseUrl }
