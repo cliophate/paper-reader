@@ -55,6 +55,10 @@ type CompiledRule = ReturnType<typeof compileRule>
 type MatchedEntry = Pick<Entry, 'id' | 'read' | 'starred'>
 const ruleSelect = 'SELECT r.*, f.phrase FROM article_rules r JOIN mute_filters f ON f.id=r.id LEFT JOIN regex_rules x ON x.id=r.id'
 
+export class ArticleRuleError extends Error {
+  constructor(message: string, readonly status: 404 | 409) { super(message) }
+}
+
 export class ArticleRules {
   onHiddenMatches?: () => void
   private readonly db: DatabaseSync
@@ -64,35 +68,84 @@ export class ArticleRules {
 
   count() { return Number(this.db.prepare('SELECT count(*) AS count FROM article_rules').get()!.count) }
 
-  async save(input: { query?: unknown; actions?: unknown; targetId?: unknown; applyExisting?: unknown },
-    preview: (query: string) => Promise<unknown> = (query: string) => this.previewRegex(parseSearch(query, 'rule').root)) {
-    const query = ruleQuery(input?.query, 'rule')
-    const actions = input.actions
+  async save(input: { query?: unknown; phrase?: unknown; scope?: unknown; feedId?: unknown;
+    actions?: unknown; targetId?: unknown; applyExisting?: unknown },
+    preview: (query: string) => Promise<unknown> = query => this.previewRegex(parseSearch(query, 'rule').root), ruleId?: string) {
+    const current = ruleId === undefined ? undefined : this.paper.muteFilters(ruleId)[0]
+    if (ruleId !== undefined && !current) throw new ArticleRuleError('Rule not found.', 404)
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new SearchLimitError('Enter rule settings.')
+    if (input.query !== undefined && input.phrase !== undefined) throw new SearchLimitError('Enter a search query or a phrase.')
+    const scope = input.scope === undefined ? (input.query === undefined ? current?.scope ?? 'query' : 'query') : input.scope
+    const text = input.query !== undefined ? input.query : input.phrase !== undefined ? input.phrase : current?.phrase
+    let phrase: string
+    let feedId = ''
+    if (scope === 'query') {
+      if (input.feedId !== undefined && input.feedId !== '') throw new SearchLimitError('Put feed and folder filters in the search query.')
+      phrase = ruleQuery(text, 'rule')
+    } else {
+      if (scope !== 'title' && scope !== 'content' && scope !== 'any') throw new SearchLimitError('Unknown rule scope.')
+      if (input.query !== undefined || typeof text !== 'string' || text.trim().length < 2 || text.trim().length > 240)
+        throw new SearchLimitError('Enter a phrase of 2 to 240 characters.')
+      phrase = text.trim()
+      const feed = input.feedId === undefined ? current?.feedId ?? '' : input.feedId
+      if (typeof feed !== 'string' || (feed && feed !== current?.feedId && !this.db.prepare('SELECT 1 FROM feeds WHERE id=?').get(feed)))
+        throw new SearchLimitError('Unknown feed.')
+      feedId = feed
+    }
+    const actions = input.actions === undefined ? current?.actions : input.actions
     if (!Array.isArray(actions) || !actions.length || actions.some(action => !['hide', 'read', 'star', 'notify'].includes(action)))
       throw new SearchLimitError('Choose at least one rule action.')
+    const actionSet = [...new Set(actions)]
     if (input.applyExisting !== undefined && typeof input.applyExisting !== 'boolean') throw new SearchLimitError('Choose whether to apply the rule to existing articles.')
-    const regex = usesRegex(parseSearch(query, 'rule').root)
-    if (regex) {
-      if (actions.some(action => action !== 'hide')) throw new SearchLimitError(REGEX_ACTION_HINT)
-      await preview(query)
+    const regex = scope === 'query' && usesRegex(parseSearch(phrase, 'rule').root)
+    if (regex || scope !== 'query') {
+      if (actionSet.some(action => action !== 'hide')) throw new SearchLimitError(regex ? REGEX_ACTION_HINT : 'A phrase rule can only hide articles.')
+      if (regex) await preview(phrase)
     }
-    const id = randomUUID()
+
+    const id = ruleId ?? randomUUID()
     transaction(this.db, () => {
+      if (current) {
+        const saved = this.db.prepare(`SELECT f.phrase, f.scope, f.feed_id, r.actions, r.target_id
+          FROM mute_filters f JOIN article_rules r ON r.id=f.id WHERE f.id=?`).get(id)
+        if (!saved) throw new ArticleRuleError('Rule not found.', 404)
+        if (saved.phrase !== current.phrase || saved.scope !== current.scope || saved.feed_id !== current.feedId
+          || JSON.stringify(JSON.parse(String(saved.actions))) !== JSON.stringify(current.actions) || (saved.target_id ?? '') !== current.targetId)
+          throw new ArticleRuleError('The rule changed. Reload it before saving.', 409)
+      }
       let target: string | null = null
       if (actions.includes('notify')) {
-        if (typeof input.targetId !== 'string' || !this.db.prepare('SELECT 1 FROM webhook_targets WHERE id=?').get(input.targetId))
+        const requested = input.targetId === undefined ? current?.targetId : input.targetId
+        if (typeof requested !== 'string' || !this.db.prepare('SELECT 1 FROM webhook_targets WHERE id=?').get(requested))
           throw new SearchLimitError('Choose an existing notification target.')
-        target = input.targetId
+        target = requested
       }
-      this.db.prepare("INSERT INTO mute_filters(id,phrase,scope,created_at) VALUES (?,?,'query',?)").run(id, query, new Date().toISOString())
-      if (regex) {
-        this.db.prepare(`INSERT INTO regex_rules(id,cursor,failures) SELECT ?,
-          CASE WHEN ? THEN 0 ELSE coalesce(max(sequence),0) END, 0 FROM article_arrivals`).run(id, Number(input.applyExisting === true))
-        return
+      const sameActions = (other: unknown[]) => other.length === actionSet.length && other.every(action => actionSet.includes(action))
+      const applyExisting = input.applyExisting === true
+      if (current) {
+        const matchChanged = current.phrase !== phrase || current.scope !== scope || current.feedId !== feedId
+        const actionsChanged = !sameActions(current.actions) || (current.targetId || null) !== target
+        if (!matchChanged && !actionsChanged && !applyExisting && !current.disabled) return
+        if (matchChanged || actionsChanged) {
+          const duplicates = this.db.prepare(`SELECT r.actions FROM article_rules r JOIN mute_filters f ON f.id=r.id
+            WHERE f.id!=? AND f.phrase=? AND f.scope=? AND f.feed_id=? AND r.target_id IS ?`).all(id, phrase, scope, feedId, target)
+          if (duplicates.some(row => sameActions(JSON.parse(String(row.actions))))) throw new ArticleRuleError('An article rule already uses these settings.', 409)
+        }
+        if (matchChanged || !actions.includes('hide')) this.db.prepare('DELETE FROM muted_entries WHERE filter_id=?').run(id)
+        this.db.prepare('DELETE FROM rule_remote_state WHERE rule_id=?').run(id)
+        this.db.prepare('DELETE FROM regex_rules WHERE id=?').run(id)
+        this.db.prepare('DELETE FROM sync_state WHERE key=?').run(`mute_unicode_v1:${id}`)
+        this.db.prepare('UPDATE mute_filters SET phrase=?,scope=?,feed_id=? WHERE id=?').run(phrase, scope, feedId, id)
+      } else {
+        this.db.prepare('INSERT INTO mute_filters(id,phrase,scope,feed_id,created_at) VALUES (?,?,?,?,?)')
+          .run(id, phrase, scope, feedId, new Date().toISOString())
       }
-      this.db.prepare(`UPDATE article_rules SET actions=?,target_id=?,scan_end=CASE WHEN ? THEN
+      if (scope !== 'query' && !applyExisting) this.paper.setSyncValue(`mute_unicode_v1:${id}`, 'done')
+      if (regex) this.db.prepare(`INSERT INTO regex_rules(id,cursor,failures) SELECT ?,
+        CASE WHEN ? THEN 0 ELSE coalesce(max(sequence),0) END, 0 FROM article_arrivals`).run(id, Number(applyExisting))
+      this.db.prepare(`UPDATE article_rules SET actions=?,target_id=?,cursor=0,scan_end=CASE WHEN ? THEN
         (SELECT coalesce(max(sequence),0) FROM article_arrivals) ELSE 0 END WHERE id=?`)
-        .run(JSON.stringify([...new Set(actions)]), target, Number(input.applyExisting === true), id)
+        .run(JSON.stringify(actionSet), target, Number(applyExisting && scope === 'query' && !regex), id)
     })
     return id
   }
@@ -265,10 +318,11 @@ export class ArticleRules {
       const inserted = await retryBusy(() => {
         if (this.closed) return
         return transaction(this.db, () => {
-          // Another connection may have removed the rule or committed this batch.
+          // The rule or its cursor may have changed while the worker was running.
           const updated = this.db.prepare(`UPDATE regex_rules SET cursor=?, failures=CASE
-            WHEN ? THEN ? WHEN ? THEN failures+1 ELSE 0 END WHERE id=? AND cursor=? RETURNING failures`)
-            .get(through, Number(error instanceof RegexWorkerUnavailable), REGEX_FAILURE_LIMIT, Number(Boolean(error)), rule.id, rule.cursor)
+            WHEN ? THEN ? WHEN ? THEN failures+1 ELSE 0 END WHERE id=? AND cursor=?
+              AND EXISTS (SELECT 1 FROM mute_filters f WHERE f.id=regex_rules.id AND f.phrase=?) RETURNING failures`)
+            .get(through, Number(error instanceof RegexWorkerUnavailable), REGEX_FAILURE_LIMIT, Number(Boolean(error)), rule.id, rule.cursor, rule.phrase)
           if (!updated) return
           if (!job || error) {
             this.paper.recordActivity({ kind: 'filter', origin: 'rule',

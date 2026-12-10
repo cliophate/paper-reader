@@ -51,7 +51,7 @@ describe('reader link numbers', () => {
     expect(before.results).toHaveLength(1)
     for (const response of [{ ...existing, contentHtml: '' }, existing]) {
       const numbered = db.numberEntries([response])
-      expect(numbered[0]).toEqual({ ...response, linkNumber: decorated.linkNumber, stateRevision: decorated.stateRevision,
+      expect(numbered[0]).toEqual({ ...response, labels: [], linkNumber: decorated.linkNumber, stateRevision: decorated.stateRevision,
         modifiedAtMs: decorated.modifiedAtMs, lastReadAt: decorated.lastReadAt, readingPosition: 0.45 })
       expect(snapshot()).toEqual(before)
     }

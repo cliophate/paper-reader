@@ -1,3 +1,4 @@
+import type { LabelSummary } from '../shared/article-labels'
 import { api, playback } from './api'
 import { articleEditsLocked, clearArticleEdits, lockArticleEdits, overlayQueuedEdits } from './offlineQueue'
 import { indexedDatabase } from './indexedDatabase'
@@ -135,6 +136,7 @@ export async function offlineArticles(): Promise<Entry[]> {
 }
 
 export function inOfflineStream(entry: Entry, stream: StreamRef) {
+  if (stream.kind === 'label') return entry.labels?.some(label => String(label.id) === stream.id) ?? false
   if (stream.kind === 'starred') return entry.starred
   if (stream.kind === 'feed') return entry.feedId === stream.id
   return stream.kind !== 'category' || entry.offline?.folders.some(folder => folder.id === stream.id)
@@ -143,7 +145,14 @@ export function inOfflineStream(entry: Entry, stream: StreamRef) {
 export function offlineNavigation(items: Entry[]): NavigationPayload {
   const feeds = new Map<string, Feed>()
   const folders = new Map<string, Folder>()
+  const labels = new Map<number, LabelSummary>()
   for (const entry of items) {
+    for (const label of entry.labels ?? []) {
+      const current = labels.get(label.id) ?? { ...label, count: 0, unreadCount: 0 }
+      current.count++
+      if (!entry.read) current.unreadCount++
+      labels.set(label.id, current)
+    }
     let feed = feeds.get(entry.feedId)
     if (!feed) {
       feed = { id: entry.feedId, title: entry.feedTitle, linkNumber: entry.offline?.feedNumber, url: entry.feedUrl, siteUrl: '', iconUrl: '',
@@ -159,6 +168,7 @@ export function offlineNavigation(items: Entry[]): NavigationPayload {
     }
   }
   return { unread: items.filter(entry => !entry.read).length, starred: items.filter(entry => entry.starred).length,
+    ...(labels.size > 0 && { labels: [...labels.values()].sort((a, b) => a.title.localeCompare(b.title)) }),
     folders: [...folders.values()], uncategorized: [...feeds.values()].filter(feed => !feed.categories.length) }
 }
 

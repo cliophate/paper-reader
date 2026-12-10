@@ -1,3 +1,4 @@
+import type { ArticleLabel, LabelSummary } from '../shared/article-labels'
 import type { SavedView, ViewCount } from '../shared/saved-views'
 import type { OfflineEdit, OfflineReceipt } from '../shared/offline'
 import type { FeedOverrideView, FeedOverrideUpdate } from '../shared/feed-overrides'
@@ -54,6 +55,14 @@ function annotationPage({ entryId, before, limit, query, signal }: {
 }
 
 export const api = {
+  saveLabel: (title: string, id?: number) => request<LabelSummary>(id === undefined ? '/api/labels' : `/api/labels/${id}`, {
+    method: id === undefined ? 'POST' : 'PATCH', body: JSON.stringify({ title }),
+  }),
+  deleteLabel: (id: number) => request<{ ok: boolean }>(`/api/labels/${id}`, { method: 'DELETE' }),
+  attachLabel: (entryId: string, input: { labelId: number } | { title: string }) =>
+    request<{ labels: ArticleLabel[] }>(`/api/entries/${encodeURIComponent(entryId)}/labels`, { method: 'POST', body: JSON.stringify(input) }),
+  detachLabel: (entryId: string, labelId: number) =>
+    request<{ labels: ArticleLabel[] }>(`/api/entries/${encodeURIComponent(entryId)}/labels/${labelId}`, { method: 'DELETE' }),
   viewCounts: (signal: AbortSignal) => request<Record<string, ViewCount>>('/api/views/counts', { signal }),
   viewCount: (query: string, unreadOnly: boolean, signal: AbortSignal) => request<ViewCount>('/api/views/count', { method: 'POST', body: JSON.stringify({ query, unreadOnly }), signal }),
   saveView: (title: string, query: string, view?: SavedView) => request(view ? '/api/views/' + view.id : '/api/views', {
@@ -124,6 +133,11 @@ export const api = {
   previewRule: (query: string) => request<{ count: number; capped?: boolean; items: Array<Pick<Entry, 'id' | 'title' | 'feedTitle'>> }>('/api/rules/preview', { method: 'POST', body: JSON.stringify({ query }) }),
   addRule: (query: string, actions: MuteFilter['actions'], targetId: string, applyExisting: boolean) =>
     request<MuteFilter>('/api/rules', { method: 'POST', body: JSON.stringify({ query, actions, targetId, applyExisting }) }),
+  editRule: (id: string, match: { query: string } | { phrase: string; scope: string; feedId: string },
+    actions: MuteFilter['actions'], targetId: string, applyExisting: boolean) =>
+    request<MuteFilter>('/api/rules/' + encodeURIComponent(id), {
+      method: 'PATCH', body: JSON.stringify({ ...match, actions, targetId, applyExisting }),
+    }),
   hiddenByRule: (id: string, after = '') => request<{ items: Array<Pick<Entry, 'id' | 'title'>>; next: string }>(
     '/api/rules/' + encodeURIComponent(id) + '/hidden?after=' + encodeURIComponent(after)),
   previewFilter: (phrase: string, scope: string, feedId: string) => request<{ count: number; items: Entry[]; truncated: boolean }>('/api/filters/preview', { method: 'POST', body: JSON.stringify({ phrase, scope, feedId }) }),

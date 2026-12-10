@@ -54,16 +54,16 @@ export function organizationRouter({ database, backend, synchronizer, navigation
 }) {
   const router = Router()
   const local = backend.identity.kind === 'standalone'
-  const withViews = (revision: number | null, navigation: NavigationPayload): OrganizationView =>
+  const withReaderStreams = (revision: number | null, navigation: NavigationPayload): OrganizationView =>
     ({ backend: backend.identity.kind, capabilities: backend.organizationCapabilities, revision,
-      navigation: { ...navigation, savedViews: database.savedViews.list() } })
+      navigation: { ...navigation, savedViews: database.savedViews.list(), labels: database.labels.list() } })
   const localSnapshot = () => {
     const data = database.organization.snapshot(backend.identity.id)
-    return withViews(data.revision, data.navigation)
+    return withReaderStreams(data.revision, data.navigation)
   }
   const snapshot = async (cached = false): Promise<OrganizationView> => local
     ? localSnapshot()
-    : withViews(null, database.numberNavigation(await (cached && navigation ? navigation() : backend.navigation())))
+    : withReaderStreams(null, database.numberNavigation(await (cached && navigation ? navigation() : backend.navigation())))
   router.use((_request, response, next) => { response.set('Cache-Control', 'no-store'); next() })
   router.get('/', asyncRoute(async (request, response) => {
     try {

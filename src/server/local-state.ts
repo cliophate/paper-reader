@@ -38,7 +38,8 @@ export class LocalStateService {
       if (labels.size) editArticleLabels(this.db.greaderDatabase, rows.map(row => BigInt(String(row.number))), labels)
       return change
     })
-    this.emitFields(change, fields)
+    if (labels.size) this.invalidate()
+    else this.emitFields(change, fields)
     return change
   }
 

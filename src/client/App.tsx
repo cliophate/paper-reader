@@ -1,3 +1,5 @@
+import type { ArticleLabel, LabelSummary } from '../shared/article-labels'
+import { ArticleLabelControls, LabelSources } from './components/ArticleLabels'
 import { annotationQueueEvent, queueArticleEdit, replayAnnotationEdits, replayArticleEdits, saveAnnotation } from './offlineQueue'
 import { searchCopies } from './offlineSearch'
 import { OfflineDownloads, useOfflineDownload } from './components/OfflineDownloads'
@@ -138,7 +140,7 @@ function Reader() {
   const [before, setBefore] = useState(initialLocation.before || '')
   const dates = useMemo(() => ({ after, before: before && Number.isFinite(Date.parse(before)) ? new Date(Date.parse(before) + 86400000).toISOString() : '' }), [after, before])
   const [libraryMode, setLibraryMode] = useState<'stream' | 'recent' | 'offline'>(initialLocation.library || 'stream')
-  const searchStream = stream.kind === 'view' && libraryMode === 'stream' ? stream : selectedSearchStream
+  const searchStream = (stream.kind === 'view' || stream.kind === 'label') && libraryMode === 'stream' ? stream : selectedSearchStream
   const [linkedCollection, setLinkedCollection] = useState(initialLocation.view === 'pulse' && !initialLocation.collectionFilter ? initialLocation.collection : undefined)
   const [collectionFilter, setCollectionFilter] = useState<ReaderLocation['collectionFilter']>()
   const [pulseContext, setPulseContext] = useState<PulseContext | null>(() => savedPulseContext(initialLocation.collection))
@@ -342,7 +344,8 @@ function Reader() {
         return view && (view.title !== current.title || view.query !== current.viewQuery) ? { ...current, title: view.title, viewQuery: view.query } : current
       }
       const title = current.kind === 'category' ? snapshot.navigation.folders.find(folder => folder.id === current.id)?.title
-        : current.kind === 'feed' ? uniqueFeeds(snapshot.navigation).find(feed => feed.id === current.id)?.title : undefined
+        : current.kind === 'feed' ? uniqueFeeds(snapshot.navigation).find(feed => feed.id === current.id)?.title
+          : current.kind === 'label' ? snapshot.navigation.labels?.find(label => String(label.id) === current.id)?.title : undefined
       return title && title !== current.title ? { ...current, title } : current
     })
   }, [])
@@ -691,7 +694,7 @@ function Reader() {
     const patch = change.operation === 'read' ? { read: true } : change.operation === 'unread' ? { read: false } : change.operation === 'star' ? { starred: true } : { starred: false }
     setEntries(current => current.map(entry => ids.has(entry.id) ? { ...entry, ...patch, stateRevision: change.revisions?.[entry.id] ?? entry.stateRevision } : entry))
     void loadNavigation().catch(() => {})
-    if (view === 'reader' && stream.kind === 'view') void loadEntries(stream, 'keep', 'replace-in-place')
+    if (view === 'reader' && (stream.kind === 'view' || stream.kind === 'label')) void loadEntries(stream, 'keep', 'replace-in-place')
     setTopicsRefreshKey(value => value + 1)
   })
   useEffect(() => {
@@ -782,7 +785,7 @@ function Reader() {
 
   useEffect(() => {
     if (!pendingLocation) return
-    const needsNavigation = [pendingLocation.stream, pendingLocation.searchStream].some(source => source?.kind === 'feed' || source?.kind === 'category' || source?.kind === 'view')
+    const needsNavigation = [pendingLocation.stream, pendingLocation.searchStream].some(source => source?.kind === 'feed' || source?.kind === 'category' || source?.kind === 'view' || source?.kind === 'label')
     if (online && needsNavigation && !navigation) return
     const generation = readerGeneration.current
     let cancelled = false
@@ -909,12 +912,12 @@ function Reader() {
 
   const openStream = useCallback((target: StreamRef) => {
     setLibraryMode('stream'); setPulseContext(null)
-    if (target.kind === 'view') {
+    if (target.kind === 'view' || target.kind === 'label') {
       setUnreadOnly(false)
       setSearchUnread(false)
       setAfter(''); setBefore('')
     }
-    pushLocation({ ...(target.kind === 'view' && { unreadOnly: false, after: '', before: '' }), view: 'reader', stream: target, selectedId: '', query: '', mobilePane: 'stories', library: 'stream', collection: undefined })
+    pushLocation({ ...((target.kind === 'view' || target.kind === 'label') && { unreadOnly: false, after: '', before: '' }), view: 'reader', stream: target, selectedId: '', query: '', mobilePane: 'stories', library: 'stream', collection: undefined })
     setView('reader')
     setStream(target)
     setSelectedId('')
@@ -928,7 +931,11 @@ function Reader() {
       notify('This saved view was deleted.')
       openStream(allStream)
     }
-  }, [navigation, pendingLocation, stream.kind, viewQuery, notify, openStream])
+    if (!pendingLocation && navigation?.labels && stream.kind === 'label' && !navigation.labels.some(label => String(label.id) === stream.id)) {
+      notify('This label was deleted.')
+      openStream(allStream)
+    }
+  }, [navigation, pendingLocation, stream.kind, stream.id, viewQuery, notify, openStream])
 
   function viewDownloadAction(id: string) {
     return <button type="button" disabled={!online || download.busy} onClick={() => {
@@ -1171,6 +1178,13 @@ function Reader() {
   const updateEntry = useCallback((id: string, patch: Partial<Entry>) => {
     setEntries(current => current.map(entry => entry.id === id ? { ...entry, ...patch } : entry))
   }, [])
+  const updateArticleLabels = useCallback((id: string, labels: ArticleLabel[]) => {
+    updateEntry(id, { labels })
+    void loadNavigation().catch(() => {})
+    const current = currentReader.current
+    if (stream.kind === 'label' && current.stream.id === stream.id && current.selected?.id === id)
+      void loadEntries(stream, 'keep', 'replace-in-place')
+  }, [loadEntries, loadNavigation, stream, updateEntry])
 
   useEffect(() => {
     const replayNotes = () => { void replayAnnotationEdits(notify)?.catch(() => { /* Keep pending changes for the next replay. */ }) }
@@ -1842,6 +1856,8 @@ function Reader() {
             <p>All caught up</p>
             <button onClick={() => changeUnreadOnly(false)}>Show all feeds</button>
           </div>}
+          {navigation?.labels && <LabelSources labels={navigation.labels} active={view === 'reader' && libraryMode === 'stream' && stream.kind === 'label' ? stream.id : ''}
+            online={online} onOpen={openStream} onChanged={loadNavigation} />}
           <SavedViews downloadAction={viewDownloadAction} navigation={navigation} active={view === 'reader' && libraryMode === 'stream' && stream.kind === 'view' ? stream.id : ''} online={online} onOpen={openStream} onChanged={loadNavigation} initialQuery={currentSearchQuery(query, searchStream, searchUnread, dates.after, dates.before)} />
           <OrganizationSidebar snapshot={organization} navigation={navigation} active={!query ? stream : null} unreadOnly={unreadOnly} online={online} onSnapshot={applyOrganizationSnapshot} onOpen={openStream} onMarkFeed={feed => void markFeedRead(feed)} onMarkFolder={folder => void markFolderRead(folder)} onManage={manageFeed} onAddFeed={() => { setSettingsFeedId(''); setSettingsFeedView('discover'); setSettingsSection('feeds'); setOverlays({ ...closedOverlays, settings: true }) }} />
           </div>
@@ -1862,7 +1878,7 @@ function Reader() {
         <div className="reader-status" role="status">{!online ? 'Offline. Saved articles are available below.' : (navigationError || statusError || syncError) ? `Sync needs attention: ${navigationError || statusError || syncError}` : lastSync ? `Last synced ${relativeDate(lastSync)}` : status.backend === 'standalone' ? 'Ready to fetch feeds' : 'Waiting for synchronization'}{(navigationError || statusError || syncError) && online && <button onClick={() => void refresh()}>Retry</button>}</div>
         {query && online && libraryMode === 'stream' && <div className="search-controls">
           {searchHint && <span id="search-hint" role="status">{searchHint}</span>}
-          {stream.kind === 'view' ? <span>Search in {stream.title}</span> : <label>Search in<select aria-label="Search scope" value={searchStream.id} onChange={event => {
+          {(stream.kind === 'view' || stream.kind === 'label') ? <span>Search in {stream.title}</span> : <label>Search in<select aria-label="Search scope" value={searchStream.id} onChange={event => {
             const id = event.target.value
             const folder = navigation?.folders.find(item => item.id === id)
             const feed = uniqueFeeds(navigation).find(item => item.id === id)
@@ -1936,6 +1952,8 @@ function Reader() {
           active={view === 'reader' && mobilePane === 'article'}
           entry={selected}
           annotationId={annotationId}
+          labels={navigation?.labels}
+          onLabelsChanged={updateArticleLabels}
           showPlayers={!refreshOffline || offlineMedia?.id === selected.id}
           feedIconUrl={feedIcons.get(selected.feedId) || ''}
           onBack={closeEntry}
@@ -2276,6 +2294,8 @@ const ArticleView = forwardRef<HTMLElement, {
   active: boolean
   entry: Entry
   annotationId?: number
+  labels?: LabelSummary[]
+  onLabelsChanged: (id: string, labels: ArticleLabel[]) => void
   feedIconUrl: string
   showPlayers: boolean
   onBack: () => void
@@ -2321,7 +2341,7 @@ const ArticleView = forwardRef<HTMLElement, {
   nextTitle: string
   onTextSelected: () => void
   onSelectionContext: (state: SelectionContextState | null) => void
-}>(function ArticleView({ active, entry, annotationId, feedIconUrl, showPlayers, onBack, backLabel, collectionTitle, actionError, onRetryAction, fullTextError, onSendWebhook, webhookBusy, saveLabel, saveCaption, saveDisabled, online, fullMode, onFullMode, onFeedText, onRefreshText, onOffline, offlineBusy, onRemoveOffline, onPrevious, onNext, onToggleRead, onToggleStar, onSave, onCopyUrl, onFullText, onReport, onDiscuss, discussionConfigured, onKirby, notify, fullTextBusy, onAppearance, onScroll, boundaryStore, navigationBusy, onTouchEnd, previousAvailable, nextAvailable, previousTitle, nextTitle, onSelectionContext, onTextSelected }, ref) {
+}>(function ArticleView({ active, entry, annotationId, labels, onLabelsChanged, feedIconUrl, showPlayers, onBack, backLabel, collectionTitle, actionError, onRetryAction, fullTextError, onSendWebhook, webhookBusy, saveLabel, saveCaption, saveDisabled, online, fullMode, onFullMode, onFeedText, onRefreshText, onOffline, offlineBusy, onRemoveOffline, onPrevious, onNext, onToggleRead, onToggleStar, onSave, onCopyUrl, onFullText, onReport, onDiscuss, discussionConfigured, onKirby, notify, fullTextBusy, onAppearance, onScroll, boundaryStore, navigationBusy, onTouchEnd, previousAvailable, nextAvailable, previousTitle, nextTitle, onSelectionContext, onTextSelected }, ref) {
   const content = useRef<HTMLDivElement>(null)
   const annotations = useAnnotations(online, entry.id)
   const body = entry.fullText ? 'full' : 'feed'
@@ -2496,7 +2516,9 @@ const ArticleView = forwardRef<HTMLElement, {
       }}>
       <ArticleEdgeZone direction="previous" title={previousTitle} available={previousAvailable} store={boundaryStore} />
       <div key={entry.id} className="article-document">
-        <ArticleDocument entry={entry} feedIconUrl={feedIconUrl} showPlayers={showPlayers} />
+        <ArticleDocument entry={entry} feedIconUrl={feedIconUrl} showPlayers={showPlayers} labelControls={
+          <ArticleLabelControls entryId={entry.id} assigned={entry.labels} labels={labels} online={online} onChanged={onLabelsChanged} />
+        } />
       </div>
       <ArticleEdgeZone direction="next" title={nextTitle} available={nextAvailable} store={boundaryStore} />
     </div>
@@ -2541,14 +2563,16 @@ function selectedTextWithin(root: HTMLElement): string {
   return selection.toString().replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').trim()
 }
 
-function ArticleDocument({ entry, feedIconUrl, showPlayers }: { entry: Entry; feedIconUrl: string; showPlayers: boolean }) {
+function ArticleDocument({ entry, feedIconUrl, showPlayers, labelControls }: { entry: Entry; feedIconUrl: string; showPlayers: boolean; labelControls: React.ReactNode }) {
   const { contentHtml, kind, url, enclosures, thumbnailUrl } = entry
   const { html, files, posters } = useMemo(() => prepareArticleMedia({ contentHtml, kind, url, enclosures, thumbnailUrl }),
     [contentHtml, kind, url, enclosures, thumbnailUrl])
   const players = showPlayers && <EnclosurePlayers entry={entry} files={files} posters={posters} />
-  if (kind !== 'article') return <SocialArticle entry={entry} feedIconUrl={feedIconUrl} html={html}>{players}</SocialArticle>
+  if (kind !== 'article') return <><div className="social-article-labels">{labelControls}</div>
+    <SocialArticle entry={entry} feedIconUrl={feedIconUrl} html={html}>{players}</SocialArticle></>
   return <div className="article-column">
     <ArticleHeader entry={entry} feedIconUrl={feedIconUrl} />
+    {labelControls}
     {players}
     {!(showPlayers && [...posters.values()].includes(thumbnailUrl)) && <ArticleLeadImage entry={entry} html={html} />}
     <ArticleBody html={html} />
@@ -2835,7 +2859,7 @@ function Settings({ backend, section, setSection, initialFeedId, initialFeedView
   const content = section === 'access' ? <AccessSettings /> : section === 'backend' ? <BackendSettings backend={backend} /> : section === 'feeds'
     ? <FeedSettings initialView={initialFeedView} onChanged={onChanged}><FeedManager backend={backend} initialFeedId={initialFeedId} navigation={navigation} onChanged={onChanged} notify={notify} /></FeedSettings>
     : section === 'filters'
-      ? <FiltersSettings onOpenEntry={onOpenEntry} onChanged={onFiltersChanged} notify={notify} onMatchingChange={onFiltersMatching} />
+      ? <FiltersSettings feeds={uniqueFeeds(navigation)} onOpenEntry={onOpenEntry} onChanged={onFiltersChanged} notify={notify} onMatchingChange={onFiltersMatching} />
       : section === 'reports'
         ? <ReportsSettings onOpenEntry={onOpenEntry} notify={notify} />
         : section === 'activity'
@@ -3236,6 +3260,7 @@ function relativeDate(value: string): string {
 
 function streamUnreadCount(navigation: NavigationPayload | null, stream: StreamRef): number | null {
   if (!navigation) return null
+  if (stream.kind === 'label') return navigation.labels?.find(label => String(label.id) === stream.id)?.unreadCount ?? null
   if (stream.kind === 'all') return navigation.unread
   if (stream.kind === 'category') return navigation.folders.find(folder => folder.id === stream.id)?.unread ?? null
   if (stream.kind === 'feed') return uniqueFeeds(navigation).find(feed => feed.id === stream.id)?.unread ?? null

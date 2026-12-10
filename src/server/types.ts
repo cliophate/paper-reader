@@ -1,8 +1,9 @@
+import type { ArticleLabel, LabelSummary } from '../shared/article-labels.js'
 import type { SavedView } from '../shared/saved-views.js'
 import type { Enclosure } from '../shared/enclosures.js'
 export type { BriefingSelection } from '../shared/briefings.js'
 
-export type StreamKind = 'all' | 'starred' | 'category' | 'feed' | 'view'
+export type StreamKind = 'all' | 'starred' | 'category' | 'feed' | 'view' | 'label'
 
 export interface StreamRef {
   viewQuery?: string
@@ -43,6 +44,7 @@ export type EntryKind = 'article' | 'x' | 'instagram' | 'threads' | 'bluesky' | 
 // Symbol keys survive server-side object spreads and stay out of JSON responses.
 export const indexedSearchText = Symbol('indexedSearchText')
 export interface Entry {
+  labels?: ArticleLabel[]
   [indexedSearchText]?: { title: string; author: string; feedTitle: string; contentText: string; fullContentText: string }
   searchSnapshot?: string
   linkNumber?: number
@@ -78,6 +80,7 @@ export interface Entry {
 
 export interface NavigationPayload {
   savedViews?: SavedView[]
+  labels?: LabelSummary[]
   unread: number
   starred: number
   folders: Folder[]

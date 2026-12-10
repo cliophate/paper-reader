@@ -531,6 +531,44 @@ it('edits article labels, pages their streams and preserves their identity throu
   expect((await (await labelCall('stream/items/contents', [['i', '3']], 'POST')).json()).items[0].categories).not.toContain(moved)
 }, 30000)
 
+it('shares Paper labels with GReader and advances the Reader clock on each Paper edit', async () => {
+  const { request: labelCall, write } = await labelClient()
+  const entry = db.greaderDatabase.prepare('SELECT entry_id FROM article_arrivals WHERE sequence = 3').get()!
+  const id = String(entry.entry_id)
+  const clock = () => Number(db.greaderDatabase.prepare('SELECT greader_modified_ms FROM entry_state WHERE entry_id = ?').get(id)!.greader_modified_ms)
+  const categories = async () => (await (await labelCall('stream/items/contents', [['i', '3']], 'POST')).json()).items[0].categories
+  const title = 'Paper API fixture'
+  const label = db.labels.save(title)
+  try {
+    const before = clock()
+    expect(db.labels.edit(id, { labelId: label.id }, true)).toEqual([{ id: label.id, title }])
+    expect(await categories()).toContain(LABEL + title)
+    expect(clock()).toBeGreaterThan(before)
+
+    const renamed = 'Renamed Paper fixture'
+    const attached = clock()
+    db.labels.save(renamed, label.id)
+    expect(await categories()).toContain(LABEL + renamed)
+    expect(clock()).toBeGreaterThan(attached)
+    const stream = { kind: 'label' as const, id: String(label.id), title: renamed }
+
+    const moved = clock()
+    db.labels.edit(id, { labelId: label.id }, false)
+    expect(clock()).toBeGreaterThan(moved)
+    expect(await categories()).not.toContain(LABEL + renamed)
+    expect((await write('edit-tag', [['i', '3'], ['a', LABEL + renamed]])).status).toBe(200)
+    expect(db.localEntriesPage(stream).items.map(({ id, labels }) => ({ id, labels }))).toEqual([{ id, labels: [{ id: label.id, title: renamed }] }])
+
+    const tagged = clock()
+    db.labels.remove(label.id)
+    expect(clock()).toBeGreaterThan(tagged)
+    expect(await categories()).not.toContain(LABEL + renamed)
+    expect(db.localEntry(id)?.labels).toEqual([])
+  } finally {
+    if (db.labels.list(label.id).length) db.labels.remove(label.id)
+  }
+})
+
 it('hides article labels and rejects label changes for default app passwords', async () => {
   const { request, write } = await labelClient()
   const stream = LABEL + 'Hidden', moved = LABEL + 'Moved'
