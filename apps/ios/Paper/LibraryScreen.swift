@@ -101,8 +101,9 @@ struct LibraryScreen: View {
                     Section {
                         ForEach(navigation.folders) { folder in
                             let destination = Stream.category(folder.id)
-                            FolderRow(folder: folder, selected: stream == destination) {
-                                sidebarLink(folder.title, to: destination, count: folder.unread, showsCount: false) {
+                            FolderRow(folder: folder) {
+                                sidebarLink(folder.title, to: destination, count: folder.unread,
+                                            indent: folder.feeds.isEmpty ? 0 : 28) {
                                     Image(systemName: "folder")
                                 }
                             } content: {
@@ -154,13 +155,13 @@ struct LibraryScreen: View {
     }
 
     private func feedRow(_ feed: Feed, nested: Bool = false) -> some View {
-        sidebarLink(feed.title, to: .feed(feed.id), count: feed.unread, nested: nested) {
+        sidebarLink(feed.title, to: .feed(feed.id), count: feed.unread, indent: nested ? 28 : 0) {
             FeedMark(title: feed.title, url: feed.url)
         }
     }
 
     private func sidebarLink<Mark: View>(
-        _ title: String, to destination: Stream, count: Int?, nested: Bool = false, showsCount: Bool = true,
+        _ title: String, to destination: Stream, count: Int?, indent: CGFloat = 0,
         @ViewBuilder mark: () -> Mark
     ) -> some View {
         NavigationLink(value: destination) {
@@ -171,9 +172,9 @@ struct LibraryScreen: View {
                 Text(title)
                     .font(.inter(14, stream == destination ? .semibold : .regular))
                 Spacer(minLength: 4)
-                if showsCount { SidebarCount(count: count) }
+                SidebarCount(count: count)
             }
-            .padding(.leading, nested ? 20 : 0)
+            .padding(.leading, indent)
             .foregroundStyle(theme.ink)
         }
         .accessibilityElement(children: .combine)
@@ -249,30 +250,27 @@ private struct FolderRow<Label: View, Content: View>: View {
     @Environment(\.paperTheme) private var theme
     @State private var expanded = true
     let folder: Folder
-    let selected: Bool
     @ViewBuilder let label: () -> Label
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        HStack(spacing: 4) {
-            label()
-            if !folder.feeds.isEmpty {
-                Button {
-                    withAnimation { expanded.toggle() }
-                } label: {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.faint)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+        label()
+            .overlay(alignment: .leading) {
+                if !folder.feeds.isEmpty {
+                    Button {
+                        withAnimation { expanded.toggle() }
+                    } label: {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.faint)
+                            .frame(width: 28, alignment: .leading)
+                            .frame(maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(expanded ? "Collapse \(folder.title)" : "Expand \(folder.title)")
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(expanded ? "Collapse \(folder.title)" : "Expand \(folder.title)")
             }
-            SidebarCount(count: folder.unread)
-        }
-        .tag(Stream.category(folder.id))
-        .listRowBackground(selected ? theme.selected : theme.panel)
         if expanded { content() }
     }
 }
