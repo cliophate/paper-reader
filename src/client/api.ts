@@ -13,7 +13,7 @@ import type { OrganizationRequest, OrganizationResponse, OrganizationView } from
 import type { PulsePayload, StoryChoice } from '../shared/pulse'
 import type { CollectionAnswer } from '../shared/discussion'
 import type { ConnectionsSettings, ConnectionsUpdate, DestinationUpdate, SaveDestination, SaveDestinationId } from '../shared/connections'
-import type { BriefingReadResult } from '../shared/briefings'
+import type { BriefingGenerationStatus, BriefingKind, BriefingReadResult } from '../shared/briefings'
 import type { DeliveryHistoryItem, SmtpUpdate } from '../shared/briefing-delivery'
 import type { ActivityRecord, ArticleReport, BriefingDetail, BriefingSummary, CoverageFeedback, Entry, EntryPage, FullArticle, MuteFilter, NavigationPayload, StreamRef, XThreadPost } from './types'
 
@@ -132,8 +132,10 @@ export const api = {
   previewRead: (stream: StreamRef, query: string, after: string, before: string) => request<{ token: string; count: number }>('/api/streams/preview-read', { method: 'POST', body: JSON.stringify({ stream, query, after, before }) }),
   confirmRead: (token: string) => request<{ count: number; undoToken: string }>('/api/streams/confirm-read', { method: 'POST', body: JSON.stringify({ token }) }),
   navigation: () => request<NavigationPayload>('/api/navigation'),
-  briefings: () => request<BriefingSummary[]>('/api/briefings'),
-  briefing: (id: string) => request<BriefingDetail>(`/api/briefings/${encodeURIComponent(id)}`),
+  briefings: (signal?: AbortSignal) => request<BriefingSummary[]>('/api/briefings', { signal: sourceRequestSignal(signal) }),
+  briefing: (id: string, signal?: AbortSignal) => request<BriefingDetail>(`/api/briefings/${encodeURIComponent(id)}`, { signal: sourceRequestSignal(signal) }),
+  generateBriefing: (kind: BriefingKind) => request<BriefingGenerationStatus>('/api/briefings/generate', { method: 'POST', body: JSON.stringify({ kind }) }),
+  briefingGenerationStatus: (signal: AbortSignal) => request<BriefingGenerationStatus>('/api/briefings/generate/status', { signal: sourceRequestSignal(signal) }),
   markBriefingRead: (id: string) => request<BriefingReadResult>(`/api/briefings/${encodeURIComponent(id)}/read`, { method: 'POST', body: '{}' }),
   briefingFeedback: (id: string, feedback: 'useful' | 'too_broad' | 'missed') =>
     request<{ ok: boolean; feedback: string }>(`/api/briefings/${encodeURIComponent(id)}/feedback`, { method: 'POST', body: JSON.stringify({ feedback }) }),
@@ -170,6 +172,7 @@ export const api = {
     readwiseConfigured: boolean
     kirbyConfigured: boolean
     briefingConfigured: boolean
+    unreadBriefings: number
     sync: { lastCompletedAt: string | null; running?: boolean; lastError?: string | null }
   }>('/api/status', { signal: sourceRequestSignal(signal) }),
   reload: () => request<{ ok: boolean }>('/api/reload', { method: 'POST' }),

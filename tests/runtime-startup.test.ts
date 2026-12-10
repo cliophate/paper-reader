@@ -281,6 +281,70 @@ it('refuses briefing generation without a worker or explicit unsafe local opt-in
   expect(result.output).toContain('AI is unavailable')
 })
 
+it('generates on-demand briefings outside the request and scheduled delivery', async () => {
+  const { startOpenaiFixture } = await import('./fixtures/openai-provider.mjs')
+  let gate = Promise.withResolvers<void>()
+  const [model, number] = await Promise.all([startOpenaiFixture(() => gate.promise), port()])
+  const server = start('index', number, {
+    PAPER_AI_PROVIDER: 'openai', PAPER_OPENAI_BASE_URL: model.origin + '/v1', PAPER_TRUSTED_AI_ORIGINS: model.origin,
+  })
+  const base = `http://127.0.0.1:${number}`
+  const route = '/api/briefings/generate'
+  const post = (url: string, body?: unknown) => fetch(base + url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(5000),
+  })
+  const get = async (url: string) => {
+    const response = await fetch(base + url)
+    expect(response.status).toBe(200)
+    return response.json()
+  }
+  try {
+    await ready(number)
+    expect(await get(route + '/status')).toEqual({ status: 'idle' })
+    expect((await post(route, { kind: 'afternoon' })).status).toBe(400)
+    const accepted = await post(route, { kind: 'evening' })
+    expect(accepted.status).toBe(202)
+    const job = await accepted.json()
+    expect(job).toMatchObject({ status: 'running', kind: 'evening', jobId: expect.any(String), startedAt: expect.any(String) })
+    expect(await get(route + '/status')).toEqual(job)
+    expect((await post(route, { kind: 'morning' })).status).toBe(409)
+    expect(await get('/api/briefings')).toEqual([])
+
+    gate.resolve()
+    await expect.poll(() => get(route + '/status'), { timeout: 5000 }).toMatchObject({ ...job, status: 'completed', briefingId: expect.any(String), finishedAt: expect.any(String) })
+    const { briefingId } = await get(route + '/status')
+    expect(await get('/api/briefings')).toMatchObject([{ id: briefingId, status: 'on-demand', deliveredAt: null }])
+    expect(await get('/api/status')).toMatchObject({ unreadBriefings: 1 })
+    expect(await get('/api/briefings/' + briefingId)).toMatchObject({ id: briefingId, kind: 'evening', text: expect.any(String) })
+    expect((await post('/api/briefings/' + briefingId + '/read', {})).status).toBe(200)
+    expect(await get('/api/status')).toMatchObject({ unreadBriefings: 0 })
+
+    const db = new DatabaseSync(path.join(directory, 'paper.sqlite'))
+    try {
+      expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 36 })
+      expect(db.prepare('SELECT status, delivered_at FROM briefings WHERE id = ?').get(briefingId)).toMatchObject({ status: 'on-demand', delivered_at: null })
+      db.exec("INSERT INTO folders (id, title, position, synced_at) VALUES ('first', 'Writers', 1, ''), ('second', 'Writers', 2, '')")
+      const bad = await post(route)
+      expect(bad.status).toBe(202)
+      expect(await bad.json()).toMatchObject({ kind: 'morning' })
+      await expect.poll(() => get(route + '/status')).toMatchObject({ status: 'failed', error: expect.stringContaining('Writers folder') })
+      db.exec("DELETE FROM folders WHERE id IN ('first', 'second')")
+    } finally { db.close() }
+
+    const received = model.requests.length
+    gate = Promise.withResolvers<void>()
+    expect((await post(route)).status).toBe(202)
+    await expect.poll(() => model.requests.length).toBeGreaterThan(received)
+    server.child.kill('SIGTERM')
+    const stopped = await server.exited
+    expect(stopped.code, stopped.output).toBe(0)
+    const saved = new DatabaseSync(path.join(directory, 'paper.sqlite'), { readOnly: true })
+    try { expect(saved.prepare('SELECT count(*) AS total FROM briefings').get()).toMatchObject({ total: 1 }) }
+    finally { saved.close() }
+  } finally { gate.resolve(); await model.close() }
+}, 20000)
+
 it('masks SMTP credentials, sends a loopback test, and preserves the external briefing contract', async () => {
   const { startSmtpFixture } = await import('./fixtures/smtp.mjs')
   const { startOpenaiFixture } = await import('./fixtures/openai-provider.mjs')

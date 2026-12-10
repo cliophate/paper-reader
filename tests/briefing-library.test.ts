@@ -26,6 +26,22 @@ beforeEach(() => { directory = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-brie
 afterEach(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }) })
 
 describe('briefing acknowledgement', () => {
+  it('keeps on-demand editions outside the delivery lookup and cutoff after acknowledgement', async () => {
+    const record = seed()
+    db.createBriefing({ ...record, id: 'later', status: 'on-demand', cutoff: '2026-11-14T09:00:00Z' }, [])
+    const job = {
+      id: 'scheduled', kind: 'morning', editionStart: Date.parse('2026-11-14T00:00:00Z'), editionEnd: Date.parse('2026-11-15T00:00:00Z'),
+    } as Parameters<typeof db.briefingDelivery.edition>[0]
+    expect(db.unreadBriefingCount()).toBe(2)
+    expect(db.briefingDelivery.edition(job)).toBe(record.id)
+    db.markDelivered(record.id)
+    await new BriefingLibraryService(db, async () => {}).markRead('later')
+    expect(db.unreadBriefingCount()).toBe(1)
+    expect(db.lastDeliveredCutoff()).toBe(record.cutoff)
+    expect(db.briefingDelivery.edition(job, true)).toBe(record.id)
+    expect(db.briefingDelivery.edition(job)).toBe(record.id)
+  })
+
   it('lists recent briefings with distinct source counts and feedback without loading their bodies', () => {
     const record = seed(true)
     db.createBriefing({ ...record, id: 'later', createdAt: '2026-11-15T08:00:00Z' }, [])

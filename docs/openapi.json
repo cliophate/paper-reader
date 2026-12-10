@@ -151,6 +151,26 @@
         "parameters": [{"$ref": "#/components/parameters/IfNoneMatch"}]
       }
     },
+    "/api/briefings/generate": {
+      "post": {
+        "operationId": "generateBriefing",
+        "description": "Queue a briefing for the library. Paper sends no email for this edition.",
+        "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["morning", "evening"], "default": "morning"}}}}}},
+        "responses": {
+          "202": {"description": "Briefing generation started.", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/BriefingGenerationStatus"}, {"properties": {"status": {"const": "running"}}}]}}}},
+          "400": {"$ref": "#/components/responses/Error"},
+          "409": {"description": "A briefing is already being generated.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "503": {"description": "Briefing generation is unavailable.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/briefings/generate/status": {
+      "get": {
+        "operationId": "getBriefingGenerationStatus",
+        "responses": {"200": {"description": "Current or most recent on-demand job since Paper started.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BriefingGenerationStatus"}}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
     "/api/briefings/{id}": {
       "get": {
         "operationId": "getBriefing",
@@ -368,13 +388,14 @@
       },
       "Status": {
         "type": "object",
-        "required": ["apiVersion", "serverVersion", "backend", "backendInstance", "publicUrl", "auth", "features"],
+        "required": ["apiVersion", "serverVersion", "backend", "backendInstance", "publicUrl", "auth", "features", "unreadBriefings"],
         "properties": {
           "apiVersion": {"type": "integer", "const": 1},
           "serverVersion": {"type": "string"},
           "backend": {"type": "string", "enum": ["standalone", "freshrss", "miniflux"]},
           "backendInstance": {"type": "string"},
           "publicUrl": {"type": "string"},
+          "unreadBriefings": {"type": "integer", "minimum": 0, "description": "Number of briefings that have yet to be marked read."},
           "auth": {"type": "object", "required": ["enabled", "bearerTokens", "pkceDeviceFlow"], "properties": {"enabled": {"type": "boolean"}, "bearerTokens": {"type": "boolean"}, "pkceDeviceFlow": {"type": "boolean"}}},
           "features": {"type": "object", "required": ["pulse", "briefings", "discussions", "retention", "feedChecks", "articleLabels", "readerApi"], "properties": {"pulse": {"type": "boolean"}, "briefings": {"type": "boolean"}, "discussions": {"type": "boolean"}, "retention": {"type": "boolean"}, "feedChecks": {"type": "boolean"}, "articleLabels": {"type": "boolean"}, "readerApi": {"type": "boolean"}}}
         }
@@ -699,6 +720,19 @@
         "properties": {
           "text": {"type": "string"},
           "entryIds": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "BriefingGenerationStatus": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": {"type": "string", "enum": ["idle", "running", "completed", "failed"]},
+          "kind": {"type": "string", "enum": ["morning", "evening"]},
+          "jobId": {"type": "string", "format": "uuid"},
+          "startedAt": {"type": "string", "format": "date-time"},
+          "finishedAt": {"type": "string", "format": "date-time"},
+          "briefingId": {"type": "string"},
+          "error": {"type": "string"}
         }
       },
       "BriefingSummary": {

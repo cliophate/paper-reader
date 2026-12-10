@@ -23,10 +23,12 @@ import { openApi, serverVersion } from './openapi.js'
 import { ACTIVE_WINDOW, ARCHIVE_AFTER } from './pulse-rules.js'
 import crypto from 'node:crypto'
 import { once } from 'node:events'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import express, { type NextFunction, type Request, type Response } from 'express'
-import { BriefingService } from './briefing.js'
+import { BriefingGenerationError, BriefingService } from './briefing.js'
+import type { BriefingGenerationStatus } from '../shared/briefings.js'
 import { Webhooks } from './webhooks.js'
 import { webhookRoutes } from './webhook-routes.js'
 import { BriefingDelivery } from './briefing-delivery.js'
@@ -172,6 +174,9 @@ const topics = new TopicService(database, entriesSource, () => storedPulseCollec
 const briefings = new BriefingService(config, database, entriesSource, reader, topics)
 const briefingDelivery = new BriefingDelivery(config, database, briefings)
 const briefingLibrary = new BriefingLibraryService(database, ids => synchronizer.editEntries(ids, 'read', 'briefing'))
+const briefingConfigured = () => config.ai.briefingsEnabled && providerConfigured(config)
+let briefingJob: BriefingGenerationStatus = { status: 'idle' }
+let briefingWork: Promise<void> | undefined
 const discussions = new DiscussionService(database, createAiChatModel(config, database.aiActivity), {
   enabled: discussionEnabled,
   get: id => pulse.list().collections.find(collection => collection.id === id),
@@ -319,7 +324,7 @@ app.get('/api/status', (_request, response) => response.json({
   auth: { enabled: database.auth.enabled(), bearerTokens: true, pkceDeviceFlow: true },
   features: {
     pulse: providerConfigured(config) && config.collections.enabled,
-    briefings: providerConfigured(config) && config.ai.briefingsEnabled,
+    briefings: briefingConfigured(),
     discussions: discussionEnabled(),
     retention: true,
     feedChecks: !!standalone,
@@ -336,7 +341,8 @@ app.get('/api/status', (_request, response) => response.json({
   saveDestinations: destinationIds.map(id => connectionSettings.destination(id)).filter(client => client.configured)
     .map(({ id, name }) => ({ id, name })),
   kirbyConfigured: kirby.configured,
-  briefingConfigured: providerConfigured(config) && config.ai.briefingsEnabled,
+  briefingConfigured: briefingConfigured(),
+  unreadBriefings: database.unreadBriefingCount(),
   localReadsConfigured: config.sync.localReads,
   localReadsActive,
   sync: synchronizer.status(),
@@ -775,6 +781,31 @@ app.patch('/api/reports/:id', (request, response) => {
 
 app.get('/api/briefings', (request, response) => {
   sendConditionalJson(request, response, database.snapshotRevision('briefings'), () => database.listBriefings())
+})
+
+app.get('/api/briefings/generate/status', (_request, response) => {
+  response.set('Cache-Control', 'no-store').json(briefingJob)
+})
+
+app.post('/api/briefings/generate', (request, response) => {
+  if (shuttingDown || !briefingConfigured()) return response.status(503).json({ error: 'Briefing generation is unavailable. Check your AI settings.' })
+  if (briefingJob.status === 'running') return response.status(409).json({ error: 'A briefing is already being generated.' })
+  const kind = request.body?.kind === undefined ? 'morning' : request.body.kind
+  if (kind !== 'morning' && kind !== 'evening') return response.status(400).json({ error: 'Choose a morning or evening briefing.' })
+  const job = { kind, startedAt: new Date().toISOString(), jobId: crypto.randomUUID() }
+  briefingJob = { ...job, status: 'running' }
+  response.set('Cache-Control', 'no-store').status(202).json(briefingJob)
+  briefingWork = nextTurn().then(async () => {
+    try {
+      const briefing = await briefings.generateOnDemand(kind, shutdownController.signal)
+      briefingJob = { ...job, status: 'completed', finishedAt: new Date().toISOString(), briefingId: briefing.id }
+    } catch (reason) {
+      const error = shutdownController.signal.aborted ? 'Briefing generation stopped.'
+        : reason instanceof BriefingGenerationError || reason instanceof AiLimitError ? reason.message
+        : 'Paper could not generate a briefing. Try again.'
+      briefingJob = { ...job, status: 'failed', finishedAt: new Date().toISOString(), error }
+    }
+  })
 })
 
 app.get('/api/topics', asyncRoute(async (request, response) => {
@@ -1412,6 +1443,7 @@ async function shutdown() {
   await iconsStopped
   await hooksStopped
   await deliveryStopped
+  await briefingWork
   await database.drain(true)
   storage.close()
   clearTimeout(deadline)

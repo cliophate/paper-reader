@@ -1,5 +1,7 @@
 import { api, playback } from './api'
 import { articleEditsLocked, clearArticleEdits, lockArticleEdits, overlayQueuedEdits } from './offlineQueue'
+import { indexedDatabase } from './indexedDatabase'
+import type { BriefingDetail, BriefingSummary } from '../shared/briefings'
 import type { Entry, Feed, Folder, NavigationPayload, StreamRef } from './types'
 
 let locked = false
@@ -17,6 +19,53 @@ const json = (entry: Entry) => new Response(JSON.stringify(entry), { headers: { 
 
 function write<T>(run: () => Promise<T>) {
   return navigator.locks ? navigator.locks.request('paper-offline-copies', run) : run()
+}
+
+const openBriefingCache = indexedDatabase('paper-offline-briefings', db => db.createObjectStore('briefings'))
+
+async function briefingCache<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T> | undefined): Promise<T | undefined> {
+  const db = await openBriefingCache()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('briefings', mode)
+    const request = run(tx.objectStore('briefings'))
+    tx.oncomplete = () => resolve(request?.result)
+    tx.onabort = () => reject(tx.error || new Error('Could not access offline briefings.'))
+  })
+}
+
+async function loadBriefingCopy<T>(key: string, online: boolean, signal: AbortSignal, fetchCopy: () => Promise<T>,
+  keepIds?: (value: T) => string[]): Promise<T | undefined> {
+  const started = generation
+  const active = () => !signal.aborted && started === generation && !articleEditsLocked()
+  if (!active()) return
+  if (!online) {
+    const copy = await briefingCache<T | undefined>('readonly', store => store.get(key)).catch(() => undefined)
+    return active() ? copy : undefined
+  }
+  const copy = await fetchCopy()
+  await write(async () => {
+    if (!active() || typeof indexedDB === 'undefined') return
+    await briefingCache('readwrite', store => {
+      if (!active()) return
+      if (keepIds) {
+        const keep = new Set(keepIds(copy).map(id => `detail:${id}`))
+        const keys = store.getAllKeys()
+        keys.onsuccess = () => {
+          for (const saved of keys.result) if (saved !== key && !keep.has(String(saved))) store.delete(saved)
+        }
+      }
+      return store.put(copy, key)
+    })
+  }).catch(() => { /* Online reading still works if browser storage is unavailable. */ })
+  return active() ? copy : undefined
+}
+
+export async function loadBriefingList(online: boolean, signal: AbortSignal): Promise<BriefingSummary[]> {
+  return await loadBriefingCopy('list', online, signal, () => api.briefings(signal), items => items.map(item => item.id)) ?? []
+}
+
+export function loadBriefingDetail(id: string, online: boolean, signal: AbortSignal): Promise<BriefingDetail | undefined> {
+  return loadBriefingCopy(`detail:${id}`, online, signal, () => api.briefing(id, signal))
 }
 
 async function copies(cache: Cache): Promise<Entry[]> {
@@ -263,6 +312,7 @@ export async function clearOffline() {
   if (locked) {
     playback.clear()
     clearing.push(clearArticleEdits())
+    if (typeof indexedDB !== 'undefined') clearing.push(write(() => briefingCache('readwrite', store => store.clear())))
     try { localStorage.removeItem('paper-reading-positions') } catch { /* Storage can be disabled. */ }
   }
   if ('caches' in window) clearing.push(write(() => Promise.all([caches.delete(ARTICLES), caches.delete(MEDIA)])))

@@ -210,7 +210,7 @@ function Reader() {
   const [articleBoundaryStore] = useState(createArticleBoundaryStore)
   const [articleNavigation] = useState(createArticleNavigation)
   const [articleNavigationBusy, setArticleNavigationBusy] = useState(false)
-  const [status, setStatus] = useState({ backend: 'freshrss' as 'freshrss' | 'standalone' | 'miniflux', discussionConfigured: false, readwiseConfigured: false, manualWebhooks: [] as Array<{ feedId: string; folderId: string }>, saveDestinations: [] as SaveDestination[], kirbyConfigured: false, briefingConfigured: false })
+  const [status, setStatus] = useState({ backend: 'freshrss' as 'freshrss' | 'standalone' | 'miniflux', discussionConfigured: false, readwiseConfigured: false, manualWebhooks: [] as Array<{ feedId: string; folderId: string }>, saveDestinations: [] as SaveDestination[], kirbyConfigured: false, briefingConfigured: false, unreadBriefings: 0 })
   const listRef = useRef<HTMLDivElement>(null)
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
@@ -1834,7 +1834,7 @@ function Reader() {
           <SourceButton active={view === 'reader' && libraryMode === 'stream' && !query && stream.kind === 'starred'} icon="star" label="Starred" count={navigation?.starred || 0} onClick={() => openStream(starredStream)} />
           <SourceButton active={view === 'reader' && libraryMode === 'recent'} icon="reader" label="Continue reading" count={0} onClick={() => openLibrary('recent')} />
           <SourceButton active={view === 'reader' && libraryMode === 'offline'} icon="feed" label="Offline articles" count={0} onClick={() => openLibrary('offline')} />
-          <SourceButton active={view === 'briefings'} icon="reader" label="Briefings" count={0} onClick={() => openLibraryView('briefings')} />
+          <SourceButton active={view === 'briefings'} icon="reader" label="Briefings" count={status.unreadBriefings} onClick={() => openLibraryView('briefings')} />
           <SourceButton active={view === 'highlights'} icon="bookmark" label="Highlights" count={0} onClick={() => openLibraryView('highlights')} />
           <SourceButton active={view === 'pulse'} icon="topics" label="Pulse" count={0} onClick={openTopics} />
           <div className="nav-rule" />
@@ -1995,10 +1995,12 @@ function Reader() {
       </main></> : <ErrorBoundary key={view} fallback={<p className="topics-library panel" role="alert">Could not open this library.</p>}>
         <Suspense fallback={<p className="topics-library panel" role="status">Loading library...</p>}>
         {view === 'highlights' ? <Highlights online={online} onBack={openSources} onNavigate={navigateLink} /> : view === 'briefings'
-        ? <BriefingLibrary onBack={openSources} onNavigate={navigateLink} refreshKey={topicsRefreshKey} onOpenEntry={id => void openTopicEntry(id)} onMarkedRead={ids => {
+        ? <BriefingLibrary online={online} generationAvailable={status.briefingConfigured} onGenerated={() => void loadStatus().catch(() => {})}
+          onBack={openSources} onNavigate={navigateLink} refreshKey={topicsRefreshKey} onOpenEntry={id => void openTopicEntry(id)} onMarkedRead={ids => {
           const changed = new Set(ids)
           setEntries(current => current.map(entry => changed.has(entry.id) ? { ...entry, read: true } : entry))
           setTopicsRefreshKey(current => current + 1)
+          void loadStatus().catch(() => {})
           void loadNavigation().catch(() => notify('The source stories are read. Counts will refresh shortly.'))
         }} />
         : <TopicsLibrary initialCollection={linkedCollection} initialFilter={collectionFilter} discussionConfigured={status.discussionConfigured} onCollectionChange={collection => {

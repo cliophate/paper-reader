@@ -77,6 +77,7 @@ export class BriefingDeliveryStore {
   edition(job: DeliveryJob, deliveredOnly = false): string | undefined {
     const row = this.db.prepare(`
       SELECT id FROM briefings WHERE kind = ? AND cutoff >= ? AND cutoff < ?
+      AND status != 'on-demand'
       AND NOT EXISTS (SELECT 1 FROM briefing_delivery_jobs WHERE briefing_id = briefings.id AND id != ?)
       AND (? = 0 OR delivered_at IS NOT NULL)
       ORDER BY delivered_at IS NOT NULL DESC, cutoff DESC LIMIT 1
