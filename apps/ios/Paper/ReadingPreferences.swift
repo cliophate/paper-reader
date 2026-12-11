@@ -42,6 +42,7 @@ enum ReaderFont: String, CaseIterable, Identifiable {
         case .literata: "Literata-Regular"
         case .atkinson: "PaperFontPreview-atkinson-hyperlegible-next"
         case .source: "PaperFontPreview-source-sans-3"
+        case .opendyslexic: "PaperFontPreview-Accessible"
         default: "PaperFontPreview-\(rawValue)"
         }
     }
