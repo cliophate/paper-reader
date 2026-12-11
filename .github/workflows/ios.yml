@@ -158,12 +158,16 @@ jobs:
 
           xcodebuild archive -scheme Paper -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$archive" \
-            "${signing_args[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Distribution" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGNING_ALLOWED=NO \
             CURRENT_PROJECT_VERSION="$build_number"
 
+          # Export signs for App Store distribution, which needs no registered devices.
+          options="$RUNNER_TEMP/ExportOptions.plist"
+          cp ExportOptions.plist "$options"
+          /usr/libexec/PlistBuddy -c "Add :teamID string $APPLE_TEAM_ID" "$options"
+
           xcodebuild -exportArchive -archivePath "$archive" \
-            -exportOptionsPlist ExportOptions.plist -exportPath "$RUNNER_TEMP/testflight" \
+            -exportOptionsPlist "$options" -exportPath "$RUNNER_TEMP/testflight" \
             "${signing_args[@]}"
       - name: Remove the App Store Connect key
         if: always()
