@@ -41,7 +41,7 @@ struct OfflineSettings: View {
                         Text("Download now")
                     }
                 }
-                .disabled(downloading || offline.syncing || !offline.isOnline)
+                .disabled(downloading || offline.syncing || !offline.canRequestServer)
             }
             if offline.pendingCount > 0 {
                 LabeledContent("Pending article changes", value: offline.pendingCount.formatted())

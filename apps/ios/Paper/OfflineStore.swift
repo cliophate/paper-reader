@@ -19,13 +19,11 @@ struct OfflineState: Codable, Equatable {
     var modifiedAtMs: Int64?
 
     func matches(_ operation: ArticleOperation) -> Bool {
-        (operation.isReadChange ? read : starred) == operation.value
+        value(for: operation) == operation.value
     }
 
-    // Some remote backends can't supply a revision until Paper imports their state.
-    func agrees(with other: Self) -> Bool {
-        read == other.read && starred == other.starred &&
-            (stateRevision == nil || other.stateRevision == nil || stateRevision == other.stateRevision)
+    func value(for operation: ArticleOperation) -> Bool {
+        operation.isReadChange ? read : starred
     }
 
     mutating func apply(_ operation: ArticleOperation) {
@@ -116,6 +114,24 @@ struct OfflineEdit: Codable {
     let operation: ArticleOperation
     var base: OfflineState
     var retry: HighlightRetry?
+    var headline: String?
+}
+
+private struct OfflineNotices: Codable {
+    var messages: [String] = []
+    var count = 0
+
+    mutating func append(_ message: String) {
+        count += 1
+        if messages.count < 3 { messages.append(message) }
+    }
+
+    var text: String? {
+        guard !messages.isEmpty else { return nil }
+        let more = count - messages.count
+        let lines = more > 0 ? messages + ["\(more) more article changes need attention."] : messages
+        return lines.joined(separator: "\n\n")
+    }
 }
 
 struct OfflineUsage: Equatable {
@@ -144,6 +160,8 @@ actor OfflineStore {
     var serverSupportsSync: Bool?
     var articleCap = 500
     private var snapshotSequence = 0
+    private var navigationRequest = UUID()
+    private var navigationGeneration = 0
 
     @MainActor static func directory(for api: PaperAPI) -> URL {
         #if DEBUG && targetEnvironment(simulator)
@@ -258,18 +276,64 @@ actor OfflineStore {
             return nil
         }.first
         let pendingCount = try database.query("SELECT count(*) FROM edits") { Int($0.int(0)) }.first ?? 0
-        snapshotSequence += 1
-        return OfflineSnapshot(sequence: snapshotSequence, supported: supported, hasLocalLists: hasLocalLists,
-                               navigation: hasLocalLists ? navigation : nil, usage: try usage(),
+        let progress = try progressSnapshot()
+        return OfflineSnapshot(sequence: progress.sequence, supported: supported, hasLocalLists: hasLocalLists,
+                               navigation: hasLocalLists ? navigation : nil, usage: progress.usage,
                                pendingCount: pendingCount, notice: try notice(), queueIssue: queueIssue)
+    }
+
+    func progressSnapshot() throws -> OfflineProgress {
+        let usage = try usage()
+        snapshotSequence += 1
+        return OfflineProgress(sequence: snapshotSequence, usage: usage)
     }
 
     func checkpoint() throws -> OfflineCheckpoint? { try setting("checkpoint") }
     func labels() throws -> [SyncLabel] { try setting("labels") ?? [] }
     func navigation() throws -> NavigationSnapshot? { try setting("navigation") }
     func saveNavigation(_ navigation: NavigationSnapshot) throws { try set("navigation", navigation) }
-    func notice() throws -> String? { try setting("notice") }
-    func dismissNotice() throws { try database.run("DELETE FROM settings WHERE key = 'notice'") }
+    func navigationNeedsRefresh() throws -> Bool { try setting("navigation-dirty") ?? false }
+
+    private func markNavigationDirty() throws {
+        try set("navigation-dirty", true)
+        navigationGeneration += 1
+    }
+
+    func refreshNavigation(_ api: any OfflineTransport) async throws -> NavigationSnapshot? {
+        let request = UUID()
+        navigationRequest = request
+        let etag: String? = try setting("navigation-etag")
+        let generation = navigationGeneration
+        let response = try await api.navigation(etag: etag)
+        try Task.checkCancellation()
+        guard navigationRequest == request else { return try navigation() }
+        try database.transaction {
+            if case let .updated(navigation, newETag) = response {
+                try saveNavigation(navigation)
+                if let newETag { try set("navigation-etag", newETag) }
+                else { try database.run("DELETE FROM settings WHERE key = 'navigation-etag'") }
+            }
+            if navigationGeneration == generation {
+                try database.run("DELETE FROM settings WHERE key = 'navigation-dirty'")
+            }
+        }
+        return try navigation()
+    }
+
+    func notice() throws -> String? { try notices().text }
+    func dismissNotice() throws { try database.run("DELETE FROM settings WHERE key IN ('notice', 'notices')") }
+
+    private func notices() throws -> OfflineNotices {
+        if let notices: OfflineNotices = try setting("notices") { return notices }
+        if let legacy: String = try setting("notice") { return OfflineNotices(messages: [legacy], count: 1) }
+        return OfflineNotices()
+    }
+
+    private func addNotice(_ message: String) throws {
+        var notices = try notices()
+        notices.append(message)
+        try set("notices", notices)
+    }
 
     func startRebuild(_ page: ChangePage) throws {
         guard page.serverTimeMs > 0 else { throw PaperError.invalidResponse }
@@ -278,6 +342,7 @@ actor OfflineStore {
             try database.run("DELETE FROM settings WHERE key IN ('order-all', 'order-starred')")
             try set("labels", page.labels)
             try set("checkpoint", OfflineCheckpoint(cursor: .init(time: page.serverTimeMs), rebuild: .unread))
+            try markNavigationDirty()
         }
     }
 
@@ -372,6 +437,7 @@ actor OfflineStore {
             try pruneWindow()
             try set("checkpoint", OfflineCheckpoint(cursor: cursor, etag: page.hasMore ? nil : etag,
                                                     recentReadDirty: recentReadDirty))
+            try markNavigationDirty()
         }
     }
 
@@ -662,7 +728,8 @@ actor OfflineStore {
         try database.transaction {
             if try state(for: entry.id) == nil { try saveSummary(entry, visible: false) }
             guard let base = try state(for: entry.id) else { throw PaperError.invalidResponse }
-            let edit = OfflineEdit(id: UUID(), entryID: entry.id, operation: operation, base: base)
+            let edit = OfflineEdit(id: UUID(), entryID: entry.id, operation: operation, base: base,
+                                   headline: entry.headline)
             try database.run("INSERT INTO edits(id, entry, read_change, desired, payload) VALUES (?, ?, ?, ?, ?)",
                              [.text(edit.id.uuidString), .text(entry.id), .bool(operation.isReadChange),
                               .bool(operation.value), .data(try JSONEncoder().encode(edit))])
@@ -688,30 +755,38 @@ actor OfflineStore {
 
     func resolve(_ edit: OfflineEdit, with result: MutationResult) throws {
         try database.transaction {
+            let field = OfflineDatabase.Value.bool(edit.operation.isReadChange)
             switch result {
             case .saved(let state):
                 try updateState(state, for: edit.entryID)
                 try database.run("DELETE FROM edits WHERE id = ?", [.text(edit.id.uuidString)])
-                if var next = try database.query("SELECT payload FROM edits WHERE entry = ? ORDER BY sequence LIMIT 1",
-                    [.text(edit.entryID)], map: { try JSONDecoder().decode(OfflineEdit.self, from: $0.data(0)) }).first {
-                    next.base = state
+                if var next = try database.query("""
+                    SELECT payload FROM edits WHERE entry = ? AND read_change = ? ORDER BY sequence LIMIT 1
+                    """, [.text(edit.entryID), field], map: { try JSONDecoder().decode(OfflineEdit.self, from: $0.data(0)) }).first {
+                    if edit.operation.isReadChange { next.base.read = state.read }
+                    else { next.base.starred = state.starred }
                     try retry(next)
                 }
             case .conflict(let state):
                 try updateState(state, for: edit.entryID)
-                try database.run("DELETE FROM edits WHERE entry = ?", [.text(edit.entryID)])
-                try set("notice", "Paper kept the server's version of an article changed on another device. Its pending changes were dropped.")
+                try database.run("DELETE FROM edits WHERE entry = ? AND read_change = ?", [.text(edit.entryID), field])
+                let headline = try edit.headline ?? entryHeadline(edit.entryID)
+                let subject = headline.map { "\"\($0)\"" } ?? "an article"
+                let fieldName = edit.operation.isReadChange ? "read status" : "star"
+                try addNotice("Paper kept the server's \(fieldName) for \(subject) after it changed on another device.")
             case .missing:
                 try database.run("DELETE FROM entries WHERE id = ?", [.text(edit.entryID)])
                 try resolveMissingEdits([.text(edit.entryID)])
             }
+            try markNavigationDirty()
         }
     }
 
     func clear() throws {
+        navigationRequest = UUID()
         try database.transaction {
             try database.run("DELETE FROM entries")
-            try database.run("DELETE FROM settings WHERE key != 'notice'")
+            try database.run("DELETE FROM settings WHERE key NOT IN ('notice', 'notices')")
         }
     }
 
@@ -719,8 +794,14 @@ actor OfflineStore {
         let scope = "entry IN (\(Self.placeholders(ids.count)))"
         if try database.query("SELECT 1 FROM edits WHERE \(scope) LIMIT 1", ids, map: { _ in true }).first == true {
             try database.run("DELETE FROM edits WHERE \(scope)", ids)
-            try set("notice", "An article with pending changes was removed from the server.")
+            try addNotice("An article with pending changes was removed from the server.")
         }
+    }
+
+    private func entryHeadline(_ id: String) throws -> String? {
+        try database.query("SELECT summary FROM entries WHERE id = ? AND summary IS NOT NULL", [.text(id)]) {
+            try JSONDecoder().decode(Entry.self, from: $0.data(0)).headline
+        }.first
     }
 
     private func state(for id: String) throws -> OfflineState? {

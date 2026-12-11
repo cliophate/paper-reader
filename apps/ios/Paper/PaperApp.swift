@@ -370,7 +370,6 @@ final class LibraryModel {
     var navigation: NavigationSnapshot? { offline.navigation ?? onlineNavigation }
     private var onlineNavigation: NavigationSnapshot?
     private(set) var navigationError: String?
-    private var etag: String?
     @ObservationIgnored private var refreshID = UUID()
 
     init(api: PaperAPI) {
@@ -384,15 +383,10 @@ final class LibraryModel {
         let api = self.api
         refreshID = id
         do {
-            let result = try await api.navigation(etag: etag)
+            let navigation = try await offline.refreshNavigation(api: api)
             try Task.checkCancellation()
             guard refreshID == id else { return }
-            if case let .updated(navigation, etag) = result {
-                self.onlineNavigation = navigation
-                await offline.updateNavigation(navigation)
-                guard refreshID == id, !Task.isCancelled else { return }
-                self.etag = etag
-            }
+            if let navigation { onlineNavigation = navigation }
             navigationError = nil
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled, self.api.token == api.token { onExpired() }

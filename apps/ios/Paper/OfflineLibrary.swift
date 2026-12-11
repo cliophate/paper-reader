@@ -23,6 +23,11 @@ struct OfflineSnapshot: Sendable {
     let queueIssue: String?
 }
 
+struct OfflineProgress: Sendable {
+    let sequence: Int
+    let usage: OfflineUsage
+}
+
 @Observable @MainActor
 final class OfflineLibrary {
     static let defaultCap = 500
@@ -42,7 +47,8 @@ final class OfflineLibrary {
 
     @ObservationIgnored private let store: OfflineStore
     @ObservationIgnored private var appliedSequence = 0
-    @ObservationIgnored private var pathAvailable = true
+    @ObservationIgnored private var usageSequence = 0
+    private var pathAvailable = true
     @ObservationIgnored private var activeWork: Task<Bool, Never>?
     @ObservationIgnored private var listRefresh: Task<Void, Never>?
     @ObservationIgnored private var events: AsyncStream<Wake>.Continuation?
@@ -139,10 +145,15 @@ final class OfflineLibrary {
         }
     }
 
+    func refreshNavigation(api: any OfflineTransport) async throws -> NavigationSnapshot? {
+        let navigation = try await store.refreshNavigation(api)
+        try await publish(contentChanged: true)
+        reachedServer()
+        return navigation
+    }
+
     func canList(_ filter: StoryFilter) -> Bool {
-        guard filter.query.isEmpty, hasLocalLists else { return false }
-        if case .view = filter.stream { return false }
-        return true
+        filter.supportsOffline && hasLocalLists
     }
 
     func entries(in stream: Stream, limit: Int, offset: Int = 0) async throws -> [Entry] {
@@ -217,7 +228,6 @@ final class OfflineLibrary {
                     self.disconnected()
                     self.activeWork?.cancel()
                 } else if restored {
-                    self.isOnline = true
                     continuation.yield(.reconnected)
                 }
             }
@@ -239,7 +249,21 @@ final class OfflineLibrary {
         for await event in stream {
             guard !Task.isCancelled else { return }
             var expedite = false
-            if case .reconnected = event { expedite = true }
+            if case .reconnected = event, pathAvailable, !paused {
+                do {
+                    _ = try await refreshNavigation(api: api)
+                } catch PaperError.expiredSignIn {
+                    if !Task.isCancelled { onExpired() }
+                    return
+                } catch PaperError.unreachable {
+                    disconnected()
+                } catch is CancellationError {
+                    return
+                } catch {
+                    issue = error.localizedDescription
+                }
+                expedite = true
+            }
             if case .retry = event {
                 do { try await store.retryFailedEdits() }
                 catch { issue = error.localizedDescription }
@@ -269,6 +293,8 @@ final class OfflineLibrary {
         do {
             try await store.sync(api: api, cap: cap, expedite: expedite, cleared: cleared) { [weak self] snapshot in
                 await self?.apply(snapshot, contentChanged: true)
+            } downloadProgress: { [weak self] progress in
+                await self?.applyUsage(progress.usage, sequence: progress.sequence)
             }
             try Task.checkCancellation()
             try await publish(contentChanged: true)
@@ -298,7 +324,7 @@ final class OfflineLibrary {
             if supported != snapshot.supported { supported = snapshot.supported }
             if hasLocalLists != snapshot.hasLocalLists { hasLocalLists = snapshot.hasLocalLists }
             if navigation != snapshot.navigation { navigation = snapshot.navigation }
-            if usage != snapshot.usage { usage = snapshot.usage }
+            applyUsage(snapshot.usage, sequence: snapshot.sequence)
             if pendingCount != snapshot.pendingCount { pendingCount = snapshot.pendingCount }
             if notice != snapshot.notice { notice = snapshot.notice }
             if queueIssue != snapshot.queueIssue { queueIssue = snapshot.queueIssue }
@@ -311,5 +337,11 @@ final class OfflineLibrary {
             self?.listRefresh = nil
             self?.version += 1
         }
+    }
+
+    private func applyUsage(_ usage: OfflineUsage, sequence: Int) {
+        guard sequence > usageSequence else { return }
+        usageSequence = sequence
+        if self.usage != usage { self.usage = usage }
     }
 }

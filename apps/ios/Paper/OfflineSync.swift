@@ -2,11 +2,12 @@ import Foundation
 
 extension OfflineStore {
     func sync(api: any OfflineTransport, cap: Int, expedite: Bool, cleared: Bool,
-              metadataReady: @Sendable (OfflineSnapshot) async -> Void) async throws {
+              metadataReady: @Sendable (OfflineSnapshot) async -> Void,
+              downloadProgress: @Sendable (OfflineProgress) async -> Void) async throws {
         try prepare()
         articleCap = cap
         if cleared {
-            _ = try await replay(api, expedite: expedite)
+            try await replay(api, expedite: expedite)
             return
         }
 
@@ -16,13 +17,13 @@ extension OfflineStore {
         guard serverSupportsSync == true else { return }
         if firstDownload { await metadataReady(try snapshot()) }
 
-        if try await replay(api, expedite: expedite),
-           case let .updated(navigation, _) = try await api.navigation(etag: nil) {
-            try Task.checkCancellation()
-            try saveNavigation(navigation)
+        try await replay(api, expedite: expedite)
+        if try navigationNeedsRefresh() {
+            _ = try await refreshNavigation(api)
+            await metadataReady(try snapshot())
         }
         if try checkpoint()?.recentReadDirty == true { try await refreshRecentRead(api) }
-        try await hydrateAndDownload(api)
+        try await hydrateAndDownload(api, progress: downloadProgress)
     }
 
     private func pull(_ api: any OfflineTransport) async throws {
@@ -119,9 +120,8 @@ extension OfflineStore {
         try self.refreshRecentRead(items)
     }
 
-    private func replay(_ api: any OfflineTransport, expedite: Bool) async throws -> Bool {
+    private func replay(_ api: any OfflineTransport, expedite: Bool) async throws {
         var attempted: Set<String> = []
-        var resolved = false
         while let edit = try queueHeads().first(where: {
             guard !attempted.contains($0.entryID) else { return false }
             guard let retry = $0.retry else { return true }
@@ -133,7 +133,6 @@ extension OfflineStore {
                 let result = try await send(edit, api: api)
                 try Task.checkCancellation()
                 try resolve(edit, with: result)
-                resolved = true
             } catch PaperError.expiredSignIn {
                 throw PaperError.expiredSignIn
             } catch is CancellationError {
@@ -146,20 +145,30 @@ extension OfflineStore {
                 if case PaperError.unreachable = error { throw error }
             }
         }
-        return resolved
     }
 
     private func send(_ edit: OfflineEdit, api: any OfflineTransport) async throws -> MutationResult {
         // FreshRSS and Miniflux ignore expectedRevisions. Check their live state before writing.
         // Standalone still checks the exact revision in its write transaction.
-        guard let current = try await api.offlineState(edit.entryID) else { return .missing }
-        if current.matches(edit.operation) { return .saved(current) }
-        guard current.agrees(with: edit.base) else { return .conflict(current) }
-        return try await api.update(edit.entryID, operation: edit.operation, expecting: current)
+        guard var current = try await api.offlineState(edit.entryID) else { return .missing }
+        let base = edit.base.value(for: edit.operation)
+        for attempt in 0...3 {
+            try Task.checkCancellation()
+            if current.matches(edit.operation) { return .saved(current) }
+            if current.value(for: edit.operation) != base { return .conflict(current) }
+            if attempt == 3 { break }
+            let result = try await api.update(edit.entryID, operation: edit.operation, expecting: current)
+            // Compare the edited field again if another device won the revision check.
+            guard case let .conflict(latest) = result else { return result }
+            current = latest
+        }
+        throw PaperError.server(503, "This article is still changing. Paper will try again.")
     }
 
-    private func hydrateAndDownload(_ api: any OfflineTransport) async throws {
+    private func hydrateAndDownload(_ api: any OfflineTransport,
+                                    progress: @Sendable (OfflineProgress) async -> Void) async throws {
         var remaining = window.articleRequests
+        var nextProgress = ContinuousClock.now
         let feedIDs = try activeFeedIDs()
         let missing = try missingSummaries(limit: remaining)
         for start in stride(from: 0, to: missing.count, by: 3) {
@@ -168,6 +177,7 @@ extension OfflineStore {
             let articles = try await Self.fetch(group, api: api)
             try hydrate(articles, requested: group, feedIDs: feedIDs)
             try saveArticles(articles.filter { !$0.summary.read || $0.summary.starred }, cap: articleCap)
+            nextProgress = try await reportProgress(after: nextProgress, publish: progress)
         }
 
         try boundWindow()
@@ -176,8 +186,18 @@ extension OfflineStore {
         for start in stride(from: 0, to: candidates.count, by: 3) {
             let group = candidates[start..<min(start + 3, candidates.count)]
             let articles = try await Self.fetch(group, api: api)
-            if try !saveArticles(articles, cap: articleCap), try usage().bytes > 0 { break }
+            let saved = try saveArticles(articles, cap: articleCap)
+            nextProgress = try await reportProgress(after: nextProgress, publish: progress)
+            if !saved, try usage().bytes > 0 { break }
         }
+    }
+
+    private func reportProgress(after deadline: ContinuousClock.Instant,
+                                publish: @Sendable (OfflineProgress) async -> Void) async throws -> ContinuousClock.Instant {
+        let now = ContinuousClock.now
+        guard now >= deadline else { return deadline }
+        await publish(try progressSnapshot())
+        return now + .milliseconds(350)
     }
 
     private nonisolated static func fetch(_ ids: ArraySlice<String>, api: any OfflineTransport) async throws -> [Article] {

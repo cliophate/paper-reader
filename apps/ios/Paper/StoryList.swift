@@ -2,6 +2,7 @@ import SwiftUI
 
 struct StoryList: View {
     @Environment(\.paperTheme) private var theme
+    @State private var showingOfflineStatus = false
     @Bindable var stories: StoryListModel
 
     let api: PaperAPI
@@ -54,6 +55,11 @@ struct StoryList: View {
                     }
                 }
                 .listRowBackground(theme.panel)
+            } else if stories.showingLocal && !offline.isOnline && !stories.entries.isEmpty {
+                Text("Older articles are available when online")
+                    .font(.inter(12, relativeTo: .footnote))
+                    .foregroundStyle(theme.muted)
+                    .listRowBackground(theme.panel)
             }
         }
         .overlay {
@@ -62,7 +68,11 @@ struct StoryList: View {
                     ProgressView("Loading articles")
                         .foregroundStyle(theme.muted)
                 } else if !offline.isOnline {
-                    ContentUnavailableView("Available when online", systemImage: "wifi.slash")
+                    if filter.supportsOffline && offline.supported != false {
+                        ContentUnavailableView("No offline articles", systemImage: "tray")
+                    } else {
+                        ContentUnavailableView("Available when online", systemImage: "wifi.slash")
+                    }
                 } else if let issue = stories.issue {
                     ContentUnavailableView {
                         Label("Could not load articles", systemImage: "tray")
@@ -94,11 +104,7 @@ struct StoryList: View {
                         .lineLimit(1)
                         .accessibilityAddTraits(.isHeader)
                     if !offline.isOnline {
-                        Image(systemName: "wifi.slash")
-                            .font(.caption)
-                            .foregroundStyle(theme.faint)
-                            .accessibilityLabel("Offline")
-                            .accessibilityIdentifier("offline-indicator")
+                        offlineBadge
                     }
                 }
             }
@@ -137,6 +143,48 @@ struct StoryList: View {
         .refreshable { await load(replacing: true) }
     }
 
+    private var offlineBadge: some View {
+        let label = offline.canRequestServer ? "Can't reach server" : "Offline"
+        let pending = offline.pendingCount
+        let pendingLabel = pending == 1 ? "1 article change pending" : "\(pending) article changes pending"
+        return Button {
+            showingOfflineStatus = true
+        } label: {
+            HStack(spacing: 5) {
+                Text(label)
+                if pending > 0 { Text(pending, format: .number).monospacedDigit() }
+            }
+            .font(.inter(12, .semibold, relativeTo: .caption))
+            .foregroundStyle(theme.accentInk)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(theme.signal, in: .capsule)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(pending > 0 ? pendingLabel : "")
+        .accessibilityHint("Shows offline status")
+        .accessibilityIdentifier("offline-indicator")
+        .popover(isPresented: $showingOfflineStatus) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(label).font(.inter(15, .semibold))
+                Text(offline.canRequestServer
+                     ? "Your device has a network connection. Paper couldn't reach your server."
+                     : "Connect to a network to sync with your server.")
+                if pending > 0 {
+                    Text("\(pendingLabel). Paper will send them when it reconnects.")
+                }
+            }
+            .font(.inter(14, relativeTo: .subheadline))
+            .foregroundStyle(theme.ink)
+            .frame(idealWidth: 250, maxWidth: 280, alignment: .leading)
+            .padding(16)
+        }
+    }
+
     private func rowBackground(selected: Bool) -> some View {
         (selected ? theme.selected : theme.panel)
             .overlay(alignment: .leading) {
@@ -160,6 +208,12 @@ struct StoryList: View {
 struct StoryFilter: Equatable {
     let stream: Stream
     let query: String
+
+    var supportsOffline: Bool {
+        guard query.isEmpty else { return false }
+        if case .view = stream { return false }
+        return true
+    }
 }
 
 @Observable @MainActor
@@ -205,11 +259,11 @@ final class StoryListModel {
         onExpired: @MainActor () -> Void
     ) async {
         guard self.filter == filter, replacing || (!loading && hasMore) else { return }
-        if offline.canList(filter), entries.isEmpty || !offline.canRequestServer {
+        if offline.canList(filter), entries.isEmpty || !offline.canRequestServer || (!replacing && showingLocal && !offline.isOnline) {
             let replaceLocal = replacing || !showingLocal
             await loadLocal(offline, filter: filter, replacing: replaceLocal)
             guard self.filter == filter, !Task.isCancelled else { return }
-            if !offline.canRequestServer { return }
+            if !offline.canRequestServer || (!replacing && !offline.isOnline) { return }
         }
         // The live first page starts its own pagination, after the cached preview.
         let replacing = replacing || showingLocal
