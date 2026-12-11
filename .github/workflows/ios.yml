@@ -159,7 +159,8 @@ jobs:
           xcodebuild archive -scheme Paper -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$archive" \
             "${signing_args[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$build_number"
+            CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Distribution" \
+            CURRENT_PROJECT_VERSION="$build_number"
 
           xcodebuild -exportArchive -archivePath "$archive" \
             -exportOptionsPlist ExportOptions.plist -exportPath "$RUNNER_TEMP/testflight" \
