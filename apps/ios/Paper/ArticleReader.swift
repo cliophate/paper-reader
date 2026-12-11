@@ -191,10 +191,11 @@ struct ArticleReader: View {
 
     private func loadArticle() async throws -> Article {
         if let article = try? offline.article(entry.id) { return article }
-        if offline.isOnline {
+        if offline.canRequestServer {
             do {
                 let article = try await api.article(entry.id)
                 try Task.checkCancellation()
+                offline.reachedServer()
                 offline.recordOpened(article)
                 return article
             } catch PaperError.unreachable {

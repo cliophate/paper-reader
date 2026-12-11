@@ -56,6 +56,7 @@ final class OfflineLibrary {
     }
 
     var hasSavedLibrary: Bool { supported == true && savedNavigation != nil }
+    var canRequestServer: Bool { pathAvailable }
 
     var cap: Int {
         let value = UserDefaults.standard.integer(forKey: "offlineArticleCap")
@@ -169,6 +170,9 @@ final class OfflineLibrary {
     }
 
     func disconnected() { isOnline = false }
+    func reachedServer() {
+        if pathAvailable { isOnline = true }
+    }
 
     @discardableResult
     func refresh(api: any OfflineTransport, expedite: Bool = false, resumeDownloads: Bool = true,

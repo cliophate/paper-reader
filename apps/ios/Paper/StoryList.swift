@@ -221,10 +221,11 @@ final class StoryListModel {
 
         do {
             if debounce { try await Task.sleep(for: .milliseconds(250)) }
-            guard offline.isOnline else { throw PaperError.unreachable }
+            guard offline.canRequestServer else { throw PaperError.unreachable }
             let page = try await api.entries(in: filter.stream, matching: filter.query, after: replacing ? "" : continuation)
             try Task.checkCancellation()
             guard loadID == id else { return }
+            offline.reachedServer()
             if replacing { entries = [] }
             var known = Set(entries.map(\.id))
             for var entry in page.items where known.insert(entry.id).inserted {
