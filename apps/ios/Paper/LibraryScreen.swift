@@ -272,7 +272,8 @@ private struct InitialColumnVisibility: UIViewControllerRepresentable {
 
 private struct FolderRow<Label: View, Content: View>: View {
     @Environment(\.paperTheme) private var theme
-    @State private var expanded = true
+    // Collapsed folders survive hiding the sidebar and relaunching the app.
+    @AppStorage("collapsedFolders") private var collapsedFolders = ""
     let folder: Folder
     @ViewBuilder let label: () -> Label
     @ViewBuilder let content: () -> Content
@@ -282,7 +283,7 @@ private struct FolderRow<Label: View, Content: View>: View {
             .overlay(alignment: .leading) {
                 if !folder.feeds.isEmpty {
                     Button {
-                        withAnimation { expanded.toggle() }
+                        withAnimation { setExpanded(!expanded) }
                     } label: {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
@@ -297,6 +298,18 @@ private struct FolderRow<Label: View, Content: View>: View {
                 }
             }
         if expanded { content() }
+    }
+
+    private var collapsed: Set<String> {
+        Set(collapsedFolders.split(separator: "\n").map(String.init))
+    }
+
+    private var expanded: Bool { !collapsed.contains(folder.id) }
+
+    private func setExpanded(_ expand: Bool) {
+        var ids = collapsed
+        if expand { ids.remove(folder.id) } else { ids.insert(folder.id) }
+        collapsedFolders = ids.sorted().joined(separator: "\n")
     }
 }
 
