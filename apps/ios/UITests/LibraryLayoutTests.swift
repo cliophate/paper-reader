@@ -62,7 +62,7 @@ final class LibraryLayoutTests: XCTestCase {
 
         try await verifyColumns(in: app, width: 744, orientation: "Portrait", appearance: "Black")
         openSettings(in: app)
-        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts[message].exists)
         XCTAssertTrue(app.buttons["Disconnect"].exists)
         let downloaded = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier == %@ AND value == %@", "offline-download-count", "1"
@@ -108,16 +108,18 @@ final class LibraryLayoutTests: XCTestCase {
         app.terminate()
         app.launchArguments = ["-appearance", "Black", "--simulate-offline"]
         app.launch()
-        XCTAssertTrue(app.descendants(matching: .any)["offline-indicator"].firstMatch.waitForExistence(timeout: 15))
+        let badge = app.buttons["offline-indicator"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 15))
         let unread = harborStory(in: app, containing: ", Unread,")
         XCTAssertTrue(unread.waitForExistence(timeout: 15))
         unread.tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["A map of the harbor"].waitForExistence(timeout: 90))
         XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 10))
+        let queued = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND value == %@", "offline-indicator", "1 article change pending"
+        )).firstMatch
+        XCTAssertTrue(queued.waitForExistence(timeout: 15), "Expected one queued article change")
         attachScreenshot(in: app, name: "iPad mini Portrait Black offline article")
-
-        openSettings(in: app)
-        XCTAssertTrue(app.descendants(matching: .any)["offline-pending-count"].firstMatch.waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -128,10 +130,8 @@ final class LibraryLayoutTests: XCTestCase {
 
     @MainActor
     private func openSettings(in app: XCUIApplication) {
-        app.buttons["Library options"].tap()
-        let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 15))
-        settings.tap()
+        app.buttons["library-settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15))
     }
 
     @MainActor

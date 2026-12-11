@@ -49,12 +49,8 @@ struct LibraryScreen: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Refresh feeds", systemImage: "arrow.clockwise") { Task { await refresh() } }
-                        Button("Settings", systemImage: "gearshape", action: showSettings)
-                    } label: {
-                        Label("Library options", systemImage: "ellipsis")
-                    }
+                    Button("Settings", systemImage: "gearshape", action: showSettings)
+                        .accessibilityIdentifier("library-settings")
                 }
             }
         } detail: {
