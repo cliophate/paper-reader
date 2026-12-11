@@ -2,9 +2,11 @@ import SwiftUI
 
 struct StoryList: View {
     @Environment(\.paperTheme) private var theme
+    @State private var showingOfflineStatus = false
     @Bindable var stories: StoryListModel
 
     let api: PaperAPI
+    let offline: OfflineLibrary
     let filter: StoryFilter
     let title: String
     let onExpired: @MainActor () -> Void
@@ -53,6 +55,11 @@ struct StoryList: View {
                     }
                 }
                 .listRowBackground(theme.panel)
+            } else if stories.showingLocal && !offline.isOnline && !stories.entries.isEmpty {
+                Text("Older articles are available when online")
+                    .font(.inter(12, relativeTo: .footnote))
+                    .foregroundStyle(theme.muted)
+                    .listRowBackground(theme.panel)
             }
         }
         .overlay {
@@ -60,6 +67,12 @@ struct StoryList: View {
                 if stories.loading {
                     ProgressView("Loading articles")
                         .foregroundStyle(theme.muted)
+                } else if !offline.isOnline {
+                    if filter.supportsOffline && offline.supported != false {
+                        ContentUnavailableView("No offline articles", systemImage: "tray")
+                    } else {
+                        ContentUnavailableView("Available when online", systemImage: "wifi.slash")
+                    }
                 } else if let issue = stories.issue {
                     ContentUnavailableView {
                         Label("Could not load articles", systemImage: "tray")
@@ -85,10 +98,15 @@ struct StoryList: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text(title)
-                    .font(.inter(17, .bold, relativeTo: .headline))
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
+                HStack(spacing: 7) {
+                    Text(title)
+                        .font(.inter(17, .bold, relativeTo: .headline))
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                    if !offline.isOnline {
+                        offlineBadge
+                    }
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Refresh articles", systemImage: "arrow.clockwise") {
@@ -101,6 +119,18 @@ struct StoryList: View {
             text: $stories.search, isPresented: $stories.searchPresented,
             placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search articles"
         )
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let message = offline.queueIssue {
+                HStack {
+                    Text(message).foregroundStyle(theme.muted)
+                    Spacer()
+                    Button("Retry") { offline.retryEdits() }
+                }
+                .font(.inter(13))
+                .padding(12)
+                .background(theme.panel)
+            }
+        }
         .alert("Could not refresh articles", isPresented: Binding(
             get: { stories.replacing && !stories.entries.isEmpty && stories.issue != nil },
             set: { if !$0 { stories.dismissIssue() } }
@@ -113,6 +143,48 @@ struct StoryList: View {
         .refreshable { await load(replacing: true) }
     }
 
+    private var offlineBadge: some View {
+        let label = offline.canRequestServer ? "Can't reach server" : "Offline"
+        let pending = offline.pendingCount
+        let pendingLabel = pending == 1 ? "1 article change pending" : "\(pending) article changes pending"
+        return Button {
+            showingOfflineStatus = true
+        } label: {
+            HStack(spacing: 5) {
+                Text(label)
+                if pending > 0 { Text(pending, format: .number).monospacedDigit() }
+            }
+            .font(.inter(12, .semibold, relativeTo: .caption))
+            .foregroundStyle(theme.accentInk)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(theme.signal, in: .capsule)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(pending > 0 ? pendingLabel : "")
+        .accessibilityHint("Shows offline status")
+        .accessibilityIdentifier("offline-indicator")
+        .popover(isPresented: $showingOfflineStatus) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(label).font(.inter(15, .semibold))
+                Text(offline.canRequestServer
+                     ? "Your device has a network connection. Paper couldn't reach your server."
+                     : "Connect to a network to sync with your server.")
+                if pending > 0 {
+                    Text("\(pendingLabel). Paper will send them when it reconnects.")
+                }
+            }
+            .font(.inter(14, relativeTo: .subheadline))
+            .foregroundStyle(theme.ink)
+            .frame(idealWidth: 250, maxWidth: 280, alignment: .leading)
+            .padding(16)
+        }
+    }
+
     private func rowBackground(selected: Bool) -> some View {
         (selected ? theme.selected : theme.panel)
             .overlay(alignment: .leading) {
@@ -121,13 +193,14 @@ struct StoryList: View {
     }
 
     private func load(replacing: Bool) async {
-        await stories.load(api: api, filter: filter, replacing: replacing, onExpired: onExpired)
+        await stories.load(api: api, offline: offline, filter: filter, replacing: replacing, onExpired: onExpired)
+        if replacing { await onUpdate() }
     }
 
     private func update(_ entry: Entry, operation: ArticleOperation) async {
-        if await stories.update(entry.id, operation: operation, api: api, onExpired: onExpired) {
+        if await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired),
+           offline.supported != true {
             await load(replacing: true)
-            await onUpdate()
         }
     }
 }
@@ -135,6 +208,12 @@ struct StoryList: View {
 struct StoryFilter: Equatable {
     let stream: Stream
     let query: String
+
+    var supportsOffline: Bool {
+        guard query.isEmpty else { return false }
+        if case .view = stream { return false }
+        return true
+    }
 }
 
 @Observable @MainActor
@@ -149,8 +228,11 @@ final class StoryListModel {
     private(set) var issue: String?
     private(set) var updating: Set<String> = []
     private var continuation = ""
+    private let localPageSize = 50
+    private(set) var showingLocal = false
     private var filter: StoryFilter?
     private var loadID = UUID()
+    private var mutationVersion = 0
     private var changesDuringLoad: [String: [ArticleOperation]] = [:]
 
     var selected: Entry? { entries.first { $0.id == selection } }
@@ -162,19 +244,29 @@ final class StoryListModel {
 
     func dismissIssue() { issue = nil }
 
-    func reset(to filter: StoryFilter, api: PaperAPI, onExpired: @MainActor () -> Void) async {
+    func reset(to filter: StoryFilter, api: PaperAPI, offline: OfflineLibrary, onExpired: @MainActor () -> Void) async {
         self.filter = filter
         entries = []
         continuation = ""
+        showingLocal = false
         selection = nil
-        await load(api: api, filter: filter, replacing: true, debounce: !filter.query.isEmpty, onExpired: onExpired)
+        await load(api: api, offline: offline, filter: filter, replacing: true,
+                   debounce: !filter.query.isEmpty, onExpired: onExpired)
     }
 
     func load(
-        api: PaperAPI, filter: StoryFilter, replacing: Bool, debounce: Bool = false,
+        api: PaperAPI, offline: OfflineLibrary, filter: StoryFilter, replacing: Bool, debounce: Bool = false,
         onExpired: @MainActor () -> Void
     ) async {
         guard self.filter == filter, replacing || (!loading && hasMore) else { return }
+        if offline.canList(filter), entries.isEmpty || !offline.canRequestServer || (!replacing && showingLocal && !offline.isOnline) {
+            let replaceLocal = replacing || !showingLocal
+            await loadLocal(offline, filter: filter, replacing: replaceLocal)
+            guard self.filter == filter, !Task.isCancelled else { return }
+            if !offline.canRequestServer || (!replacing && !offline.isOnline) { return }
+        }
+        // The live first page starts its own pagination, after the cached preview.
+        let replacing = replacing || showingLocal
         let id = UUID()
         loadID = id
         changesDuringLoad = [:]
@@ -190,46 +282,110 @@ final class StoryListModel {
 
         do {
             if debounce { try await Task.sleep(for: .milliseconds(250)) }
+            guard offline.canRequestServer else { throw PaperError.unreachable }
             let page = try await api.entries(in: filter.stream, matching: filter.query, after: replacing ? "" : continuation)
+            let projected = await offline.projected(page.items)
             try Task.checkCancellation()
             guard loadID == id else { return }
+            offline.reachedServer()
             if replacing { entries = [] }
             var known = Set(entries.map(\.id))
-            for var entry in page.items where known.insert(entry.id).inserted {
+            for var entry in projected where known.insert(entry.id).inserted {
                 for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
                 entries.append(entry)
             }
             continuation = page.continuation
+            showingLocal = false
             if selection != nil && selected == nil { selection = nil }
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch is CancellationError {
             return
+        } catch PaperError.unreachable {
+            if loadID == id {
+                offline.disconnected()
+                if offline.canList(filter), entries.isEmpty {
+                    await loadLocal(offline, filter: filter, replacing: true)
+                } else if !showingLocal {
+                    issue = "Available when online."
+                }
+            }
+        } catch {
+            if loadID == id { issue = error.localizedDescription }
+        }
+    }
+
+    func reloadLocal(_ offline: OfflineLibrary, filter: StoryFilter) async {
+        guard self.filter == filter, !loading else { return }
+        let id = loadID
+        let mutationVersion = self.mutationVersion
+        if showingLocal, entries.count <= localPageSize, offline.canList(filter) {
+            guard let page = try? await offline.entries(in: filter.stream, limit: localPageSize + 1),
+                  loadID == id, self.mutationVersion == mutationVersion, !Task.isCancelled else { return }
+            continuation = page.count > localPageSize ? "local" : ""
+            let refreshed = Array(page.prefix(localPageSize))
+            if refreshed != entries {
+                entries = refreshed
+                if selection != nil && selected == nil { selection = nil }
+            }
+        } else {
+            let changes = await offline.entryChanges(entries)
+            guard !changes.isEmpty, loadID == id, self.mutationVersion == mutationVersion, !Task.isCancelled else { return }
+            var refreshed = entries
+            for change in changes { change.apply(to: &refreshed[change.index]) }
+            entries = refreshed
+        }
+    }
+
+    private func loadLocal(_ offline: OfflineLibrary, filter: StoryFilter, replacing: Bool) async {
+        let id = UUID()
+        loadID = id
+        loading = true
+        self.replacing = replacing
+        issue = nil
+        showingLocal = true
+        defer { if loadID == id { loading = false } }
+        do {
+            let offset = replacing ? 0 : entries.count
+            let page = try await offline.entries(in: filter.stream, limit: localPageSize + 1, offset: offset)
+            guard loadID == id, !Task.isCancelled else { return }
+            if replacing { entries = [] }
+            var known = Set(entries.map(\.id))
+            entries += page.prefix(localPageSize).filter { known.insert($0.id).inserted }
+            continuation = page.count > localPageSize ? "local" : ""
+            if selection != nil && selected == nil { selection = nil }
         } catch {
             if loadID == id { issue = error.localizedDescription }
         }
     }
 
     func move(
-        by step: Int, api: PaperAPI, filter: StoryFilter, onExpired: @MainActor () -> Void
+        by step: Int, api: PaperAPI, offline: OfflineLibrary, filter: StoryFilter, onExpired: @MainActor () -> Void
     ) async {
         guard let selection, let index = selectedIndex else { return }
         if step > 0, index + step == entries.count, hasMore {
-            await load(api: api, filter: filter, replacing: false, onExpired: onExpired)
+            await load(api: api, offline: offline, filter: filter, replacing: false, onExpired: onExpired)
         }
         guard self.selection == selection, let index = selectedIndex, entries.indices.contains(index + step) else { return }
         self.selection = entries[index + step].id
     }
 
     func update(
-        _ id: String, operation: ArticleOperation, api: PaperAPI, onExpired: @MainActor () -> Void
+        _ entry: Entry, operation: ArticleOperation, api: PaperAPI, offline: OfflineLibrary,
+        onExpired: @MainActor () -> Void
     ) async -> Bool {
+        let id = entry.id
         guard updating.insert(id).inserted else { return false }
         defer { updating.remove(id) }
         do {
-            try await api.update(id, operation: operation)
+            if offline.supported == true {
+                try await offline.enqueue(entry, operation: operation)
+            } else {
+                try await api.update(id, operation: operation)
+            }
             if let index = entries.firstIndex(where: { $0.id == id }) {
                 entries[index].apply(operation)
+                mutationVersion += 1
             }
             if loading { changesDuringLoad[id, default: []].append(operation) }
             return true

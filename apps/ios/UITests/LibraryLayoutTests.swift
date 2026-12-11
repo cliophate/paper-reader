@@ -5,6 +5,7 @@ final class LibraryLayoutTests: XCTestCase {
     @MainActor
     func testBlackPortraitAndLightLandscapeLaunch() async throws {
         continueAfterFailure = false
+        let entries = try fixture("entries")
         let fixtures = [
             "/api/status": #"{"apiVersion":1,"auth":{"enabled":false,"bearerTokens":true,"pkceDeviceFlow":true}}"#,
             "/api/navigation": try fixture("navigation"),
@@ -15,10 +16,14 @@ final class LibraryLayoutTests: XCTestCase {
             "/api/annotations:synthetic-entry-11": #"{"items":[],"parents":{},"next":null}"#,
             "POST /api/annotations status": "503",
             "POST /api/annotations": #"{"error":"Fixture server unavailable."}"#,
-            "/api/entries": try fixture("entries"),
+            "/api/entries": entries,
+            "/api/entries:bootstrap": entries.replacingOccurrences(of: "newest|fixture-cursor", with: ""),
             "/api/entries/item:synthetic-entry-12": try fixture("article-harbor"),
             "/api/entries/item:synthetic-entry-11": try fixture("article-tides"),
-            "/api/entries/state": #"{"ok":true}"#
+            "/api/sync/changes": try fixture("changes-offline"),
+            "/api/sync/changes etag": #""offline-fixture""#,
+            "POST /api/entries/offline-state": #"{"states":{"synthetic-entry-12":{"read":false,"starred":true,"stateRevision":1}}}"#,
+            "POST /api/entries/state": #"{"ok":true,"revisions":{"synthetic-entry-12":2},"modifiedAtMs":102}"#,
         ]
         let fixtureJSON = String(decoding: try JSONEncoder().encode(fixtures), as: UTF8.self)
         let run = UUID().uuidString
@@ -56,24 +61,30 @@ final class LibraryLayoutTests: XCTestCase {
         note.buttons["OK"].tap()
 
         try await verifyColumns(in: app, width: 744, orientation: "Portrait", appearance: "Black")
-        app.buttons["Library options"].tap()
-        let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 15))
-        settings.tap()
-        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 15))
+        openSettings(in: app)
+        XCTAssertTrue(app.staticTexts[message].exists)
         XCTAssertTrue(app.buttons["Disconnect"].exists)
+        let downloaded = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND value == %@", "offline-download-count", "1"
+        )).firstMatch
+        XCTAssertTrue(downloaded.waitForExistence(timeout: 30), "Expected one downloaded article")
         app.buttons["Done"].tap()
         try await verifyReader(in: app, orientation: "Portrait", appearance: "Black")
         try await verifyLinkInsideHighlight(in: app)
         let queuedClientID = try await verifyAppearanceAndCreateHighlight(in: app)
         attachScreenshot(in: app, name: "iPad mini Portrait Black highlights")
 
+        verifyOfflineRead(in: app)
         app.terminate()
         app.launchArguments = ["-appearance", "Light"]
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
         try await verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: "Light")
         XCTAssertFalse(note.exists)
+        openSettings(in: app)
+        XCTAssertTrue(app.descendants(matching: .any)["offline-pending-count"].firstMatch.waitForNonExistence(timeout: 30))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(harborStory(in: app, containing: ", Read,").exists)
         try await verifyReader(in: app, orientation: "Landscape", appearance: "Light")
         _ = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
         let replayed = app.staticTexts["reader-test-client-id"]
@@ -90,14 +101,57 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
+    private func verifyOfflineRead(in app: XCUIApplication) {
+        app.buttons["Mark unread"].tap()
+        XCTAssertTrue(harborStory(in: app, containing: ", Unread,").waitForExistence(timeout: 10))
+
+        app.terminate()
+        app.launchArguments = ["-appearance", "Black", "--simulate-offline"]
+        app.launch()
+        let badge = app.buttons["offline-indicator"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 15))
+        let unread = harborStory(in: app, containing: ", Unread,")
+        XCTAssertTrue(unread.waitForExistence(timeout: 15))
+        unread.tap()
+        verifyArticleLoaded(in: app, headline: app.webViews.firstMatch.staticTexts["A map of the harbor"])
+        XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 10))
+        let queued = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND value == %@", "offline-indicator", "1 article change pending"
+        )).firstMatch
+        XCTAssertTrue(queued.waitForExistence(timeout: 15), "Expected one queued article change")
+        attachScreenshot(in: app, name: "iPad mini Portrait Black offline article")
+    }
+
+    @MainActor
+    private func harborStory(in app: XCUIApplication, containing status: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                        "A map of the harbor", status)).firstMatch
+    }
+
+    @MainActor
+    private func openSettings(in app: XCUIApplication) {
+        app.buttons["library-settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15))
+    }
+
+    @MainActor
+    private func verifyArticleLoaded(in app: XCUIApplication, headline: XCUIElement) {
+        let ready = app.staticTexts.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "reader-test-state", " | true | "
+        )).firstMatch
+        // The native diagnostic is populated after WebKit has loaded the document and its fonts.
+        XCTAssertTrue(ready.waitForExistence(timeout: 45), "Expected WebKit to finish loading the article")
+        XCTAssertTrue(headline.exists, "Expected the article headline in WebKit")
+    }
+
+    @MainActor
     private func verifyReader(in app: XCUIApplication, orientation: String, appearance: String) async throws {
         let story = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
         story.tap()
 
         let web = app.webViews.firstMatch
         let headline = web.staticTexts["A map of the harbor"]
-        // A cold WebKit process can take longer to start on the Intel runner.
-        XCTAssertTrue(headline.waitForExistence(timeout: 90), "Expected the article headline in WebKit")
+        verifyArticleLoaded(in: app, headline: headline)
         XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
         XCTAssertTrue(app.buttons["Unstar"].isHittable)
         if orientation == "Portrait" {
@@ -107,9 +161,7 @@ final class LibraryLayoutTests: XCTestCase {
             XCTAssertTrue(app.buttons["Share article"].isHittable)
         }
 
-        let readStory = app.buttons.matching(NSPredicate(format:
-            "label BEGINSWITH %@ AND label CONTAINS %@", "A map of the harbor", ", Read,")).firstMatch
-        XCTAssertTrue(readStory.waitForExistence(timeout: 10))
+        XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Mark unread"].isHittable)
 
         attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader beside the list")
@@ -180,9 +232,14 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertEqual(before[8], after[8], "The same paragraph should remain first in the viewport")
         XCTAssertEqual(try XCTUnwrap(Double(after[9])), try XCTUnwrap(Double(before[9])), accuracy: 3)
 
-        web.swipeDown(velocity: .fast)
-        let state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
-                                            line: "1.8", scrolled: false)
+        let visibleY = 0..<Double(web.frame.height)
+        var state = after
+        for _ in 0..<3 {
+            if let y = Double(state[4]), visibleY.contains(y) { break }
+            web.swipeDown(velocity: .fast)
+            state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1, line: "1.8")
+        }
+        XCTAssertTrue(visibleY.contains(try XCTUnwrap(Double(state[4]))), "Expected the first word to be visible")
         let word = try coordinate(in: web, x: state[3], y: state[4])
         word.press(forDuration: 1.2)
         let highlight = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Highlight")).firstMatch

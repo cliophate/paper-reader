@@ -1,0 +1,347 @@
+import Foundation
+import Network
+import Observation
+
+protocol OfflineTransport: Sendable {
+    func navigation(etag: String?) async throws -> PaperAPI.NavigationResult
+    func changes(after cursor: SyncCursor?, etag: String?) async throws -> ChangeResult
+    func entries(in stream: Stream, matching search: String, after continuation: String, limit: Int?,
+                 unread: Bool, reverse: Bool) async throws -> EntryPage
+    func article(_ id: String) async throws -> Article
+    func offlineState(_ id: String) async throws -> OfflineState?
+    func update(_ id: String, operation: ArticleOperation, expecting base: OfflineState) async throws -> MutationResult
+}
+
+struct OfflineSnapshot: Sendable {
+    let sequence: Int
+    let supported: Bool?
+    let hasLocalLists: Bool
+    let navigation: NavigationSnapshot?
+    let usage: OfflineUsage
+    let pendingCount: Int
+    let notice: String?
+    let queueIssue: String?
+}
+
+struct OfflineProgress: Sendable {
+    let sequence: Int
+    let usage: OfflineUsage
+}
+
+@Observable @MainActor
+final class OfflineLibrary {
+    static let defaultCap = 500
+    static let caps = [100, 500, 1_000]
+
+    private(set) var isOnline = true
+    private(set) var hasLocalLists = false
+    private(set) var navigation: NavigationSnapshot?
+    private(set) var version = 0
+    private(set) var usage = OfflineUsage()
+    private(set) var pendingCount = 0
+    private(set) var notice: String?
+    private(set) var queueIssue: String?
+    private(set) var issue: String?
+    private(set) var syncing = false
+    private(set) var supported: Bool?
+
+    @ObservationIgnored private let store: OfflineStore
+    @ObservationIgnored private var appliedSequence = 0
+    @ObservationIgnored private var usageSequence = 0
+    private var pathAvailable = true
+    @ObservationIgnored private var activeWork: Task<Bool, Never>?
+    @ObservationIgnored private var listRefresh: Task<Void, Never>?
+    @ObservationIgnored private var events: AsyncStream<Wake>.Continuation?
+    @ObservationIgnored private var networkWorker: UUID?
+    @ObservationIgnored private var paused = false
+    @ObservationIgnored private var cleared = false
+
+    private enum Wake: Sendable { case reconnected, edited, retry, timer }
+
+    convenience init(api: PaperAPI) {
+        self.init(directory: OfflineStore.directory(for: api))
+    }
+
+    init(directory: URL, window: OfflineWindow = OfflineWindow()) {
+        store = OfflineStore(directory: directory, window: window)
+        #if DEBUG && targetEnvironment(simulator)
+        if PaperAPI.simulatorFixtures != nil, ProcessInfo.processInfo.arguments.contains("--simulate-offline") {
+            pathAvailable = false
+            isOnline = false
+        }
+        #endif
+    }
+
+    var hasSavedLibrary: Bool { hasLocalLists && navigation != nil }
+    var canRequestServer: Bool { pathAvailable }
+
+    var cap: Int {
+        let value = UserDefaults.standard.integer(forKey: "offlineArticleCap")
+        return Self.caps.contains(value) ? value : Self.defaultCap
+    }
+
+    func open() async {
+        do {
+            try await store.prepare()
+            try await publish()
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    func setCap(_ cap: Int) async {
+        UserDefaults.standard.set(cap, forKey: "offlineArticleCap")
+        do {
+            try await store.changeCap(cap)
+            try await publish()
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    func clear() async {
+        paused = true
+        cleared = true
+        let work = activeWork
+        work?.cancel()
+        _ = await work?.value
+        defer { paused = false }
+        do {
+            try await store.clear()
+            try await publish(contentChanged: true)
+            issue = nil
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    func stop() {
+        activeWork?.cancel()
+        listRefresh?.cancel()
+        listRefresh = nil
+    }
+
+    func dismissNotice() {
+        guard notice != nil else { return }
+        notice = nil
+        Task {
+            do {
+                try await store.dismissNotice()
+                try await publish()
+            } catch {
+                issue = error.localizedDescription
+            }
+        }
+    }
+
+    func retryEdits() { events?.yield(.retry) }
+
+    func updateNavigation(_ snapshot: NavigationSnapshot) async {
+        do {
+            try await store.saveNavigation(snapshot)
+            try await publish(contentChanged: true)
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    func refreshNavigation(api: any OfflineTransport) async throws -> NavigationSnapshot? {
+        let navigation = try await store.refreshNavigation(api)
+        try await publish(contentChanged: true)
+        reachedServer()
+        return navigation
+    }
+
+    func canList(_ filter: StoryFilter) -> Bool {
+        filter.supportsOffline && hasLocalLists
+    }
+
+    func entries(in stream: Stream, limit: Int, offset: Int = 0) async throws -> [Entry] {
+        try await store.entries(in: stream, limit: limit, offset: offset)
+    }
+
+    func projected(_ entries: [Entry]) async -> [Entry] {
+        guard supported == true else { return entries }
+        return (try? await store.projected(entries)) ?? entries
+    }
+
+    func entryChanges(_ entries: [Entry]) async -> [OfflineEntryChange] {
+        guard supported == true else { return [] }
+        return (try? await store.entryChanges(entries)) ?? []
+    }
+
+    func article(_ id: String) async throws -> Article? { try await store.article(id) }
+
+    func recordOpened(_ article: Article) async {
+        guard supported == true, !paused else { return }
+        do {
+            if try await store.cacheOpened(article) { try await publish() }
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    func enqueue(_ entry: Entry, operation: ArticleOperation) async throws {
+        try await store.enqueue(entry, operation: operation)
+        try await publish(contentChanged: true)
+        events?.yield(.edited)
+    }
+
+    func disconnected() {
+        if isOnline { isOnline = false }
+    }
+    func reachedServer() {
+        if pathAvailable, !isOnline { isOnline = true }
+    }
+
+    @discardableResult
+    func refresh(api: any OfflineTransport, expedite: Bool = false, resumeDownloads: Bool = true,
+                 onExpired: @escaping @MainActor () -> Void = {}) async -> Bool {
+        guard pathAvailable, !paused else { return false }
+        if resumeDownloads { cleared = false }
+        if let activeWork { return await activeWork.value }
+        let work = Task {
+            await sync(api: api, expedite: expedite, onExpired: onExpired)
+        }
+        activeWork = work
+        let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        activeWork = nil
+        return result
+    }
+
+    func syncWhileActive(api: PaperAPI, onExpired: @escaping @MainActor () -> Void) async {
+        let worker = UUID()
+        let (stream, continuation) = AsyncStream<Wake>.makeStream()
+        networkWorker = worker
+        events = continuation
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            Task { @MainActor in
+                guard let self, self.networkWorker == worker else { return }
+                #if DEBUG && targetEnvironment(simulator)
+                if PaperAPI.simulatorFixtures != nil { return }
+                #endif
+                let restored = available && !self.pathAvailable
+                self.pathAvailable = available
+                if !available {
+                    self.disconnected()
+                    self.activeWork?.cancel()
+                } else if restored {
+                    continuation.yield(.reconnected)
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "Paper offline connectivity"))
+        var timer: Task<Void, Never>?
+        var delay = 2.0
+        defer {
+            monitor.cancel()
+            timer?.cancel()
+            continuation.finish()
+            if networkWorker == worker {
+                networkWorker = nil
+                events = nil
+            }
+        }
+
+        continuation.yield(.edited)
+        for await event in stream {
+            guard !Task.isCancelled else { return }
+            var expedite = false
+            if case .reconnected = event, pathAvailable, !paused {
+                do {
+                    _ = try await refreshNavigation(api: api)
+                } catch PaperError.expiredSignIn {
+                    if !Task.isCancelled { onExpired() }
+                    return
+                } catch PaperError.unreachable {
+                    disconnected()
+                } catch is CancellationError {
+                    return
+                } catch {
+                    issue = error.localizedDescription
+                }
+                expedite = true
+            }
+            if case .retry = event {
+                do { try await store.retryFailedEdits() }
+                catch { issue = error.localizedDescription }
+                expedite = true
+            }
+            guard pathAvailable, !paused, supported == true else { continue }
+            timer?.cancel()
+            if expedite || pendingCount > 0 {
+                let refreshed = await refresh(api: api, expedite: expedite, resumeDownloads: false, onExpired: onExpired)
+                delay = refreshed ? 2 : min(120, delay * 2)
+            }
+            if let due = try? await store.nextAttempt() {
+                let wait = max(delay, due.timeIntervalSinceNow)
+                timer = Task {
+                    do { try await Task.sleep(for: .seconds(wait)) }
+                    catch { return }
+                    continuation.yield(.timer)
+                }
+            }
+        }
+    }
+
+    private func sync(api: any OfflineTransport, expedite: Bool, onExpired: @MainActor () -> Void) async -> Bool {
+        syncing = true
+        issue = nil
+        defer { syncing = false }
+        do {
+            try await store.sync(api: api, cap: cap, expedite: expedite, cleared: cleared) { [weak self] snapshot in
+                await self?.apply(snapshot, contentChanged: true)
+            } downloadProgress: { [weak self] progress in
+                await self?.applyUsage(progress.usage, sequence: progress.sequence)
+            }
+            try Task.checkCancellation()
+            try await publish(contentChanged: true)
+            reachedServer()
+            return true
+        } catch PaperError.expiredSignIn {
+            if !Task.isCancelled { onExpired() }
+        } catch PaperError.unreachable {
+            disconnected()
+            if !hasLocalLists { issue = PaperError.unreachable.localizedDescription }
+        } catch is CancellationError {
+            // The next refresh resumes from the saved checkpoint.
+        } catch {
+            issue = error.localizedDescription
+        }
+        try? await publish(contentChanged: true)
+        return false
+    }
+
+    private func publish(contentChanged: Bool = false) async throws {
+        apply(try await store.snapshot(), contentChanged: contentChanged)
+    }
+
+    private func apply(_ snapshot: OfflineSnapshot, contentChanged: Bool) {
+        if snapshot.sequence > appliedSequence {
+            appliedSequence = snapshot.sequence
+            if supported != snapshot.supported { supported = snapshot.supported }
+            if hasLocalLists != snapshot.hasLocalLists { hasLocalLists = snapshot.hasLocalLists }
+            if navigation != snapshot.navigation { navigation = snapshot.navigation }
+            applyUsage(snapshot.usage, sequence: snapshot.sequence)
+            if pendingCount != snapshot.pendingCount { pendingCount = snapshot.pendingCount }
+            if notice != snapshot.notice { notice = snapshot.notice }
+            if queueIssue != snapshot.queueIssue { queueIssue = snapshot.queueIssue }
+        }
+
+        guard contentChanged, listRefresh == nil else { return }
+        listRefresh = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) }
+            catch { return }
+            self?.listRefresh = nil
+            self?.version += 1
+        }
+    }
+
+    private func applyUsage(_ usage: OfflineUsage, sequence: Int) {
+        guard sequence > usageSequence else { return }
+        usageSequence = sequence
+        if self.usage != usage { self.usage = usage }
+    }
+}

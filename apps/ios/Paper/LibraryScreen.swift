@@ -29,7 +29,7 @@ struct LibraryScreen: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
         } content: {
             StoryList(
-                stories: stories, api: model.api, filter: filter,
+                stories: stories, api: model.api, offline: model.offline, filter: filter,
                 title: model.navigation?.title(for: active) ?? "All",
                 onExpired: onExpired, onUpdate: refresh
             )
@@ -49,12 +49,8 @@ struct LibraryScreen: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Refresh feeds", systemImage: "arrow.clockwise") { Task { await refresh() } }
-                        Button("Settings", systemImage: "gearshape", action: showSettings)
-                    } label: {
-                        Label("Library options", systemImage: "ellipsis")
-                    }
+                    Button("Settings", systemImage: "gearshape", action: showSettings)
+                        .accessibilityIdentifier("library-settings")
                 }
             }
         } detail: {
@@ -80,8 +76,31 @@ struct LibraryScreen: View {
         .onChange(of: stories.selection) {
             if stories.selection == nil, visibilityBeforeFocus != nil { toggleFocus() }
         }
-        .task(id: filter) { await stories.reset(to: filter, api: model.api, onExpired: onExpired) }
-        .task { await refresh() }
+        .task(id: filter) {
+            await stories.reset(to: filter, api: model.api, offline: model.offline, onExpired: onExpired)
+        }
+        .task(id: model.offline.version) { await stories.reloadLocal(model.offline, filter: filter) }
+        .onChange(of: model.offline.hasLocalLists) { _, available in
+            if !available {
+                Task {
+                    await stories.reset(to: filter, api: model.api, offline: model.offline, onExpired: onExpired)
+                }
+            }
+        }
+        .onChange(of: model.offline.isOnline) { _, online in
+            if online, !stories.loading, stories.showingLocal || stories.entries.isEmpty {
+                Task {
+                    await stories.load(api: model.api, offline: model.offline, filter: filter,
+                                       replacing: true, onExpired: onExpired)
+                }
+            }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await refresh() }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await model.offline.syncWhileActive(api: model.api, onExpired: onExpired) }
+        }
         .task(id: scenePhase) {
             if scenePhase == .active { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
         }
@@ -97,6 +116,14 @@ struct LibraryScreen: View {
             Button("OK") { stories.actionIssue = nil }
         } message: {
             Text(stories.actionIssue ?? "")
+        }
+        .alert("Article sync", isPresented: Binding(
+            get: { model.offline.notice != nil },
+            set: { if !$0 { model.offline.dismissNotice() } }
+        )) {
+            Button("OK") { model.offline.dismissNotice() }
+        } message: {
+            Text(model.offline.notice ?? "")
         }
     }
 
@@ -212,7 +239,7 @@ struct LibraryScreen: View {
         Group {
             if let entry = stories.selected {
                 ArticleReader(
-                    entry: entry, api: model.api, stories: stories, filter: filter,
+                    entry: entry, api: model.api, offline: model.offline, stories: stories, filter: filter,
                     settings: model.readingSettings, highlights: model.highlights, narrowWindow: narrowWindow,
                     focused: visibilityBeforeFocus != nil, toggleFocus: toggleFocus,
                     onExpired: onExpired, onUpdate: refresh
