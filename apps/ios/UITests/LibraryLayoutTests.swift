@@ -203,9 +203,9 @@ final class LibraryLayoutTests: XCTestCase {
         let state = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
         let mark = try coordinate(in: app.webViews.firstMatch, x: state[11], y: state[12])
         mark.tap()
-        let remove = app.buttons["Remove"]
+        let remove = app.menuItems["Remove"]
         XCTAssertTrue(remove.waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertTrue(app.buttons["Copy"].exists)
+        XCTAssertTrue(app.menuItems["Copy"].exists)
         remove.tap()
         let undo = app.buttons["reader-undo-highlight"]
         XCTAssertTrue(undo.waitForExistence(timeout: 5), app.debugDescription)

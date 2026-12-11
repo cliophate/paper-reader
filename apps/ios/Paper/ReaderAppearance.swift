@@ -112,6 +112,8 @@ struct ReaderAppearance: View {
                         Text(font.title)
                             .font(.custom(font.previewPostScriptName, size: 15, relativeTo: .body))
                             .multilineTextAlignment(.leading)
+                            .lineLimit(font == .opendyslexic ? 1 : nil)
+                            .minimumScaleFactor(font == .opendyslexic ? 0.75 : 1)
                         Spacer(minLength: 0)
                         Image(systemName: "checkmark")
                             .font(.caption.weight(.semibold))
