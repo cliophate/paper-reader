@@ -92,7 +92,7 @@ struct LibraryScreen: View {
             }
         }
         .onChange(of: model.offline.isOnline) { _, online in
-            if online, !model.offline.canList(filter) {
+            if online, !stories.loading, stories.showingLocal || stories.entries.isEmpty {
                 Task {
                     await stories.load(api: model.api, offline: model.offline, filter: filter,
                                        replacing: true, onExpired: onExpired)

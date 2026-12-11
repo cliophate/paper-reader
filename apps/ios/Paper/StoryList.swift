@@ -61,6 +61,8 @@ struct StoryList: View {
                 if stories.loading {
                     ProgressView("Loading articles")
                         .foregroundStyle(theme.muted)
+                } else if !offline.isOnline {
+                    ContentUnavailableView("Available when online", systemImage: "wifi.slash")
                 } else if let issue = stories.issue {
                     ContentUnavailableView {
                         Label("Could not load articles", systemImage: "tray")
@@ -173,6 +175,7 @@ final class StoryListModel {
     private(set) var updating: Set<String> = []
     private var continuation = ""
     private var localLimit = 50
+    private(set) var showingLocal = false
     private var filter: StoryFilter?
     private var loadID = UUID()
     private var changesDuringLoad: [String: [ArticleOperation]] = [:]
@@ -191,6 +194,7 @@ final class StoryListModel {
         entries = []
         continuation = ""
         localLimit = 50
+        showingLocal = false
         selection = nil
         await load(api: api, offline: offline, filter: filter, replacing: true,
                    debounce: !filter.query.isEmpty, onExpired: onExpired)
@@ -201,11 +205,13 @@ final class StoryListModel {
         onExpired: @MainActor () -> Void
     ) async {
         guard self.filter == filter, replacing || (!loading && hasMore) else { return }
-        if offline.canList(filter) {
+        if offline.canList(filter), entries.isEmpty || !offline.canRequestServer {
             if !replacing { localLimit += 50 }
             loadLocal(offline, filter: filter)
-            return
+            if !offline.canRequestServer { return }
         }
+        // The live first page starts its own pagination, after the cached preview.
+        let replacing = replacing || showingLocal
         let id = UUID()
         loadID = id
         changesDuringLoad = [:]
@@ -234,6 +240,7 @@ final class StoryListModel {
                 entries.append(entry)
             }
             continuation = page.continuation
+            showingLocal = false
             if selection != nil && selected == nil { selection = nil }
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
@@ -242,7 +249,11 @@ final class StoryListModel {
         } catch PaperError.unreachable {
             if loadID == id {
                 offline.disconnected()
-                issue = filter.query.isEmpty ? "This list needs a connection." : "Search needs a connection."
+                if offline.canList(filter), entries.isEmpty {
+                    loadLocal(offline, filter: filter)
+                } else if !showingLocal {
+                    issue = "Available when online."
+                }
             }
         } catch {
             if loadID == id { issue = error.localizedDescription }
@@ -251,7 +262,7 @@ final class StoryListModel {
 
     func reloadLocal(_ offline: OfflineLibrary, filter: StoryFilter) {
         guard self.filter == filter else { return }
-        if offline.canList(filter) {
+        if showingLocal, !loading, offline.canList(filter) {
             loadLocal(offline, filter: filter)
         } else if offline.supported == true {
             entries = entries.map(offline.projected)
@@ -263,6 +274,7 @@ final class StoryListModel {
         loading = false
         replacing = false
         issue = nil
+        showingLocal = true
         do {
             let page = try offline.entries(in: filter.stream, limit: localLimit + 1)
             entries = Array(page.prefix(localLimit))
