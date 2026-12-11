@@ -17,10 +17,43 @@ enum ReaderTemplate {
         return UIFontMetrics(forTextStyle: .body).scaledValue(for: baseSize, compatibleWith: traits)
     }
 
+    struct Style: Equatable {
+        let root: [String: String]
+        let main: [String: String]
+
+        @MainActor
+        init(theme: PaperTheme, fontSize: CGFloat, font: ReaderFont, lineSpacing: Int, column: ReaderColumn) {
+            root = [
+                "--scheme": theme.isDark ? "dark" : "light",
+                "--paper": hex(theme.readerBackground),
+                "--ink": hex(theme.ink),
+                "--muted": hex(theme.muted),
+                "--soft": hex(theme.soft),
+                "--rule": hex(theme.line),
+                "--signal": hex(theme.signal),
+                "--body-ink": theme.isDark ? "color-mix(in srgb, var(--ink) 92%, var(--muted))" : "var(--ink)",
+                "--highlight-fill": theme.isDark ? "#4a3717" : "#edd182",
+                "--highlight-ink": theme.isDark ? "#f5ebd1" : "#232019",
+                "--reader-size": "\(fontSize + CGFloat(font.sizeAdjustment))px",
+            ]
+            main = [
+                "--reader-font": font.cssFamily,
+                "--reader-line": ReadingPreferences.lineHeightValue(lineSpacing),
+                "--reader-width": "\(column.pixels)px",
+                "--reader-numerals": font == .alegreya ? "lining-nums" : "normal",
+                "--reader-heading-scale": "\(fontSize / 19)",
+            ]
+        }
+    }
+
     static func render(
         _ article: Article, theme: PaperTheme, fontSize: CGFloat = 19, font: ReaderFont = .literata,
         lineSpacing: Int = 17, column: ReaderColumn = .large
     ) -> String {
+        render(article, style: Style(theme: theme, fontSize: fontSize, font: font, lineSpacing: lineSpacing, column: column))
+    }
+
+    static func render(_ article: Article, style: Style) -> String {
         let entry = article.summary
         let nonce = UUID().uuidString
         let base = article.originalURL.map { "<base href=\"\(escape($0.absoluteString))\">" } ?? ""
@@ -49,33 +82,29 @@ enum ReaderTemplate {
           <style nonce="\(nonce)">
             \(fontFaces)
             :root {
-              color-scheme: \(theme.isDark ? "dark" : "light");
-              --paper: \(hex(theme.readerBackground));
-              --ink: \(hex(theme.ink));
-              --muted: \(hex(theme.muted));
-              --soft: \(hex(theme.soft));
-              --rule: \(hex(theme.line));
-              --signal: \(hex(theme.signal));
-              --body-ink: \(theme.isDark ? "color-mix(in srgb, var(--ink) 92%, var(--muted))" : "var(--ink)");
-              font-size: \(fontSize + CGFloat(font.sizeAdjustment))px;
+              \(declarations(style.root))
+              color-scheme: var(--scheme);
+              font-size: var(--reader-size);
+              overflow-anchor: none;
               font-synthesis: none;
               -webkit-text-size-adjust: 100%;
             }
             html { background: var(--paper); color: var(--ink); }
             body { margin: 0; }
             main {
+              \(declarations(style.main))
               margin-inline: auto;
-              width: min(\(column.pixels)px, calc(100% - var(--reader-gutters)));
+              width: min(var(--reader-width), calc(100% - var(--reader-gutters)));
               padding: clamp(24px, 5vw, 56px) 0 64px;
               overflow-wrap: anywhere;
-              font: 1rem/\(ReadingPreferences.lineHeightValue(lineSpacing)) \(font.cssFamily);
-              font-variant-numeric: \(font == .alegreya ? "lining-nums" : "normal");
+              font: 1rem/var(--reader-line) var(--reader-font);
+              font-variant-numeric: var(--reader-numerals);
               --reader-gutters: 72px;
             }
             @media (max-width: 1180px) { main { --reader-gutters: 48px; } }
             @media (max-width: 1040px) { main { --reader-gutters: 40px; } }
             header { padding-bottom: 20px; margin-bottom: 24px; border-bottom: 1px solid var(--rule); }
-            header h1 { font-size: clamp(1.47rem, calc(5.2vw * \(fontSize / 19)), 2.21rem); line-height: 1.17; letter-spacing: -.025em; margin: 8px 0 12px; }
+            header h1 { font-size: clamp(1.47rem, calc(5.2vw * var(--reader-heading-scale)), 2.21rem); line-height: 1.17; letter-spacing: -.025em; margin: 8px 0 12px; }
             .feed, .metadata, .labels { font: max(13px, .68rem)/1.5 'Inter Variable', system-ui, sans-serif; color: var(--muted); }
             .feed { margin: 0; }
             .metadata, .labels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
@@ -83,8 +112,8 @@ enum ReaderTemplate {
             .labels li { background: var(--soft); border: 1px solid var(--rule); border-radius: 1em; padding: 2px 9px; }
             article { color: var(--body-ink); }
             ::highlight(paper-passages) {
-              background-color: \(theme.isDark ? "#6b5126" : "#edd182");
-              color: \(theme.isDark ? "#fff5db" : "#232019");
+              background-color: var(--highlight-fill);
+              color: var(--highlight-ink);
             }
             article p { margin: 0 0 1em; }
             article :is(h1, h2, h3, h4, h5, h6) {
@@ -124,6 +153,10 @@ enum ReaderTemplate {
         </body>
         </html>
         """
+    }
+
+    private static func declarations(_ properties: [String: String]) -> String {
+        properties.sorted(by: { $0.key < $1.key }).map { "\($0.key): \($0.value);" }.joined(separator: "\n              ")
     }
 
     private static func escape(_ text: String) -> String {
