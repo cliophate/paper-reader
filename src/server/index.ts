@@ -173,6 +173,7 @@ const groupingModel = pulseModel('grouping')
 const pulse = new PulseService(database, groupingModel, providerConfigured(config) && config.collections.enabled,
   Date.now, groupingModel, pulseModel('catchUp'))
 const pulseInstance = crypto.randomUUID()
+let pulseStarted = false
 let pulseRevision = 0
 pulse.onUpdated(() => { pulseRevision++ })
 const topics = new TopicService(database, entriesSource, () => storedPulseCollections(database).collections)
@@ -203,7 +204,7 @@ synchronizer.onSyncCompleted(() => {
   if (latest > arrivalSequence) pushDevices.wake('new_entries')
   arrivalSequence = latest
   void headlines.run('sync')
-  void pulse.refresh('sync')
+  if (pulseStarted) void pulse.refresh('sync')
   topics.invalidate()
   void topics.refresh().catch(error => console.error('Coverage index refresh failed', error))
 })
@@ -223,8 +224,6 @@ await database.aiActivity.recoverInterrupted()
 synchronizer.start()
 headlines.start()
 logMemory('headlines started')
-pulse.start()
-logMemory('pulse started')
 await database.aiActivity.pruneActivity()
 const activityTimer = setInterval(() => { void database.aiActivity.pruneActivity() }, 3_600_000)
 activityTimer.unref()
@@ -1530,6 +1529,7 @@ app.use((error: Error & { type?: string; status?: number }, request: Request, re
 
 handler = app
 function onListening() {
+  const listeningMs = Math.round(process.uptime() * 1000)
   server.emit('reader-ready')
   console.log(`Paper is listening on port ${(server.address() as { port: number }).port}`)
   if (!database.auth.enabled()) console.log(`Paper owner setup code, valid for 15 minutes: ${database.auth.setupCode()}`)
@@ -1538,6 +1538,13 @@ function onListening() {
   webhooks.start()
   briefingDelivery.start()
   runRuleBackfill()
+  setImmediate(async () => {
+    if (shuttingDown) return
+    const started = performance.now()
+    pulseStarted = true
+    await pulse.start()
+    console.info(`HTTP listening after ${listeningMs} ms, Pulse first tick took ${Math.round(performance.now() - started)} ms`)
+  })
 }
 if (server.listening) onListening()
 else server.listen(config.port, config.host, onListening)

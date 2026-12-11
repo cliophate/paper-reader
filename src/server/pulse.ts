@@ -338,7 +338,6 @@ export class PulseService {
       this.retryAfter = 0
       this.catchUpRetries.clear()
       if (this.timer) void this.refresh()
-      else this.start()
     }
     this.notify()
   }
@@ -348,14 +347,14 @@ export class PulseService {
     const tick = () => {
       try { this.pruneOrphanedChoices() }
       catch (error) {
-        if (isSqliteBusy(error)) return
+        if (isSqliteBusy(error)) return Promise.resolve()
         throw error
       }
-      void this.refresh()
+      return this.refresh()
     }
     this.timer = setInterval(tick, 5 * 60_000)
     this.timer.unref()
-    tick()
+    return tick()
   }
   stop() { if (this.timer) clearInterval(this.timer); this.timer = undefined }
   onUpdated(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
@@ -543,8 +542,8 @@ export class PulseService {
     for (let batch = 0; batch < 4; batch += 1) {
       if (!this.enabled) return
       const now = this.now()
-      const fresh = this.db.pulseCandidates(now - 7 * DAY, now + FUTURE_TOLERANCE, false, BATCH_SIZE)
-      if (!fresh.length) return
+      const fresh = await this.db.pulseCandidates(now - 7 * DAY, now + FUTURE_TOLERANCE, false, BATCH_SIZE)
+      if (!this.enabled || !fresh.length) return
       await this.db.aiActivity.requireAllowance('grouping', 2)
       const context = this.db.pulseRelatedCandidates(fresh, now, CONTEXT_SIZE)
       const articles = [...fresh, ...context].map(entry => {
