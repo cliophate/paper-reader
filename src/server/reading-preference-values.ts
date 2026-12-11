@@ -1,6 +1,22 @@
-// Used by both the reader and the HTTP endpoint. The first choice is the default.
+export const readerFontGroups = {
+  Serif: ['literata', 'newsreader', 'source-serif-4', 'alegreya'],
+  'Sans serif': ['inter', 'atkinson', 'source', 'opendyslexic'],
+} as const
+
+export const lineHeightSteps = { min: 12, max: 22, default: 17 } as const
+const lineHeightChoices = Array.from({ length: lineHeightSteps.max - lineHeightSteps.min + 1 },
+  (_, index) => ((lineHeightSteps.min + index) / 10).toFixed(1))
+export const columnWidths = ['small', 'medium', 'large', 'extra-large'] as const
+export type ColumnWidth = typeof columnWidths[number]
+
+const legacySpacing = { compact: '1.5', comfortable: '1.7', spacious: '1.9' } as const
+const legacyWidths = { narrow: 'medium', standard: 'large', wide: 'extra-large' } as const
+
+// The first choice is the default unless specified in readingValueOrDefault.
 export const readingChoices = {
-  font: ['literata', 'newsreader', 'source-serif-4', 'alegreya', 'atkinson', 'source', 'opendyslexic'],
+  font: [...readerFontGroups.Serif, ...readerFontGroups['Sans serif']],
+  lineHeight: lineHeightChoices,
+  columnWidth: columnWidths,
   spacing: ['comfortable', 'compact', 'spacious'],
   width: ['standard', 'narrow', 'wide'],
   markRead: ['automatic', 'manual'],
@@ -18,7 +34,38 @@ export function choicesFor(key: string): readonly string[] {
   return []
 }
 
+export function canonicalReadingKey(key: ReadingKey): ReadingKey {
+  if (key === 'spacing') return 'lineHeight'
+  if (key === 'width') return 'columnWidth'
+  return key
+}
+
+export function legacyReadingKey(key: ReadingKey): ReadingKey {
+  if (key === 'lineHeight') return 'spacing'
+  if (key === 'columnWidth') return 'width'
+  return key
+}
+
+export function readingEntry<T>(entries: Partial<Record<ReadingKey, T>>, key: ReadingKey): T | undefined {
+  return entries[key] ?? entries[legacyReadingKey(key)] ?? entries[canonicalReadingKey(key)]
+}
+
 export function readingValueOrDefault(key: ReadingKey, value: string | undefined): string {
+  if (key === 'lineHeight') {
+    if (value !== undefined && Object.hasOwn(legacySpacing, value)) return legacySpacing[value as keyof typeof legacySpacing]
+    return value !== undefined && lineHeightChoices.includes(value) ? value : (lineHeightSteps.default / 10).toFixed(1)
+  }
+  if (key === 'columnWidth') {
+    if (value !== undefined && Object.hasOwn(legacyWidths, value)) return legacyWidths[value as keyof typeof legacyWidths]
+    return value !== undefined && choicesFor(key).includes(value) ? value : 'large'
+  }
+  if (key === 'spacing' && value !== undefined && lineHeightChoices.includes(value)) {
+    const height = Number(value)
+    return height <= 1.5 ? 'compact' : height >= 1.9 ? 'spacious' : 'comfortable'
+  }
+  if (key === 'width' && value !== undefined && choicesFor('columnWidth').includes(value)) {
+    return value === 'large' ? 'standard' : value === 'extra-large' ? 'wide' : 'narrow'
+  }
   const choices = choicesFor(key)
   return value !== undefined && choices.includes(value) ? value : choices[0]
 }
@@ -59,7 +106,8 @@ export function validReadingWrite(input: unknown): input is ReadingWrite {
     })) return false
   } else if (Object.keys(base).length) return false
   if (action === 'reset') return entries.length === 0
-  return (action === 'edit' || action === 'import') && entries.length > 0
+  const keys = new Set(entries.map(([key]) => canonicalReadingKey(key as ReadingKey)))
+  return (action === 'edit' || action === 'import') && entries.length > 0 && keys.size === entries.length
     && entries.every(([key, value]) => typeof value === 'string' && choicesFor(key).includes(value))
 }
 

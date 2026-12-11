@@ -23,12 +23,12 @@ import { rememberPosition, useReadingProgress } from './readingProgress'
 import { prepareArticleMedia } from './articleMedia'
 import { clearOffline, downloadPages, inOfflineStream, offlineArticles, offlineNavigation, patchOffline, removeOffline } from './offline'
 import { FeedOverrides } from './components/FeedOverrides'
-import { readingChoices, type FullTextMode, type ReaderFont } from '../server/reading-preference-values'
+import { columnWidths, lineHeightSteps, readerFontGroups, type ColumnWidth, type FullTextMode, type ReaderFont } from '../server/reading-preference-values'
 import { PreferenceNotice, ReadingPreferencesProvider, ReadingSettings, useReadingPreferences } from './components/ReadingPreferences'
 import { FeedRepair } from './components/FeedRepair'
 import { WebhookSettingsPanel } from './components/WebhookSettingsPanel'
 import { FeedSettings } from './components/FeedSettings'
-import { isDarkTheme, readerFontLabels, themes, toggledTheme, uiFonts, type Theme, type UiFont } from './appearance'
+import { columnWidthLabels, isDarkTheme, readerFontLabels, readerSizeBounds, readReaderSize, themes, toggledTheme, uiFonts, type Theme, type UiFont } from './appearance'
 import { articleImageSource, removeBrokenArticleImage, shouldShowArticleLeadImage } from './articleImages'
 import { Icon } from './components/Icon'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -58,9 +58,6 @@ const ArticleNotes = lazy(() => import('./components/Annotations').then(module =
 const Highlights = lazy(() => import('./components/Annotations').then(module => ({ default: module.Highlights })))
 
 type ReaderDestination = SaveDestination | { id: 'readwise'; name: string }
-type ReaderSize = 'small' | 'medium' | 'large'
-type ReaderSpacing = 'compact' | 'comfortable' | 'spacious'
-type ReaderWidth = 'narrow' | 'standard' | 'wide'
 type ArticleBoundaryDirection = 'previous' | 'next'
 
 const ARTICLE_BOUNDARY_DISTANCE = 56
@@ -203,9 +200,9 @@ function Reader() {
   const [theme, setTheme] = useState(() => storedChoice('paper-theme', themes, 'system'))
   const [uiFont, setUiFont] = useState(() => storedChoice('paper-ui-font', uiFonts, 'Inter'))
   const readerFont = preferences.value('font') as ReaderFont
-  const [readerSize, setReaderSize] = useState<ReaderSize>(() => storedChoice('paper-reader-size', ['small', 'medium', 'large'], 'medium'))
-  const readerSpacing = preferences.value('spacing') as ReaderSpacing
-  const readerWidth = preferences.value('width') as ReaderWidth
+  const [readerSize, setReaderSize] = useState(() => readReaderSize(localStorage.getItem('paper-reader-size')))
+  const readerLineHeight = preferences.value('lineHeight')
+  const readerWidth = preferences.value('columnWidth') as ColumnWidth
   const [pullDistance, setPullDistance] = useState(0)
   const [sourcePullDistance, setSourcePullDistance] = useState(0)
   const [readerChromeHidden, setReaderChromeHidden] = useState(false)
@@ -874,11 +871,14 @@ function Reader() {
   }, [readerFont])
 
   useEffect(() => {
-    document.documentElement.dataset.readerSize = readerSize
-    document.documentElement.dataset.readerSpacing = readerSpacing
+    document.documentElement.style.setProperty('--reader-size', `${readerSize}px`)
+    localStorage.setItem('paper-reader-size', String(readerSize))
+  }, [readerSize])
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--reader-line', readerLineHeight)
     document.documentElement.dataset.readerWidth = readerWidth
-    localStorage.setItem('paper-reader-size', readerSize)
-  }, [readerSize, readerSpacing, readerWidth])
+  }, [readerLineHeight, readerWidth])
 
   useLayoutEffect(() => {
     revealReaderChrome()
@@ -2068,7 +2068,7 @@ function Reader() {
       {overlays.settings && <ErrorBoundary fallback={<Modal title="Settings" onClose={closeSettings}><p role="alert">Could not open Settings.</p></Modal>}>
         <Settings backend={status.backend} section={settingsSection} setSection={setSettingsSection} initialFeedId={settingsFeedId} initialFeedView={settingsFeedView} navigation={navigation} onChanged={loadNavigation} onFiltersChanged={reloadFilteredLibrary} onFiltersMatching={setFiltersMatching} notify={notify} onConnectionsChanged={loadStatus} onOpenEntry={id => { setOverlays(closedOverlays); void openTopicEntry(id) }} onClose={closeSettings} />
       </ErrorBoundary>}
-      {overlays.appearance && <AppearancePopover theme={theme} setTheme={setTheme} uiFont={uiFont} setUiFont={setUiFont} readerFont={readerFont} setReaderFont={value => preferences.set('font', value)} readerSize={readerSize} setReaderSize={setReaderSize} readerSpacing={readerSpacing} setReaderSpacing={value => preferences.set('spacing', value)} readerWidth={readerWidth} setReaderWidth={value => preferences.set('width', value)} onClose={() => setOverlays(closedOverlays)} />}
+      {overlays.appearance && <AppearancePopover theme={theme} setTheme={setTheme} uiFont={uiFont} setUiFont={setUiFont} readerFont={readerFont} setReaderFont={value => preferences.set('font', value)} readerSize={readerSize} setReaderSize={setReaderSize} readerLineHeight={readerLineHeight} setReaderLineHeight={value => preferences.set('lineHeight', value)} readerWidth={readerWidth} setReaderWidth={value => preferences.set('columnWidth', value)} onClose={() => setOverlays(closedOverlays)} />}
       {reportEntry && <ReportProblemModal entry={reportEntry} onClose={() => setReportEntry(null)} onSaved={() => { setReportEntry(null); notify('Problem reported') }} />}
       {toast && <div className="toast" role="status"><span>{toast.message}</span>{toast.action && <button onClick={() => { toast.action?.(); setToast(null) }}>{toast.actionLabel}</button>}</div>}
     </div>
@@ -2891,19 +2891,19 @@ function Settings({ backend, section, setSection, initialFeedId, initialFeedView
   </Modal>
 }
 
-function AppearancePopover({ theme, setTheme, uiFont, setUiFont, readerFont, setReaderFont, readerSize, setReaderSize, readerSpacing, setReaderSpacing, readerWidth, setReaderWidth, onClose }: {
+function AppearancePopover({ theme, setTheme, uiFont, setUiFont, readerFont, setReaderFont, readerSize, setReaderSize, readerLineHeight, setReaderLineHeight, readerWidth, setReaderWidth, onClose }: {
   theme: Theme
   setTheme: (value: Theme) => void
   uiFont: UiFont
   setUiFont: (value: UiFont) => void
   readerFont: ReaderFont
   setReaderFont: (value: ReaderFont) => void
-  readerSize: ReaderSize
-  setReaderSize: (value: ReaderSize) => void
-  readerSpacing: ReaderSpacing
-  setReaderSpacing: (value: ReaderSpacing) => void
-  readerWidth: ReaderWidth
-  setReaderWidth: (value: ReaderWidth) => void
+  readerSize: number
+  setReaderSize: (value: number) => void
+  readerLineHeight: string
+  setReaderLineHeight: (value: string) => void
+  readerWidth: ColumnWidth
+  setReaderWidth: (value: ColumnWidth) => void
   onClose: () => void
 }) {
   const dialog = useRef<HTMLElement>(null)
@@ -2925,24 +2925,49 @@ function AppearancePopover({ theme, setTheme, uiFont, setUiFont, readerFont, set
       <ChoiceRow values={uiFonts} active={uiFont} onChange={setUiFont} />
     </div>
     <div className="appearance-group">
-      <h3 id="appearance-reader-font">Reading type</h3>
-      <div className="font-choices" role="group" aria-labelledby="appearance-reader-font">
-        {readingChoices.font.map(font => <button key={font} data-reader-font={font} className={`font-choice ${readerFont === font ? 'active' : ''}`}
-          aria-pressed={readerFont === font} onClick={() => setReaderFont(font)}>{readerFontLabels[font]}</button>)}
+      <h3>Reading type</h3>
+      {Object.entries(readerFontGroups).map(([label, fonts]) => <div key={label} className="font-group" role="group" aria-label={label}>
+        <h4>{label}</h4>
+        <div className="font-choices">
+          {fonts.map(font => <button key={font} data-reader-font={font} className={`font-choice ${readerFont === font ? 'active' : ''}`}
+            aria-pressed={readerFont === font} onClick={() => setReaderFont(font)}>{readerFontLabels[font]}</button>)}
+        </div>
+      </div>)}
+      <div className="reading-steppers">
+        <ReadingStepper label="Size" value={readerSize} display={`${readerSize} px`} bounds={readerSizeBounds}
+          decreaseLabel="Smaller text" increaseLabel="Larger text" onChange={setReaderSize} />
+        <ReadingStepper label="Line spacing" value={Math.round(Number(readerLineHeight) * 10)} display={readerLineHeight} bounds={lineHeightSteps}
+          decreaseLabel="Less line spacing" increaseLabel="More line spacing" onChange={value => setReaderLineHeight((value / 10).toFixed(1))} />
       </div>
-      <ReadingChoice label="Size" values={['small', 'medium', 'large']} active={readerSize} onChange={value => setReaderSize(value as ReaderSize)} />
-      <ReadingChoice label="Line spacing" values={['compact', 'comfortable', 'spacious']} active={readerSpacing} onChange={value => setReaderSpacing(value as ReaderSpacing)} />
-      <ReadingChoice label="Column" values={['narrow', 'standard', 'wide']} active={readerWidth} onChange={value => setReaderWidth(value as ReaderWidth)} />
+      <div className="reading-choice" role="group" aria-label="Column">
+        <span>Column</span>
+        <ChoiceRow values={columnWidths} active={readerWidth} onChange={setReaderWidth} labels={columnWidthLabels} />
+      </div>
     </div>
   </section></div>
 }
 
-function ChoiceRow<T extends string>({ values, active, onChange }: { values: readonly T[]; active: T; onChange: (value: T) => void }) {
-  return <div className="choice-row">{values.map(value => <button key={value} className={active === value ? 'active' : ''} aria-pressed={active === value} onClick={() => onChange(value)}>{value}</button>)}</div>
+function ChoiceRow<T extends string>({ values, active, onChange, labels }: { values: readonly T[]; active: T; onChange: (value: T) => void; labels?: Record<T, string> }) {
+  return <div className="choice-row">{values.map(value => <button key={value} className={active === value ? 'active' : ''} aria-pressed={active === value} onClick={() => onChange(value)}>{labels?.[value] ?? value}</button>)}</div>
 }
 
-function ReadingChoice({ label, values, active, onChange }: { label: string; values: string[]; active: string; onChange: (value: string) => void }) {
-  return <div className="reading-choice"><span>{label}</span><ChoiceRow values={values} active={active} onChange={onChange} /></div>
+function ReadingStepper({ label, value, display, bounds, decreaseLabel, increaseLabel, onChange }: {
+  label: string
+  value: number
+  display: string
+  bounds: { min: number; max: number }
+  decreaseLabel: string
+  increaseLabel: string
+  onChange: (value: number) => void
+}) {
+  return <div className="reading-choice" role="group" aria-label={label}>
+    <span>{label}</span>
+    <div className="reading-stepper">
+      <button type="button" aria-label={decreaseLabel} disabled={value <= bounds.min} onClick={() => onChange(value - 1)}>−</button>
+      <output>{display}</output>
+      <button type="button" aria-label={increaseLabel} disabled={value >= bounds.max} onClick={() => onChange(value + 1)}>+</button>
+    </div>
+  </div>
 }
 
 

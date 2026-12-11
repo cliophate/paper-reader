@@ -1,4 +1,4 @@
-import { choicesFor, readingChoices, readingValueOrDefault, type ReadingKey, type ReadingSnapshot, type ReadingValues, type ReadingWrite, type ReadingWriteResult } from '../server/reading-preference-values'
+import { canonicalReadingKey, choicesFor, legacyReadingKey, readingEntry, readingValueOrDefault, type ReadingKey, type ReadingSnapshot, type ReadingValues, type ReadingWrite, type ReadingWriteResult } from '../server/reading-preference-values'
 import { automaticFullTextFeeds } from './fullTextPreferences'
 import { api, ApiError } from './api'
 import { indexedDatabase } from './indexedDatabase'
@@ -26,7 +26,7 @@ export function legacyReadingValues(storage: Storage): ReadingValues | null {
     if (choicesFor(key).length) values[key] = 'on'
   }
   if (!Object.keys(values).length) return null
-  for (const key of Object.keys(legacyKeys) as (keyof typeof legacyKeys)[]) values[key] ??= readingChoices[key][0]
+  for (const key of Object.keys(legacyKeys) as (keyof typeof legacyKeys)[]) values[key] ??= readingValueOrDefault(key, undefined)
   return values
 }
 
@@ -81,10 +81,11 @@ export function applyShared(state: DevicePreferences, shared: ReadingSnapshot): 
   if (shared.revision === 0) return { ...state, shared, offer: true }
   const overrides = { ...state.overrides }
   let keptOverrides = false
-  for (const key of new Set([...Object.keys(state.legacy), ...Object.keys(shared.values)]) as Set<ReadingKey>) {
-    const previous = readingValueOrDefault(key, state.legacy[key])
-    if (previous !== readingValueOrDefault(key, shared.values[key]?.value)) {
-      overrides[key] = previous
+  const keys = [...Object.keys(state.legacy), ...Object.keys(shared.values)] as ReadingKey[]
+  for (const key of new Set(keys.map(canonicalReadingKey))) {
+    const previous = readingValueOrDefault(key, readingEntry(state.legacy, key))
+    if (previous !== readingValueOrDefault(key, readingEntry(shared.values, key)?.value)) {
+      replaceReadingValue(overrides, key, previous)
       keptOverrides = true
     }
   }
@@ -92,15 +93,22 @@ export function applyShared(state: DevicePreferences, shared: ReadingSnapshot): 
   return keptOverrides ? addNotice(next, keptOverridesMessage) : next
 }
 
+function replaceReadingValue(values: ReadingValues, key: ReadingKey, value?: string) {
+  delete values[legacyReadingKey(key)]
+  delete values[canonicalReadingKey(key)]
+  if (value !== undefined) values[key] = value
+}
+
 export function currentReadingValue(state: DevicePreferences, key: ReadingKey): string {
-  if (state.overrides[key] !== undefined) return readingValueOrDefault(key, state.overrides[key])
-  if (state.legacy) return readingValueOrDefault(key, state.legacy[key])
+  const override = readingEntry(state.overrides, key)
+  if (override !== undefined) return readingValueOrDefault(key, override)
+  if (state.legacy) return readingValueOrDefault(key, readingEntry(state.legacy, key))
   for (let i = state.pending.length - 1; i >= 0; i--) {
     const write = state.pending[i]
-    if (write.values[key] !== undefined) return readingValueOrDefault(key, write.values[key])
-    if (write.action === 'reset') return choicesFor(key)[0]
+    const value = readingEntry(write.values, key)
+    if (value !== undefined || write.action === 'reset') return readingValueOrDefault(key, value)
   }
-  return readingValueOrDefault(key, state.shared.values[key]?.value)
+  return readingValueOrDefault(key, readingEntry(state.shared.values, key)?.value)
 }
 
 function sameWrite(first: ReadingWrite | undefined, second: ReadingWrite) {
@@ -115,7 +123,7 @@ function advanceBase(next: ReadingWrite, saved: ReadingWrite, tokens: ReadingWri
   const base = { ...next.base }
   for (const key of Object.keys(base) as ReadingKey[]) {
     const token = base[key]
-    if (token === queuedToken(saved.sequence)) base[key] = tokens[key] ?? 'none'
+    if (token === queuedToken(saved.sequence)) base[key] = readingEntry(tokens, key) ?? 'none'
     else if (saved.action === 'reset' && !(typeof token === 'string' && token.startsWith('queued:'))) base[key] = 'none'
   }
   const generation = saved.action === 'reset' ? saved.generation + 1 : next.generation
@@ -123,12 +131,12 @@ function advanceBase(next: ReadingWrite, saved: ReadingWrite, tokens: ReadingWri
 }
 
 function editBase(state: DevicePreferences, visible: DevicePreferences, key: ReadingKey) {
-  const value = visible.shared.values[key]
+  const value = readingEntry(visible.shared.values, key)
   let token = value ? value.token ?? 'unversioned' : 'none'
   for (let i = visible.pending.length - 1; i >= 0; i--) {
     const previous = visible.pending[i]
-    if (previous.values[key] !== undefined) {
-      const receipt = state.acknowledged?.[key]
+    if (readingEntry(previous.values, key) !== undefined) {
+      const receipt = readingEntry(state.acknowledged ?? {}, canonicalReadingKey(key))
       token = receipt?.sequence === previous.sequence ? receipt.token : queuedToken(previous.sequence)
       break
     }
@@ -141,7 +149,7 @@ function editBase(state: DevicePreferences, visible: DevicePreferences, key: Rea
   // A committed snapshot with a different token cannot extend this chain.
   for (const queued of state.pending) {
     if (queued.action === 'reset') token = 'none'
-    else if (queued.base[key] === token) token = queuedToken(queued.sequence)
+    else if (readingEntry(queued.base, key) === token) token = queuedToken(queued.sequence)
   }
   return token
 }
@@ -250,8 +258,16 @@ export class ReadingPreferences {
   set(key: ReadingKey, value: string, visible = this.state) {
     if (!choicesFor(key).includes(value)) return
     return this.change(state => {
-      if (state.overrides[key] !== undefined) return { ...state, overrides: { ...state.overrides, [key]: value } }
-      if (state.legacy) return { ...state, legacy: { ...state.legacy, [key]: value } }
+      if (readingEntry(state.overrides, key) !== undefined) {
+        const overrides = { ...state.overrides }
+        replaceReadingValue(overrides, key, value)
+        return { ...state, overrides }
+      }
+      if (state.legacy) {
+        const legacy = { ...state.legacy }
+        replaceReadingValue(legacy, key, value)
+        return { ...state, legacy }
+      }
       if (visible.shared.storeId && visible.shared.storeId !== state.shared.storeId) return addNotice(state, restoredMessage)
       const base = editBase(state, visible, key)
       return this.enqueue(state, 'edit', { [key]: value }, { [key]: base })
@@ -261,8 +277,7 @@ export class ReadingPreferences {
   override(key: ReadingKey, enabled: boolean) {
     return this.change(state => {
       const overrides = { ...state.overrides }
-      if (enabled) overrides[key] = currentReadingValue(state, key)
-      else delete overrides[key]
+      replaceReadingValue(overrides, key, enabled ? currentReadingValue(state, key) : undefined)
       return { ...state, overrides }
     })
   }
@@ -271,7 +286,9 @@ export class ReadingPreferences {
     return this.change(state => {
       if (!state.legacy || !state.offer || state.pending.some(write => write.action === 'import')) return state
       if (upload) return this.enqueue(state, 'import', state.legacy)
-      return { ...state, overrides: { ...state.legacy, ...state.overrides }, legacy: null, offer: false }
+      const overrides = { ...state.legacy }
+      for (const key of Object.keys(state.overrides) as ReadingKey[]) replaceReadingValue(overrides, key, state.overrides[key])
+      return { ...state, overrides, legacy: null, offer: false }
     }, true)
   }
 
@@ -323,7 +340,10 @@ export class ReadingPreferences {
               if (!sameWrite(state.pending[0], write)) return state
               const message = write.action === 'reset' ? 'Could not reset shared preferences.'
                 : 'Could not share these preferences. Paper kept them on this device.'
-              const overrides = write.action === 'edit' ? { ...state.overrides, ...write.values } : state.overrides
+              const overrides = { ...state.overrides }
+              if (write.action === 'edit') {
+                for (const key of Object.keys(write.values) as ReadingKey[]) replaceReadingValue(overrides, key, write.values[key])
+              }
               return addNotice({ ...state, overrides, pending: state.pending.slice(1) }, message)
             })
             continue
@@ -355,7 +375,7 @@ export class ReadingPreferences {
               pending = pending.map(item => advanceBase(item, write, appliedTokens))
               if (write.generation === shared.generation) {
                 acknowledged = { ...acknowledged }
-                for (const key of Object.keys(appliedTokens) as ReadingKey[]) acknowledged[key] = { sequence: write.sequence, token: appliedTokens[key]! }
+                for (const key of Object.keys(appliedTokens) as ReadingKey[]) acknowledged[canonicalReadingKey(key)] = { sequence: write.sequence, token: appliedTokens[key]! }
               }
             }
           }
