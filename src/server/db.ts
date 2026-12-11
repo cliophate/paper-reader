@@ -1,3 +1,4 @@
+import { readPulseCandidates } from './pulse-candidates.js'
 import { migrateNativeSync, articleChanges } from './native-sync.js'
 import { ArticleLabels } from './greader-labels.js'
 import { SavedViews, migrateSavedViews, SAVED_VIEWS_VERSION } from './saved-views.js'
@@ -1327,8 +1328,8 @@ export class PaperDatabase {
     })
   }
 
-  pulseCandidates(after: number, before: number, scanned: boolean, limit: number): Entry[] {
-    const rows = this.db.prepare(`
+  async pulseCandidates(after: number, before: number, scanned: boolean, limit: number): Promise<Entry[]> {
+    const sql = `
       SELECT ${this.entryColumns} FROM entries ${stateJoin}
       WHERE kind = 'article' AND (entries.timestamp >= ? OR entries.first_seen_at >= ?) AND entries.timestamp <= ?
         AND entries.feed_id NOT IN (SELECT value FROM json_each(?))
@@ -1336,7 +1337,11 @@ export class PaperDatabase {
         AND NOT EXISTS (SELECT 1 FROM pulse_memberships WHERE entry_id = entries.id)
         AND NOT EXISTS (SELECT 1 FROM muted_entries WHERE entry_id = entries.id)
       ORDER BY entries.timestamp DESC, id LIMIT ?
-    `).all(after, after, before, JSON.stringify([...this.aiActivity.excludedFeeds()]), limit) as Array<Record<string, string | number>>
+    `
+    const parameters = [after, after, before, JSON.stringify([...this.aiActivity.excludedFeeds()]), limit]
+    const rows = this.databasePath === ':memory:'
+      ? this.db.prepare(sql).all(...parameters) as Record<string, string | number>[]
+      : await readPulseCandidates(this.databasePath, sql, parameters)
     return this.numberStoredEntries(rows.map(entryFromRow))
   }
 

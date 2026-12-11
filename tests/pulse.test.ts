@@ -486,7 +486,7 @@ describe('continuing Pulse collections', () => {
     await db.createMuteFilter('Excluded item', 'title')
     await db.backfillMuteFilters()
     await service.refresh()
-    expect(db.pulseCandidates(now - DAY, now + DAY, false, 100)).toEqual([])
+    expect(await db.pulseCandidates(now - DAY, now + DAY, false, 100)).toEqual([])
   })
 
   it('retries failed batches without losing queued articles or replacing saved collections', async () => {
@@ -598,7 +598,7 @@ describe('Pulse membership quality', () => {
     await service.refresh()
     expect(service.list().collections).toEqual([])
     expect(service.list().status.failed).toBe(false)
-    expect(db.pulseCandidates(now - 8 * DAY, now, false, 10)).toEqual([])
+    expect(await db.pulseCandidates(now - 8 * DAY, now, false, 10)).toEqual([])
   })
 
   it('does not keep a single-publication proposal pending because of a repeated member ID', () => {
@@ -645,7 +645,7 @@ describe('Pulse membership quality', () => {
     await service.refresh()
     expect(db.pulseCollections()).toEqual([])
     expect(service.list().status.failed).toBe(false)
-    expect(db.pulseCandidates(now - DAY, now, false, 10)).toEqual([])
+    expect(await db.pulseCandidates(now - DAY, now, false, 10)).toEqual([])
   })
 
   it('leaves survivors pending when a concurrent mute removes the second publication', async () => {
@@ -656,7 +656,7 @@ describe('Pulse membership quality', () => {
     const ids = entries.map(entry => entry.id)
     db.savePulseBatch([{ id: 'new', headline: 'Orion 9', scope: 'The Orion 9 release.', entryIds: ids }], ids, new Date(now).toISOString())
     expect(db.pulseCollections()).toEqual([])
-    expect(db.pulseCandidates(now - DAY, now, false, 10).map(entry => entry.id).sort()).toEqual(['1', '3', '5'])
+    expect((await db.pulseCandidates(now - DAY, now, false, 10)).map(entry => entry.id).sort()).toEqual(['1', '3', '5'])
   })
 
   it('checks the minimum again when members were muted before saving and leaves survivors pending', async () => {
@@ -668,7 +668,7 @@ describe('Pulse membership quality', () => {
     await db.backfillMuteFilters()
     db.savePulseBatch([{ id: 'too-small', headline: 'Orion 9', scope: 'The Orion 9 release.', entryIds: ['1', '2', '3'] }], ['1', '2', '3'], new Date(now).toISOString())
     expect(db.pulseCollections()).toEqual([])
-    expect(db.pulseCandidates(now - DAY, now + DAY, false, 10).map(entry => entry.id)).toEqual(['1'])
+    expect((await db.pulseCandidates(now - DAY, now + DAY, false, 10)).map(entry => entry.id)).toEqual(['1'])
   })
 
   it('finds related older candidates instead of filling context with the newest unrelated articles', () => {
@@ -719,7 +719,7 @@ describe('Pulse membership quality', () => {
     await service.refresh()
     expect(service.list().collections).toEqual([])
     expect(service.list().status.failed).toBe(true)
-    expect(db.pulseCandidates(now - DAY, now + DAY, false, 10)).toHaveLength(3)
+    expect(await db.pulseCandidates(now - DAY, now + DAY, false, 10)).toHaveLength(3)
     warning.mockRestore()
   })
 
