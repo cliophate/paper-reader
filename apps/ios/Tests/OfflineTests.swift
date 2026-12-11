@@ -18,14 +18,16 @@ final class OfflineTests: XCTestCase {
             {"id":"keep","feedId":"feed","linkNumber":20,"read":true,"starred":false,
              "stateRevision":2,"modifiedAtMs":123,"labelIds":[4]}
             """, deleted: #""remove""#, labels: #"{"id":4,"title":"Fieldwork"}"#)
-        try await store.apply(changes, etag: "one", after: checkpoint(store))
+        let beforeChanges = try await checkpoint(store)
+        try await store.apply(changes, etag: "one", after: beforeChanges)
         let visible = try await store.entries(in: .all, feedIDs: ["feed"], limit: 10)
         XCTAssertTrue(try XCTUnwrap(visible.first).read)
         assertValue(try await store.article("keep")?.labels.map(\.title), ["Fieldwork"])
         assertValue(try await store.article("remove") == nil, true)
         assertValue(try await store.entries(in: .starred, feedIDs: [], limit: 10).isEmpty, true)
 
-        try await store.apply(page(time: 130), etag: nil, after: checkpoint(store))
+        let beforeLabelRemoval = try await checkpoint(store)
+        try await store.apply(page(time: 130), etag: nil, after: beforeLabelRemoval)
         assertValue(try await store.labels(), [])
         assertValue(try await store.article("keep")?.labels.count, 0)
     }
@@ -236,7 +238,8 @@ final class OfflineTests: XCTestCase {
             entry(original.id, time: original.timestamp, read: true)
         }
         let changes = try page(time: 125, entries: rows.map(change).joined(separator: ","))
-        try await store.apply(changes, etag: nil, after: checkpoint(store))
+        let beforePrune = try await checkpoint(store)
+        try await store.apply(changes, etag: nil, after: beforePrune)
         assertValue(try await store.entries(in: .all, feedIDs: ["feed"], limit: 10).map(\.id), ["newest", "pending"])
         assertValue(try await store.entries(in: .starred, feedIDs: [], limit: 10).map(\.id), ["star"])
         assertValue(try await store.downloaded("star"), true)
@@ -316,6 +319,7 @@ final class OfflineTests: XCTestCase {
         XCTAssertEqual(actual, expected, file: file, line: line)
     }
 
+    @MainActor
     private func checkpoint(_ store: OfflineStore) async throws -> OfflineCheckpoint {
         let saved = try await store.checkpoint()
         return try XCTUnwrap(saved)
@@ -344,9 +348,11 @@ final class OfflineTests: XCTestCase {
     @MainActor
     private func rebuild(_ store: OfflineStore, entries: [Entry]) async throws {
         try await store.startRebuild(page(time: 100))
-        try await store.rebuild(EntryPage(items: entries, continuation: "", order: "newest"), at: checkpoint(store))
-        try await store.rebuild(EntryPage(items: entries, continuation: "", order: "newest"), at: checkpoint(store))
-        try await store.rebuild(EntryPage(items: entries, continuation: "", order: "newest"), at: checkpoint(store))
+        let firstPage = EntryPage(items: entries, continuation: "", order: "newest")
+        for _ in 0..<3 {
+            let current = try await checkpoint(store)
+            try await store.rebuild(firstPage, at: current)
+        }
     }
 
     private func change(_ entry: Entry) throws -> String {
