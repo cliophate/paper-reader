@@ -42,18 +42,19 @@ final class HighlightTests: XCTestCase {
         let file = directory.appending(path: "queue.json")
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = TestHighlightTransport(createError: .server(503, nil))
+        let now = Date.now
         let start = HighlightStore(file: file)
         XCTAssertTrue(start.add(anchor, to: "fixture"))
         let local = try XCTUnwrap(start.highlights(for: "fixture").first)
-        await start.replay(using: transport)
+        await start.replay(using: transport, now: { now })
         XCTAssertTrue(start.hasPending)
         XCTAssertNil(start.issue(for: "fixture"))
 
         let restored = HighlightStore(file: file)
         XCTAssertEqual(restored.highlights(for: "fixture"), [local])
-        await restored.replay(using: transport)
+        await restored.replay(using: transport, now: { now })
         XCTAssertTrue(restored.hasPending, "A relaunch should retain the scheduled retry")
-        await restored.replay(using: transport, expedite: true)
+        await restored.replay(using: transport, expedite: true, now: { now })
         XCTAssertFalse(restored.hasPending)
         XCTAssertEqual(restored.highlights(for: "fixture").first?.id, "42")
         let creates = await transport.creates

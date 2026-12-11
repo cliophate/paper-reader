@@ -94,6 +94,7 @@ struct ReaderAppearance: View {
             picker()
                 .labelsHidden()
                 .pickerStyle(.segmented)
+                .accessibilityLabel(title)
         }
     }
 

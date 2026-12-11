@@ -64,7 +64,7 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(app.buttons["Disconnect"].exists)
         app.buttons["Done"].tap()
         try await verifyReader(in: app, orientation: "Portrait", appearance: "Black")
-        verifyLinkInsideHighlight(in: app)
+        try await verifyLinkInsideHighlight(in: app)
         let queuedClientID = try await verifyAppearanceAndCreateHighlight(in: app)
         attachScreenshot(in: app, name: "iPad mini Portrait Black highlights")
 
@@ -100,7 +100,6 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(headline.waitForExistence(timeout: 90), "Expected the article headline in WebKit")
         XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
         XCTAssertTrue(app.buttons["Unstar"].isHittable)
-        XCTAssertTrue(app.buttons["Mark unread"].isHittable)
         if orientation == "Portrait" {
             XCTAssertTrue(app.buttons["More"].isHittable)
             XCTAssertFalse(app.buttons["reader-appearance"].isHittable)
@@ -111,6 +110,7 @@ final class LibraryLayoutTests: XCTestCase {
         let readStory = app.buttons.matching(NSPredicate(format:
             "label BEGINSWITH %@ AND label CONTAINS %@", "A map of the harbor", ", Read,")).firstMatch
         XCTAssertTrue(readStory.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Mark unread"].isHittable)
 
         attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader beside the list")
 
@@ -141,7 +141,8 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func verifyLinkInsideHighlight(in app: XCUIApplication) {
+    private func verifyLinkInsideHighlight(in app: XCUIApplication) async throws {
+        _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
         let link = app.webViews.firstMatch.links["same chart"]
         XCTAssertTrue(link.waitForExistence(timeout: 15), app.debugDescription)
         link.tap()
