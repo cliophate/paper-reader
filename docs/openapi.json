@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Paper API", "version": "1.2"},
+  "info": {"title": "Paper API", "version": "1.3"},
   "servers": [{"url": "/"}],
   "security": [{"bearer": []}, {"session": []}],
   "paths": {
@@ -58,8 +58,33 @@
     "/api/sync/changes": {
       "get": {
         "operationId": "getChanges",
-        "responses": {"200": {"description": "Changes in Paper's local index. Retrying a page can repeat rows. Apply entries and annotations by ID, playback by article and URL, and reading progress by article ID. When hasMore is true, pass cursor as since and cursorLinkNumber as afterLinkNumber. When caught up, persist cursor and omit afterLinkNumber on the next poll. The entry limit applies only to entries. Remote changes appear after Paper imports them.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Changes"}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}},
-        "parameters": [{"in": "query", "name": "since", "schema": {"type": "integer", "format": "int64", "minimum": 0, "maximum": 253402300799999, "default": 0}}, {"in": "query", "name": "afterLinkNumber", "schema": {"type": "integer", "format": "int64", "minimum": 0, "default": 0}}, {"in": "query", "name": "limit", "schema": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200}, "description": "Values outside the range are clamped."}]
+        "responses": {"200": {"description": "Changes in Paper's local index. Retrying a page can repeat rows. Apply entries and annotations by ID, playback by article and URL, and reading progress by article ID. When hasMore is true, pass cursor as since and cursorLinkNumber as afterLinkNumber. When caught up, persist cursor and omit afterLinkNumber on the next poll. Entries and deletedEntryIds share the page limit. Remove deleted IDs and replace each changed article's labelIds. Replace the label catalog with labels, including an empty list. Paper keeps the latest 4096 article deletions. A nonzero cursor older than the retained history or the v39 upgrade returns reset=true. On reset, discard the stale cache, record serverTimeMs before rebuilding your library, then poll from that time to catch concurrent edits. On 304 keep the previous cursor. Remote changes appear after Paper imports them.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Changes"}}}, "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}}}}, "304": {"$ref": "#/components/responses/NotModified"}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}},
+        "parameters": [{"$ref": "#/components/parameters/IfNoneMatch"}, {"in": "query", "name": "since", "schema": {"type": "integer", "format": "int64", "minimum": 0, "maximum": 253402300799999, "default": 0}}, {"in": "query", "name": "afterLinkNumber", "schema": {"type": "integer", "format": "int64", "minimum": 0, "default": 0}}, {"in": "query", "name": "limit", "schema": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200}, "description": "Values outside the range are clamped."}]
+      }
+    },
+    "/api/save/library": {
+      "post": {
+        "operationId": "saveLibraryUrl",
+        "description": "Save a link in Starred on an authenticated standalone instance. Supply a clientId to replay the original ID, even after deletion. Reusing the key with a different URL or title returns 409.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LibrarySave"}}}},
+        "responses": {"200": {"description": "Original article ID.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SavedEntryId"}}}}, "201": {"description": "Created article ID.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SavedEntryId"}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/save/{destination}": {
+      "post": {
+        "operationId": "saveToDestination",
+        "description": "Send a link to a configured external service.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ExternalSave"}}}},
+        "parameters": [{"in": "path", "name": "destination", "required": true, "schema": {"type": "string", "enum": ["linkding", "wallabag", "readeck", "raindrop", "linkwarden"]}}],
+        "responses": {"200": {"description": "Success.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ExternalSaveResult"}}}}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "502": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/fulltext": {
+      "post": {
+        "operationId": "getFullText",
+        "description": "Extract the readable article. An entryId selects the stored URL and feed overrides. Set refresh to bypass the cached article.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FullTextRequest"}}}},
+        "responses": {"200": {"description": "Success.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FullTextArticle"}}}}, "400": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
       }
     },
     "/api/labels": {
@@ -409,6 +434,12 @@
       "NotModified": {"description": "The snapshot is unchanged.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}}}}
     },
     "schemas": {
+      "LibrarySave": {"type": "object", "required": ["url"], "properties": {"url": {"type": "string", "format": "uri", "maxLength": 8192}, "title": {"type": "string", "maxLength": 8192}, "clientId": {"type": "string", "format": "uuid"}}},
+      "SavedEntryId": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}},
+      "ExternalSave": {"type": "object", "required": ["url", "title"], "properties": {"url": {"type": "string", "format": "uri", "maxLength": 8192}, "title": {"type": "string", "maxLength": 8192}, "tags": {"type": "array", "maxItems": 256, "items": {"type": "string", "maxLength": 1024}}}},
+      "ExternalSaveResult": {"type": "object", "required": ["ok"], "properties": {"ok": {"const": true}, "note": {"type": "string"}}},
+      "FullTextRequest": {"anyOf": [{"required": ["url"]}, {"required": ["entryId"]}], "type": "object", "properties": {"url": {"type": "string", "format": "uri"}, "entryId": {"type": "string"}, "refresh": {"type": "boolean"}, "preview": {"type": "object", "required": ["feedId", "overrides"], "properties": {"feedId": {"type": "string"}, "overrides": {"type": "object"}}}}},
+      "FullTextArticle": {"type": "object", "required": ["url", "title", "byline", "excerpt", "contentHtml", "readingMinutes", "fetchedAt", "cached"], "properties": {"url": {"type": "string"}, "title": {"type": "string"}, "byline": {"type": "string"}, "excerpt": {"type": "string"}, "contentHtml": {"type": "string"}, "readingMinutes": {"type": "integer"}, "fetchedAt": {"type": "string", "format": "date-time"}, "cached": {"type": "boolean"}, "overrideWarning": {"type": "string"}}},
       "PushEvent": {"type": "string", "enum": ["briefing_ready", "new_entries", "state"]},
       "PushRegistration": {
         "type": "object", "required": ["name", "kind", "endpoint"],
@@ -507,13 +538,16 @@
           "publicUrl": {"type": "string"},
           "unreadBriefings": {"type": "integer", "minimum": 0, "description": "Number of briefings that have yet to be marked read."},
           "auth": {"type": "object", "required": ["enabled", "bearerTokens", "pkceDeviceFlow"], "properties": {"enabled": {"type": "boolean"}, "bearerTokens": {"type": "boolean"}, "pkceDeviceFlow": {"type": "boolean"}}},
-          "features": {"type": "object", "required": ["pulse", "briefings", "discussions", "retention", "feedChecks", "articleLabels", "readerApi"], "properties": {"pulse": {"type": "boolean"}, "briefings": {"type": "boolean"}, "discussions": {"type": "boolean"}, "retention": {"type": "boolean"}, "feedChecks": {"type": "boolean"}, "articleLabels": {"type": "boolean"}, "readerApi": {"type": "boolean"}}}
+          "features": {"type": "object", "required": ["pulse", "briefings", "discussions", "retention", "feedChecks", "articleLabels", "readerApi"], "properties": {"pulse": {"type": "boolean"}, "briefings": {"type": "boolean"}, "discussions": {"type": "boolean"}, "retention": {"type": "boolean"}, "feedChecks": {"type": "boolean"}, "articleLabels": {"type": "boolean"}, "readerApi": {"type": "boolean"}, "saveLibraryUrl": {"type": "boolean"}}}
         }
       },
       "Changes": {
         "type": "object",
-        "required": ["serverTimeMs", "cursor", "cursorLinkNumber", "hasMore", "revisions", "entries", "readingProgress", "playback", "annotations", "briefings"],
+        "required": ["serverTimeMs", "cursor", "cursorLinkNumber", "hasMore", "revisions", "entries", "deletedEntryIds", "labels", "reset", "readingProgress", "playback", "annotations", "briefings"],
         "properties": {
+          "reset": {"type": "boolean"},
+          "deletedEntryIds": {"type": "array", "items": {"type": "string"}},
+          "labels": {"type": "array", "items": {"$ref": "#/components/schemas/ArticleLabel"}},
           "serverTimeMs": {"type": "integer", "format": "int64", "minimum": 0},
           "cursor": {"type": "integer", "format": "int64", "minimum": 0},
           "cursorLinkNumber": {"type": "integer", "format": "int64"},
@@ -528,9 +562,10 @@
       },
       "EntryChange": {
         "type": "object",
-        "required": ["id", "linkNumber", "feedId", "read", "starred", "stateRevision", "modifiedAtMs"],
+        "required": ["id", "linkNumber", "feedId", "read", "starred", "stateRevision", "modifiedAtMs", "labelIds"],
         "properties": {
           "id": {"type": "string"},
+          "labelIds": {"type": "array", "items": {"type": "integer"}},
           "linkNumber": {"type": "integer", "format": "int64"},
           "feedId": {"type": "string"},
           "read": {"type": "boolean"},

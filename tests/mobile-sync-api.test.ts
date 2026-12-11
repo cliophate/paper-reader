@@ -104,7 +104,11 @@ it('discovers capabilities and serves the spec only after authentication', async
   expect((await fetch(base + '/api/openapi.json')).status).toBe(401)
   const spec = await json(request('/api/openapi.json'))
   expect(spec.openapi).toBe('3.1.0')
-  expect(spec.info.version).toBe('1.2')
+  expect(spec.info.version).toBe('1.3')
+  for (const route of ['/api/fulltext', '/api/save/library', '/api/save/{destination}']) {
+    expect(spec.paths[route].post.requestBody.content['application/json'].schema).toBeDefined()
+    expect(spec.paths[route].post.responses['200'].content['application/json'].schema).toBeDefined()
+  }
   expect(spec.paths['/api/sync/changes'].get.operationId).toBe('getChanges')
   expect(spec.paths['/api/briefings/generate'].post.responses).toHaveProperty('202')
   expect(spec.paths['/api/briefings/generate/status'].get.responses).toHaveProperty('200')
@@ -152,7 +156,7 @@ it('pages entries with the same millisecond timestamp without gaps', async () =>
     since = changes.cursor
     afterLinkNumber = changes.cursorLinkNumber
   }
-  expect(seen).toEqual(entryChanges.map(item => ({ ...item, feedId: feedIds[0], read: false, starred: false, stateRevision: 0, modifiedAtMs: fixtureTime })))
+  expect(seen).toEqual(entryChanges.map(item => ({ ...item, labelIds: [], feedId: feedIds[0], read: false, starred: false, stateRevision: 0, modifiedAtMs: fixtureTime })))
   expect((await request('/api/sync/changes?since=-1')).status).toBe(400)
   expect((await request('/api/sync/changes?since=1.5')).status).toBe(400)
 })
@@ -453,5 +457,84 @@ it('upgrades a v37 library through storage bootstrap and leaves existing annotat
   try {
     expect(backup.prepare('PRAGMA user_version').get()?.user_version).toBe(37)
     expect(backup.prepare('SELECT note FROM annotations WHERE id = ?').get(existingId)?.note).toBe('Existing note')
+  } finally { backup.close() }
+})
+
+it('saves shared URLs into Starred and replays receipts after deletion', async () => {
+  const body = { url: 'https://example.test/shared', clientId: crypto.randomUUID() }
+  const route = '/api/save/library'
+  const save = (input: unknown) => request(route, { method: 'POST', body: input })
+  expect((await fetch(base + route, { method: 'POST' })).status).toBe(401)
+  const { id } = await json(save(body), 201)
+  expect(await json(save({ ...body, clientId: body.clientId.toUpperCase() }))).toEqual({ id })
+  expect((await save({ ...body, title: 'Changed' })).status).toBe(409)
+  expect((await save({ ...body, clientId: 'invalid' })).status).toBe(400)
+  const { entry: item } = await json(request('/api/entries/item', { method: 'POST', body: { id } }))
+  expect(item).toMatchObject({ id, url: body.url, starred: true })
+  const since = (await json(request('/api/sync/changes'))).cursor
+  const db = new PaperDatabase(databasePath)
+  try { db.greaderDatabase.prepare('DELETE FROM entries WHERE id = ?').run(id) }
+  finally { db.close() }
+  const changes = await json(request('/api/sync/changes?since=' + since + '&limit=1'))
+  expect(changes.deletedEntryIds).toEqual([id])
+  expect(changes.hasMore).toBe(true)
+  expect(await json(save(body))).toEqual({ id })
+})
+
+it('syncs label definitions and replaces membership after attach and detach', async () => {
+  const since = (await json(request('/api/sync/changes'))).cursor
+  const route = '/api/sync/changes?since=' + since
+  const initial = await request(route)
+  const headers = { 'If-None-Match': initial.headers.get('etag')! }
+  const nextCursor = (await initial.json()).cursor
+  expect((await request('/api/sync/changes?since=' + nextCursor, { headers })).status).toBe(304)
+  const { id } = await json(request('/api/labels', { method: 'POST', body: { title: 'Offline' } }), 201)
+  const membership = '/api/entries/' + encodeURIComponent(entryId) + '/labels'
+  await json(request(membership, { method: 'POST', body: { labelId: id } }))
+  const added = await json(request(route, { headers }))
+  expect(added.labels).toContainEqual({ id, title: 'Offline' })
+  expect(added.entries).toContainEqual(expect.objectContaining({ id: entryId, labelIds: [id] }))
+  await json(request(membership + '/' + id, { method: 'DELETE' }))
+  const removed = await json(request('/api/sync/changes?since=' + added.cursor))
+  expect(removed.entries).toContainEqual(expect.objectContaining({ id: entryId, labelIds: [] }))
+  await json(request('/api/labels/' + id, { method: 'DELETE' }))
+  expect((await json(request(route))).labels).not.toContainEqual({ id, title: 'Offline' })
+})
+
+it('requests a fresh library when the deletion window no longer covers the cursor', async () => {
+  const db = new PaperDatabase(databasePath)
+  try {
+    const sql = db.greaderDatabase
+    // Fill the journal up to its boundary, then exercise pruning through an article deletion.
+    const since = Date.now() - 100
+    sql.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096)
+      INSERT INTO sync_deletions(entry_id, sequence, modified_ms) SELECT 'old-'||i, i, ? FROM n`).run(since)
+    sql.prepare('DELETE FROM entries WHERE id = ?').run(entryChanges[2].id)
+    const changes = await json(request('/api/sync/changes?since=' + since))
+    expect(changes.reset).toBe(true)
+    expect(sql.prepare('SELECT count(*) AS n FROM sync_deletions').get()?.n).toBe(4096)
+    expect((await json(request('/api/sync/changes?since=' + changes.serverTimeMs))).reset).toBe(false)
+  } finally { db.close() }
+})
+
+it('backs up v38 and resets cursors that predate deletion tracking', async () => {
+  const stateDir = path.join(directory, 'native-sync-migration')
+  fs.mkdirSync(stateDir)
+  const migrationPath = path.join(stateDir, 'paper.sqlite')
+  const copy = new PaperDatabase(migrationPath)
+  try {
+    copy.greaderDatabase.exec(`DROP TRIGGER sync_article_deleted;
+      DROP TABLE sync_deletions; DROP TABLE sync_history_floor; DROP TABLE library_save_receipts;
+      PRAGMA user_version=38`)
+  } finally { copy.close() }
+  const storage = await openCoordinatedStorage(stateDir)
+  try {
+    expect(storage.database.mobileChanges(fixtureTime, 0, 100).reset).toBe(true)
+    expect(storage.database.mobileChanges(0, 0, 100).reset).toBe(false)
+  } finally { storage.close() }
+  const backup = new DatabaseSync(migrationPath + '.before-native-sync-v39', { readOnly: true })
+  try {
+    expect(backup.prepare('PRAGMA user_version').get()?.user_version).toBe(38)
+    expect(backup.prepare("SELECT name FROM sqlite_schema WHERE name='sync_deletions'").get()).toBeUndefined()
   } finally { backup.close() }
 })

@@ -249,6 +249,11 @@ Paper backs up existing databases to
 backup in a separate data directory without the newer WAL and SHM files,
 then start the previous build against that copy.
 
+Schema v39 saves `paper.sqlite.before-native-sync-v39` before upgrading.
+It records the last 4096 deleted articles and the oldest cursor the journal
+can serve. Clients with an older cursor must rebuild their offline library.
+Library save receipts retain the original article ID after deletion.
+
 The [mobile API spec](openapi.json) is also available at `/api/openapi.json`.
 For offline annotation creates, save a `clientId` UUID with each queued request.
 POST returns 201 on creation, 200 with the original ID on a matching retry,

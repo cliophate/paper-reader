@@ -63,6 +63,7 @@ import { freshRssImportStore } from './subscription-import-freshrss.js'
 import { minifluxImportStore } from './subscription-import-miniflux.js'
 import { discoveryTransport } from './discovery-transport.js'
 import { ReaderService } from './reader.js'
+import { saveLibraryUrl } from './library-save.js'
 import { fullTextRoute } from './fulltext-route.js'
 import { DestinationError, destinationIds, isDestination } from './save-destinations.js'
 import { ReadwiseClient } from './readwise.js'
@@ -384,6 +385,7 @@ app.get('/api/status', (_request, response) => response.json({
     retention: true,
     feedChecks: !!standalone,
     articleLabels: !!standalone,
+    saveLibraryUrl: !!standalone && database.auth.enabled(),
     readerApi: readerAuth.enabled(),
   },
   publicUrl: process.env.PUBLIC_URL ? new URL(config.publicUrl).origin : '',
@@ -612,7 +614,10 @@ app.get('/api/sync/changes', (request, response) => {
     readingPreferences: database.readingPreferencesRevision(),
     pulse: revisionHash([pulseInstance, pulseRevision, database.pulseSourceRevision(now, now - ACTIVE_WINDOW, now - ARCHIVE_AFTER, now + 60_000)]),
   }
-  response.json({ ...changes, revisions })
+  // An idle poll advances the wall clock without changing what the client stores.
+  const { serverTimeMs, cursor, ...content } = changes
+  const tag = revisionHash([changes.hasMore ? cursor : null, content, revisions])
+  sendConditionalJson(request, response, tag, () => ({ ...changes, revisions }))
 })
 
 app.get('/api/activity', (request, response) => {
@@ -1307,6 +1312,14 @@ app.post('/api/settings/connections/test-save/:destination', asyncRoute(async (r
     })
   }
 }))
+
+app.post('/api/save/library', (request, response) => {
+  if (!database.auth.enabled()) return response.status(401).json({ error: 'Enable owner login to save links.' })
+  if (!standalone) return response.status(422).json({ error: 'Saving links requires a standalone library.' })
+  const { id, created } = saveLibraryUrl(database, backend.identity.id, request.body ?? {})
+  if (created) standalone.state.invalidate()
+  response.status(created ? 201 : 200).json({ id })
+})
 
 app.post('/api/save/:destination', asyncRoute(async (request, response) => {
   const id = String(request.params.destination)

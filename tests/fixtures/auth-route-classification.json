@@ -134,6 +134,7 @@
   "POST /api/reports": "session-or-bearer",
   "POST /api/retention": "session-or-bearer",
   "POST /api/retention/preview": "session-or-bearer",
+  "POST /api/save/library": "session-or-bearer",
   "POST /api/save/:destination": "session-or-bearer",
   "POST /api/settings/connections/test-ai": "session",
   "POST /api/settings/connections/test-save/:destination": "session",

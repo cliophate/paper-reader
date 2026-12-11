@@ -1,3 +1,4 @@
+import { migrateNativeSync, articleChanges } from './native-sync.js'
 import { ArticleLabels } from './greader-labels.js'
 import { SavedViews, migrateSavedViews, SAVED_VIEWS_VERSION } from './saved-views.js'
 import type { ArticleRule, RuleAction } from '../shared/article-rules.js'
@@ -17,7 +18,7 @@ import { RetentionStore } from './retention-store.js'
 import { advanceReaderClock, ARTICLE_LABELS_VERSION, migrateArticleLabels, migrateGreader } from './greader-schema.js'
 import { ENTRY_STATE_VERSION, ENTRY_STATE_WRITES_VERSION, migrateEntryState, migrateEntryStateWrites } from './entry-state-schema.js'
 import { ANNOTATIONS_VERSION, AnnotationStore, hasAnnotations, migrateAnnotations, migrateAnnotationSync, migrateAnnotationIdempotency } from './annotations.js'
-import { ANNOTATION_IDEMPOTENCY_VERSION, APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, MOBILE_SYNC_VERSION, PUSH_DEVICES_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
+import { ANNOTATION_IDEMPOTENCY_VERSION, APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, MOBILE_SYNC_VERSION, NATIVE_SYNC_VERSION, PUSH_DEVICES_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
 import { AuthStore } from './auth-store.js'
 import { StateConflictError, UndoExpiredError } from './state-errors.js'
 import crypto from 'node:crypto'
@@ -389,6 +390,10 @@ export class PaperDatabase {
           if (version > 0) this.backupBeforeMigration(ANNOTATION_IDEMPOTENCY_VERSION, 'annotation-idempotency')
           migrateAnnotationIdempotency(this.db)
         }
+        if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < NATIVE_SYNC_VERSION) {
+          if (version > 0) this.backupBeforeMigration(NATIVE_SYNC_VERSION, 'native-sync')
+          migrateNativeSync(this.db, version > 0)
+        }
         if (!this.db.prepare(hasNormalizedContent).get()) transaction(this.db, () => {
           this.ensureColumn('entries', 'content_normalized', 'INTEGER NOT NULL DEFAULT 0')
         })
@@ -630,13 +635,7 @@ export class PaperDatabase {
       // Sample the clock after any concurrent writer has committed.
       const serverTimeMs = Date.now()
       // Leave this millisecond open for writers on other connections.
-      const entries = this.db.prepare(`SELECT entry_id AS id, arrival_sequence AS linkNumber, feed_id AS feedId,
-        read, starred, state_revision AS stateRevision, greader_modified_ms AS modifiedAtMs
-        FROM entry_state WHERE (greader_modified_ms, arrival_sequence) > (?, ?) AND greader_modified_ms < ?
-        ORDER BY greader_modified_ms, arrival_sequence LIMIT ?`).all(since, afterLinkNumber, serverTimeMs, limit)
-        .map(row => ({ ...row, read: Boolean(row.read), starred: Boolean(row.starred),
-          modifiedAtMs: Number(row.modifiedAtMs), linkNumber: Number(row.linkNumber) }))
-      const last = entries.length === limit ? entries.at(-1) : undefined
+      const page = articleChanges(this.db, since, afterLinkNumber, serverTimeMs, limit)
       const readingProgress = this.db.prepare(`SELECT entry_id AS entryId, position, updated_at AS updatedAt
         FROM reading_progress WHERE updated_at >= ? ORDER BY updated_at, entry_id`).all(sinceIso)
       const playback = this.db.prepare(`SELECT entry_id AS entryId, url, position, duration, updated_at AS updatedAt
@@ -644,8 +643,7 @@ export class PaperDatabase {
         ORDER BY updated_at, entry_id, url`).all(since, since)
       const annotations = this.annotations.changes(since)
       const briefings = this.listBriefings(undefined, sinceIso)
-      return { serverTimeMs, cursor: last?.modifiedAtMs ?? serverTimeMs, hasMore: last !== undefined,
-        cursorLinkNumber: last?.linkNumber ?? 0, entries, readingProgress, playback, annotations, briefings }
+      return { serverTimeMs, ...page, readingProgress, playback, annotations, briefings }
     })
   }
 
