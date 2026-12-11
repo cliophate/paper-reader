@@ -80,15 +80,22 @@ final class HighlightStore {
     convenience init(server: PaperServer) {
         let directory = URL.applicationSupportDirectory.appending(path: "Paper/Highlight queue", directoryHint: .isDirectory)
         #if DEBUG && targetEnvironment(simulator)
-        let root = PaperAPI.simulatorFixtures == nil ? directory :
-            directory.appending(path: "Simulator fixtures", directoryHint: .isDirectory)
+        let root = Self.simulatorQueueDirectory ?? directory
         #else
         let root = directory
         #endif
-        let digest = SHA256.hash(data: Data(server.url.absoluteString.utf8)).description
-            .replacingOccurrences(of: "SHA256 digest: ", with: "")
+        let digest = SHA256.hash(data: Data(server.url.absoluteString.utf8))
+            .map { String(format: "%02x", $0) }.joined()
         self.init(file: root.appending(path: "\(digest).json"))
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    static var simulatorQueueDirectory: URL? {
+        guard PaperAPI.simulatorFixtures != nil else { return nil }
+        let run = ProcessInfo.processInfo.environment["PAPER_UI_FIXTURE_RUN"].flatMap(UUID.init(uuidString:))
+        return URL.temporaryDirectory.appending(path: "Paper simulator \(run?.uuidString ?? "fixtures")")
+    }
+    #endif
 
     init(file: URL) {
         self.file = file

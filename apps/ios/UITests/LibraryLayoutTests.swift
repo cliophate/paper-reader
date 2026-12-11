@@ -8,15 +8,21 @@ final class LibraryLayoutTests: XCTestCase {
         let fixtures = [
             "/api/status": #"{"apiVersion":1,"auth":{"enabled":false,"bearerTokens":true,"pkceDeviceFlow":true}}"#,
             "/api/navigation": try fixture("navigation"),
-            "/api/settings/reading": #"{"revision":1,"generation":0,"values":{"font":{"value":"literata","revision":1,"token":"synthetic"},"spacing":{"value":"comfortable","revision":1,"token":"synthetic"}}}"#,
+            "/api/settings/reading": #"{"revision":1,"generation":0,"values":{"font":{"value":"literata","revision":1,"token":"00000000000000000000000000000001"}}}"#,
+            "PATCH /api/settings/reading": #"{"revision":2,"generation":0,"values":{"font":{"value":"newsreader","revision":2,"token":"00000000000000000000000000000002"}},"appliedTokens":{"font":"00000000000000000000000000000002"}}"#,
+            "/api/annotations:synthetic-entry-12": try fixture("annotations-harbor"),
+            "/api/annotations:synthetic-entry-11": #"{"items":[],"parents":{},"next":null}"#,
+            "POST /api/annotations status": "503",
             "/api/entries": try fixture("entries"),
             "/api/entries/item:synthetic-entry-12": try fixture("article-harbor"),
             "/api/entries/item:synthetic-entry-11": try fixture("article-tides"),
             "/api/entries/state": #"{"ok":true}"#
         ]
         let fixtureJSON = String(decoding: try JSONEncoder().encode(fixtures), as: UTF8.self)
+        let run = UUID().uuidString
         let app = XCUIApplication()
         app.launchEnvironment["PAPER_UI_FIXTURES"] = fixtureJSON
+        app.launchEnvironment["PAPER_UI_FIXTURE_RUN"] = run
         app.launchArguments = ["-appearance", "Black", "--clear-test-session"]
         addTeardownBlock { () async throws in
             await MainActor.run {
@@ -24,6 +30,7 @@ final class LibraryLayoutTests: XCTestCase {
                 cleanupApp.terminate()
                 XCUIDevice.shared.orientation = .portrait
                 cleanupApp.launchEnvironment["PAPER_UI_FIXTURES"] = fixtureJSON
+                cleanupApp.launchEnvironment["PAPER_UI_FIXTURE_RUN"] = run
                 cleanupApp.launchArguments = ["--clear-test-session"]
                 cleanupApp.launch()
                 defer { cleanupApp.terminate() }
@@ -55,6 +62,8 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(app.buttons["Disconnect"].exists)
         app.buttons["Done"].tap()
         try await verifyReader(in: app, orientation: "Portrait", appearance: "Black")
+        let queuedPost = try await verifyAppearanceAndCreateHighlight(in: app)
+        attachScreenshot(in: app, name: "iPad mini Portrait Black highlights")
 
         app.terminate()
         app.launchArguments = ["-appearance", "Light"]
@@ -63,6 +72,9 @@ final class LibraryLayoutTests: XCTestCase {
         try await verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: "Light")
         XCTAssertFalse(note.exists)
         try await verifyReader(in: app, orientation: "Landscape", appearance: "Light")
+        _ = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+        XCTAssertTrue(app.staticTexts[queuedPost].waitForExistence(timeout: 15), "Expected replay with the same clientId")
+        attachScreenshot(in: app, name: "iPad mini Landscape Light highlights")
         verifySearchTyping(in: app)
     }
 
@@ -112,6 +124,56 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 60))
         app.buttons["Previous article"].tap()
         XCTAssertTrue(headline.waitForExistence(timeout: 60))
+    }
+
+    @MainActor
+    private func verifyAppearanceAndCreateHighlight(in app: XCUIApplication) async throws -> String {
+        _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
+        app.buttons["reader-appearance"].tap()
+        let newsreader = app.buttons["reader-font-newsreader"]
+        XCTAssertTrue(newsreader.waitForExistence(timeout: 10))
+        newsreader.tap()
+
+        let stepper = app.steppers["reader-text-size"]
+        if !stepper.isHittable { app.swipeUp() }
+        XCTAssertTrue(stepper.waitForExistence(timeout: 10), app.debugDescription)
+        let increment = stepper.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "increment")).firstMatch
+        XCTAssertTrue(increment.exists, stepper.debugDescription)
+        increment.tap()
+        app.buttons["Done"].tap()
+
+        let state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1)
+        let x = try XCTUnwrap(Double(state[3]))
+        let y = try XCTUnwrap(Double(state[4]))
+        let web = app.webViews.firstMatch
+        let word = web.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        word.press(forDuration: 1.2)
+        let highlight = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Highlight")).firstMatch
+        XCTAssertTrue(highlight.waitForExistence(timeout: 15), app.debugDescription)
+        highlight.tap()
+
+        _ = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 2)
+        let post = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Fixture received POST with clientId")).firstMatch
+        XCTAssertTrue(post.waitForExistence(timeout: 15))
+        let id = String(post.label.split(separator: " ").last?.dropLast() ?? "")
+        XCTAssertNotNil(UUID(uuidString: id), post.label)
+        return post.label
+    }
+
+    @MainActor
+    private func waitForReader(in app: XCUIApplication, size: String, font: String, highlights: Int) async throws -> [String] {
+        let diagnostic = app.staticTexts["reader-test-state"]
+        XCTAssertTrue(diagnostic.waitForExistence(timeout: 45), app.debugDescription)
+        var state: [String] = []
+        for _ in 0..<45 {
+            state = diagnostic.label.components(separatedBy: " | ")
+            if state.count == 6, state[0] == size, state[1].contains(font), state[2] == String(highlights), state[5] == "true" {
+                return state
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTFail("Expected \(size), \(font) and \(highlights) highlights, got \(diagnostic.label)")
+        return state
     }
 
     @MainActor

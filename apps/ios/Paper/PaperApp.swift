@@ -183,6 +183,11 @@ private struct PaperRoot: View {
             if PaperAPI.simulatorFixtures != nil,
                ProcessInfo.processInfo.arguments.contains("--clear-test-session") {
                 try SessionKeychain.remove()
+                UserDefaults.standard.removeObject(forKey: "readerTextSize")
+                if let directory = HighlightStore.simulatorQueueDirectory,
+                   FileManager.default.fileExists(atPath: directory.path()) {
+                    try FileManager.default.removeItem(at: directory)
+                }
             }
             #endif
             guard let saved = try SessionKeychain.load() else {

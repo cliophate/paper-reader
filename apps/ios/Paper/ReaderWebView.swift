@@ -261,7 +261,19 @@ struct ReaderWebView: UIViewRepresentable {
                 """
                 await document.fonts.ready;
                 const font = getComputedStyle(document.querySelector("main"));
-                return [font.fontSize, font.fontFamily, count].join(" | ");
+                const paragraph = document.querySelector("article > p");
+                const range = document.createRange();
+                const word = paragraph?.firstChild;
+                if (word?.nodeType === Node.TEXT_NODE) {
+                    range.setStart(word, 0);
+                    range.setEnd(word, Math.min(3, word.length));
+                }
+                const rect = range.getBoundingClientRect();
+                const loaded = [...document.fonts].some(face =>
+                    face.family.replaceAll(/['"]/g, "") === font.fontFamily.split(",")[0].replaceAll(/['"]/g, "") &&
+                    face.status === "loaded");
+                return [font.fontSize, font.fontFamily, count, rect.x + rect.width / 2,
+                        rect.y + rect.height / 2, loaded].join(" | ");
                 """,
                 arguments: ["count": count], in: nil, in: Self.world
             ) { [weak self] result in

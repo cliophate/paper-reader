@@ -366,21 +366,32 @@ struct PaperAPI: HighlightTransport {
         var request = URLRequest(url: try server.endpoint(path, query: query), timeoutInterval: 25)
         request.httpMethod = method
         #if DEBUG && targetEnvironment(simulator)
-        if let fixtures = Self.simulatorFixtures {
-            let fixtureKey = if path == "/api/entries/item",
-                                let body,
-                                let request = try? JSONDecoder().decode([String: String].self, from: body),
-                                let id = request["id"] {
-                "\(path):\(id)"
+        if let fixtures = Self.simulatorFixtures, let url = request.url {
+            let suffix: String
+            if path == "/api/entries/item", let body,
+               let item = try? JSONDecoder().decode([String: String].self, from: body), let id = item["id"] {
+                suffix = ":\(id)"
+            } else if path == "/api/annotations", method == "GET",
+                      let entryId = query.first(where: { $0.name == "entryId" })?.value {
+                suffix = ":\(entryId)"
             } else {
-                path
+                suffix = ""
             }
-            guard let fixture = fixtures[fixtureKey],
-                  let url = request.url,
-                  let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            let key = method == "GET" ? path + suffix : "\(method) \(path)\(suffix)"
+            var fixture = fixtures[key] ?? fixtures[path + suffix]
+            let status = fixtures["\(key) status"].flatMap(Int.init) ?? 200
+            if path == "/api/annotations", method == "POST", status == 503, let body {
+                let post: HighlightCreate = try decode(body)
+                fixture = String(decoding: try JSONEncoder().encode([
+                    "error": "Fixture received POST with clientId \(post.clientId.uuidString)."
+                ]), as: UTF8.self)
+            }
+            guard let fixture,
+                  let response = HTTPURLResponse(url: url, statusCode: status,
+                                                 httpVersion: nil, headerFields: nil) else {
                 throw PaperError.invalidResponse
             }
-            return (Data(fixture.utf8), response)
+            return try checkedResponse(Data(fixture.utf8), response, etag: etag, accepting: accepting)
         }
         #endif
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -405,6 +416,12 @@ struct PaperAPI: HighlightTransport {
         }
 
         guard let response = raw as? HTTPURLResponse else { throw PaperError.invalidResponse }
+        return try checkedResponse(data, response, etag: etag, accepting: accepting)
+    }
+
+    private func checkedResponse(
+        _ data: Data, _ response: HTTPURLResponse, etag: String?, accepting: Int?
+    ) throws -> (Data, HTTPURLResponse) {
         let status = response.statusCode
         if status == accepting || (status == 304 && etag != nil) { return (data, response) }
         if (300..<400).contains(status) { throw PaperError.redirect }
