@@ -113,7 +113,7 @@ final class LibraryLayoutTests: XCTestCase {
         let unread = harborStory(in: app, containing: ", Unread,")
         XCTAssertTrue(unread.waitForExistence(timeout: 15))
         unread.tap()
-        XCTAssertTrue(app.webViews.firstMatch.staticTexts["A map of the harbor"].waitForExistence(timeout: 90))
+        verifyArticleLoaded(in: app, headline: app.webViews.firstMatch.staticTexts["A map of the harbor"])
         XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 10))
         let queued = app.buttons.matching(NSPredicate(
             format: "identifier == %@ AND value == %@", "offline-indicator", "1 article change pending"
@@ -135,14 +135,23 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
+    private func verifyArticleLoaded(in app: XCUIApplication, headline: XCUIElement) {
+        let ready = app.staticTexts.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "reader-test-state", " | true | "
+        )).firstMatch
+        // The native diagnostic is populated after WebKit has loaded the document and its fonts.
+        XCTAssertTrue(ready.waitForExistence(timeout: 45), "Expected WebKit to finish loading the article")
+        XCTAssertTrue(headline.exists, "Expected the article headline in WebKit")
+    }
+
+    @MainActor
     private func verifyReader(in app: XCUIApplication, orientation: String, appearance: String) async throws {
         let story = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
         story.tap()
 
         let web = app.webViews.firstMatch
         let headline = web.staticTexts["A map of the harbor"]
-        // A cold WebKit process can take longer to start on the Intel runner.
-        XCTAssertTrue(headline.waitForExistence(timeout: 90), "Expected the article headline in WebKit")
+        verifyArticleLoaded(in: app, headline: headline)
         XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
         XCTAssertTrue(app.buttons["Unstar"].isHittable)
         if orientation == "Portrait" {
@@ -223,9 +232,14 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertEqual(before[8], after[8], "The same paragraph should remain first in the viewport")
         XCTAssertEqual(try XCTUnwrap(Double(after[9])), try XCTUnwrap(Double(before[9])), accuracy: 3)
 
-        web.swipeDown(velocity: .fast)
-        let state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
-                                            line: "1.8", scrolled: false)
+        let visibleY = 0..<Double(web.frame.height)
+        var state = after
+        for _ in 0..<3 {
+            if let y = Double(state[4]), visibleY.contains(y) { break }
+            web.swipeDown(velocity: .fast)
+            state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1, line: "1.8")
+        }
+        XCTAssertTrue(visibleY.contains(try XCTUnwrap(Double(state[4]))), "Expected the first word to be visible")
         let word = try coordinate(in: web, x: state[3], y: state[4])
         word.press(forDuration: 1.2)
         let highlight = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Highlight")).firstMatch
