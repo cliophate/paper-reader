@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { readingValueOrDefault, type ReadingKey, type ReadingSnapshot, type ReadingWrite, type ReadingWriteResult } from './reading-preference-values.js'
+import { canonicalReadingKey, legacyReadingKey, readingValueOrDefault, type ReadingKey, type ReadingSnapshot, type ReadingWrite, type ReadingWriteResult } from './reading-preference-values.js'
 import { transaction } from './transaction.js'
 
 export const READING_PREFERENCES_VERSION = 25
@@ -41,7 +41,10 @@ export class ReadingPreferenceStore {
       if (row.key === null) continue
       const key = row.key as ReadingKey
       const value = String(row.value)
-      values[key] = { value: key === 'font' ? readingValueOrDefault(key, value) : value, revision: Number(row.changed), token: String(row.token) }
+      const canonical = canonicalReadingKey(key)
+      const entry = { value: canonical !== key || key === 'font' ? readingValueOrDefault(canonical, value) : value, revision: Number(row.changed), token: String(row.token) }
+      values[canonical] = entry
+      if (canonical !== key) values[key] = { ...entry, value: readingValueOrDefault(key, entry.value) }
     }
     return { storeId: String(rows[0].storeId), revision: Number(rows[0].revision), generation: Number(rows[0].generation), values }
   }
@@ -79,10 +82,11 @@ export class ReadingPreferenceStore {
       }
       const appliedTokens: ReadingWrite['base'] = {}
       const save = this.db.prepare('INSERT OR REPLACE INTO reading_preferences (key, value, revision, token) VALUES (?, ?, ?, ?)')
-      for (const [key, value] of Object.entries(values)) {
+      for (const [key, value] of Object.entries(values) as [ReadingKey, string][]) {
         const token = randomBytes(16).toString('hex')
-        appliedTokens[key as ReadingKey] = token
-        save.run(key, value!, revision, token)
+        appliedTokens[key] = token
+        // Keep one row and one conflict token for each setting, including legacy writes.
+        save.run(legacyReadingKey(key), readingValueOrDefault(canonicalReadingKey(key), value), revision, token)
       }
       this.db.prepare("UPDATE sync_state SET value = ? WHERE key = 'reading_preferences_revision'").run(String(revision))
       saveReceipt.run(writerId, sequence, JSON.stringify(appliedTokens))

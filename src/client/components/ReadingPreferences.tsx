@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { choicesFor, type ReadingKey } from '../../server/reading-preference-values'
-import { readerFontLabels } from '../appearance'
+import { choicesFor, readingEntry, type ReadingKey } from '../../server/reading-preference-values'
+import { columnWidthLabels, readerFontLabels } from '../appearance'
 import { currentReadingValue, ReadingPreferences } from '../readingPreferences'
 import type { Feed } from '../types'
 
@@ -44,15 +44,16 @@ export function PreferenceNotice() {
 
 const labels: Record<string, string> = {
   ...readerFontLabels,
+  ...columnWidthLabels,
   automatic: 'After opening for one second', manual: 'Only when I mark them read',
   auto: 'Auto', always: 'Always load full text', never: 'Never load automatically', on: 'On', off: 'Off',
 }
 
 function PreferenceControl({ name, label }: { name: ReadingKey; label: string }) {
   const { state, store, value, set } = useReadingPreferences()
-  const overridden = state.overrides[name] !== undefined
-  const pending = state.pending.some(write => write.values[name] !== undefined || write.action === 'reset')
-  const source = overridden ? 'Device override' : state.legacy ? 'This browser' : pending ? 'Waiting to sync' : state.shared.values[name] ? 'Shared' : 'Paper default'
+  const overridden = readingEntry(state.overrides, name) !== undefined
+  const pending = state.pending.some(write => readingEntry(write.values, name) !== undefined || write.action === 'reset')
+  const source = overridden ? 'Device override' : state.legacy ? 'This browser' : pending ? 'Waiting to sync' : readingEntry(state.shared.values, name) ? 'Shared' : 'Paper default'
   return <div className="preference-control" role="group" aria-label={label}>
     <label className="reading-preference">{label}
       <select value={value(name)} onChange={event => set(name, event.target.value)}>
@@ -88,8 +89,8 @@ export function ReadingSettings({ feeds }: { feeds: Feed[] }) {
     <PreferenceNotice />
     <PreferenceControl name="markRead" label="Mark articles read" />
     <PreferenceControl name="font" label="Typeface" />
-    <PreferenceControl name="spacing" label="Line spacing" />
-    <PreferenceControl name="width" label="Reader width" />
+    <PreferenceControl name="lineHeight" label="Line spacing" />
+    <PreferenceControl name="columnWidth" label="Reader width" />
     {feedNames.size > 0 && <label className="reading-preference">Full-text preferences
       <select value={selectedFeed} onChange={event => setSelectedFeed(event.target.value)}>
         <option value="">Choose a feed</option>

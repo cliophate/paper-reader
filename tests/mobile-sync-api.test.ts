@@ -104,7 +104,7 @@ it('discovers capabilities and serves the spec only after authentication', async
   expect((await fetch(base + '/api/openapi.json')).status).toBe(401)
   const spec = await json(request('/api/openapi.json'))
   expect(spec.openapi).toBe('3.1.0')
-  expect(spec.info.version).toBe('1.1')
+  expect(spec.info.version).toBe('1.2')
   expect(spec.paths['/api/sync/changes'].get.operationId).toBe('getChanges')
   expect(spec.paths['/api/briefings/generate'].post.responses).toHaveProperty('202')
   expect(spec.paths['/api/briefings/generate/status'].get.responses).toHaveProperty('200')

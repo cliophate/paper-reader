@@ -1,7 +1,8 @@
+import { randomBytes } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 import { FRESHRSS_ORGANIZATION_CAPABILITIES } from '../../src/server/organization'
 import { MAX_ENCLOSURES } from '../../src/server/enclosure-limits'
-import type { ReadingSnapshot } from '../../src/server/reading-preference-values'
+import { type ReadingKey, type ReadingSnapshot, type ReadingWrite } from '../../src/server/reading-preference-values'
 import type { Entry } from '../../src/client/types'
 
 const entry = (id: string, paragraphs = 40): Entry => ({
@@ -16,6 +17,7 @@ async function openReader(page: Page, short = false, crossFeeds = false, episode
   const items = [{ ...entry('a', short ? 1 : 40), ...episode }, entry('b')]
   const navigation = { unread: 0, starred: 0, uncategorized: [{ id: 'fixture', title: 'Synthetic feed', url: 'https://example.test/feed', unread: 0 }], folders: [] }
   if (crossFeeds) navigation.uncategorized.push({ id: 'second', title: 'Second synthetic feed', url: 'https://example.test/second', unread: 0 })
+  let preferences: ReadingSnapshot | undefined
   await page.route('**/api/**', async route => {
     const pathname = new URL(route.request().url()).pathname
     if (pathname === '/api/playback') {
@@ -26,8 +28,18 @@ async function openReader(page: Page, short = false, crossFeeds = false, episode
       return route.fulfill({ json: { position: file.position, updatedAt: file.updatedAt } })
     }
     if (pathname === '/api/settings/reading' && preferencesReady) {
-      const values = await preferencesReady
-      return route.fulfill({ json: { revision: values ? 1 : 0, generation: 0, values: values ?? {} } })
+      const initial = await preferencesReady
+      preferences ??= { revision: initial ? 1 : 0, generation: 0, values: { ...initial } }
+      if (route.request().method() !== 'PATCH') return route.fulfill({ json: preferences })
+      const write = route.request().postDataJSON() as ReadingWrite
+      const revision = ++preferences.revision
+      const appliedTokens: ReadingWrite['base'] = {}
+      for (const [key, value] of Object.entries(write.values) as [ReadingKey, string][]) {
+        const token = randomBytes(16).toString('hex')
+        appliedTokens[key] = token
+        preferences.values[key] = { value, revision, token }
+      }
+      return route.fulfill({ json: { ...preferences, appliedTokens } })
     }
     const json = pathname === '/api/organization' ? { backend: 'freshrss', revision: null, capabilities: FRESHRSS_ORGANIZATION_CAPABILITIES, navigation }
       : pathname === '/api/status' ? { backend: 'freshrss', backendInstance: 'fixture', discussionConfigured: false, readwiseConfigured: true, saveDestinations: [{ id: 'linkding', name: 'Linkding' }], kirbyConfigured: false, briefingConfigured: false, sync: { lastCompletedAt: null } }
@@ -50,6 +62,97 @@ async function openReader(page: Page, short = false, crossFeeds = false, episode
   const inset = await page.evaluate(() => matchMedia('(max-width: 1040px)').matches ? 96 : 0)
   await expect.poll(() => page.locator('.article-scroll').evaluate(el => el.scrollTop)).toBe(inset)
 }
+
+test('applies numeric reading controls and keeps the widest column inside the viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 1700, height: 900 })
+  await page.addInitScript(() => localStorage.setItem('paper-reader-size', 'small'))
+  const token = 'a'.repeat(32)
+  await openReader(page, false, false, undefined, Promise.resolve({
+    spacing: { value: 'compact', revision: 1, token },
+    width: { value: 'wide', revision: 1, token },
+  }))
+  const root = page.locator('html')
+  const article = page.locator('.article-content')
+  await expect(root).toHaveAttribute('data-reader-width', 'extra-large')
+  await expect(article).toHaveCSS('font-size', '17px')
+  expect(await root.evaluate(node => getComputedStyle(node).getPropertyValue('--reader-line'))).toBe('1.5')
+  expect(await root.evaluate(node => getComputedStyle(node).getPropertyValue('--reader-width'))).toBe('880px')
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('paper-reader-size'))).toBe('17')
+
+  await page.getByRole('button', { name: 'Appearance' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Appearance' })
+  const size = dialog.getByRole('group', { name: 'Size', exact: true })
+  const spacing = dialog.getByRole('group', { name: 'Line spacing', exact: true })
+  const serif = dialog.getByRole('group', { name: 'Serif', exact: true })
+  const sans = dialog.getByRole('group', { name: 'Sans serif', exact: true })
+  await expect(serif.getByRole('button')).toHaveText(['Literata', 'Newsreader', 'Source Serif 4', 'Alegreya'])
+  await expect(sans.getByRole('button')).toHaveText(['Inter', 'Atkinson Hyperlegible Next', 'Source Sans 3', 'OpenDyslexic'])
+  await expect(size.getByRole('status')).toHaveText('17 px')
+  await expect(spacing.getByRole('status')).toHaveText('1.5')
+  await expect(dialog.getByRole('button', { name: 'Extra large' })).toHaveAttribute('aria-pressed', 'true')
+
+  await serif.getByRole('button', { name: 'Newsreader' }).click()
+  await expect(article).toHaveCSS('font-size', '18px')
+  await serif.getByRole('button', { name: 'Alegreya' }).click()
+  await expect(article).toHaveCSS('font-size', '18px')
+  await sans.getByRole('button', { name: 'Inter', exact: true }).click()
+  await expect(article).toHaveCSS('font-family', /Inter Variable/)
+  await expect(article).toHaveCSS('font-feature-settings', '"ss04"')
+  await expect(article).toHaveCSS('font-size', '17px')
+
+  const smaller = size.getByRole('button', { name: 'Smaller text' })
+  await smaller.press('Enter')
+  await smaller.tap()
+  await smaller.tap()
+  await expect(smaller).toBeDisabled()
+  await expect(size.getByRole('status')).toHaveText('14 px')
+  await expect(article).toHaveCSS('font-size', '14px')
+  const less = spacing.getByRole('button', { name: 'Less line spacing' })
+  for (const height of ['1.4', '1.3', '1.2']) {
+    await less.tap()
+    await expect(spacing.getByRole('status')).toHaveText(height)
+  }
+  await expect(less).toBeDisabled()
+  expect(await root.evaluate(node => getComputedStyle(node).getPropertyValue('--reader-line'))).toBe('1.2')
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+
+  const column = page.locator('.article-column')
+  const scroll = page.locator('.article-scroll')
+  for (const width of [1700, 1100, 820, 393, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    const columnBox = (await column.boundingBox())!
+    const scrollBox = (await scroll.boundingBox())!
+    expect(columnBox.x - scrollBox.x).toBeGreaterThanOrEqual(20)
+    expect(scrollBox.x + scrollBox.width - columnBox.x - columnBox.width).toBeGreaterThanOrEqual(20)
+    expect(columnBox.width).toBeLessThanOrEqual(880)
+  }
+})
+
+test('shows both steppers at their upper bounds on a phone in e-ink mode', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 })
+  await page.addInitScript(() => {
+    localStorage.setItem('paper-theme', 'e-ink')
+    localStorage.setItem('paper-reader-size', '32')
+  })
+  const token = 'a'.repeat(32)
+  await openReader(page, false, false, undefined, Promise.resolve({
+    lineHeight: { value: '2.2', revision: 1, token },
+    font: { value: 'inter', revision: 1, token },
+  }))
+  const article = page.locator('.article-content')
+  await expect(article).toHaveCSS('font-family', /Inter Variable/)
+  await expect(article).toHaveCSS('font-weight', '500')
+  await expect(article).toHaveCSS('font-size', '32px')
+  expect(await article.evaluate(node => parseFloat(getComputedStyle(node).lineHeight))).toBeCloseTo(70.4)
+
+  await page.getByRole('button', { name: 'Appearance' }).tap()
+  const dialog = page.getByRole('dialog', { name: 'Appearance' })
+  await expect(dialog.getByRole('group', { name: 'Size', exact: true }).getByRole('status')).toHaveText('32 px')
+  await expect(dialog.getByRole('group', { name: 'Line spacing', exact: true }).getByRole('status')).toHaveText('2.2')
+  await expect(dialog.getByRole('button', { name: 'Larger text' })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'More line spacing' })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'Extra large' })).toBeInViewport()
+})
 
 test('saves through the article options on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 393, height: 875 })

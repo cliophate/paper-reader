@@ -610,7 +610,7 @@ export class PaperDatabase {
     const revisions = this.db.prepare(`SELECT key, value FROM sync_state WHERE key IN
       ('reading_preferences_id', 'reading_preferences_revision', 'reading_preferences_generation')
       UNION ALL SELECT key, token FROM reading_preferences ORDER BY key`).all()
-    return crypto.createHash('sha256').update(JSON.stringify(revisions)).digest('hex')
+    return crypto.createHash('sha256').update('reading-preferences-v2:').update(JSON.stringify(revisions)).digest('hex')
   }
 
   pulseSourceRevision(now: number, activeSince: number, archiveBefore: number, recentThrough: number) {

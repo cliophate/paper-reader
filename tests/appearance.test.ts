@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isDarkTheme, toggledTheme } from '../src/client/appearance.js'
+import { isDarkTheme, readReaderSize, toggledTheme } from '../src/client/appearance.js'
 
 describe('appearance toggle', () => {
   it('switches explicit themes', () => {
@@ -19,4 +19,12 @@ describe('appearance toggle', () => {
     expect(isDarkTheme('e-ink', true)).toBe(false)
     expect(toggledTheme('e-ink', true)).toBe('dark')
   })
+})
+
+it.each([
+  ['small', 17], ['medium', 19], ['large', 21],
+  ['14', 14], ['26', 26], ['32', 32],
+  ['13', 19], ['33', 19], ['19.5', 19], ['0x14', 19], [null, 19],
+] as const)('reads the saved reader size %s as %s pixels', (value, size) => {
+  expect(readReaderSize(value)).toBe(size)
 })

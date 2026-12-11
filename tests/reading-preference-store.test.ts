@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
 import { PaperDatabase } from '../src/server/db'
 import { READING_PREFERENCES_VERSION } from '../src/server/reading-preference-store'
-import { validReadingWrite, type ReadingWrite } from '../src/server/reading-preference-values'
+import { readingChoices, readingValueOrDefault, validReadingWrite, type ReadingWrite } from '../src/server/reading-preference-values'
 
 const edit = (device: string, sequence: number, values: ReadingWrite['values'], action: ReadingWrite['action'] = 'edit'): ReadingWrite =>
   ({ device: device.repeat(32), writer: device.repeat(32), sequence, generation: 0, base: action === 'edit' ? Object.fromEntries(Object.keys(values).map(key => [key, 'none'])) : {}, values, action })
@@ -57,7 +57,8 @@ it('accepts only reading keys and their defined values', () => {
   expect(validReadingWrite(edit('a', 1, { width: 'narrow', 'fullText:feed/a': 'never', 'learned:feed/a': 'on' }))).toBe(true)
 })
 
-it.each(['newsreader', 'source-serif-4', 'alegreya', 'atkinson', 'opendyslexic'])('accepts %s as a reader font', font => {
+it.each(['literata', 'newsreader', 'source-serif-4', 'alegreya', 'inter', 'atkinson', 'source', 'opendyslexic'])('accepts %s as a reader font', font => {
+  expect(readingChoices.font).toContain(font)
   expect(validReadingWrite(edit('a', 1, { font }))).toBe(true)
 })
 
@@ -115,8 +116,52 @@ it.each([21, 22])('opens a pre-release v%i preference database with its saved va
       expect(db.greaderDatabase.prepare("SELECT 1 FROM sqlite_master WHERE name = 'feed_overrides'").get()).toBeDefined()
       expect(db.greaderDatabase.prepare("SELECT name FROM pragma_table_info('feed_fetch_state') WHERE name = 'redirects_json'").get()).toBeDefined()
       const write = edit('a', 1, { width: 'wide' })
-      expect(db.readingPreferences.write(write)).toEqual({ storeId: expect.stringMatching(/^[a-f0-9]{32}$/), revision: 2, generation: 2, values: { width: { value: 'narrow', revision: 2, token: expect.stringMatching(/^[a-f0-9]{32}$/) } } })
+      expect(db.readingPreferences.write(write)).toEqual({ storeId: expect.stringMatching(/^[a-f0-9]{32}$/), revision: 2, generation: 2, values: { width: { value: 'narrow', revision: 2, token: expect.stringMatching(/^[a-f0-9]{32}$/) }, columnWidth: { value: 'medium', revision: 2, token: expect.stringMatching(/^[a-f0-9]{32}$/) } } })
       expect(() => db.readingPreferences.write({ ...write, sequence: 2 })).toThrow('reset')
     } finally { db.close() }
   } finally { fs.rmSync(dir, { recursive: true }) }
+})
+
+it('validates line heights in tenths and rejects duplicate names for a setting', () => {
+  for (const lineHeight of ['1.2', '1.7', '2.0', '2.2']) expect(validReadingWrite(edit('a', 1, { lineHeight }))).toBe(true)
+  for (const lineHeight of ['1.1', '2.3', '1.75', '2', '1.70', ' 1.7', 'NaN', 1.7]) {
+    expect(validReadingWrite({ ...edit('a', 1, { lineHeight: '1.7' }), values: { lineHeight } })).toBe(false)
+  }
+  expect(validReadingWrite(edit('a', 1, { lineHeight: '1.8', spacing: 'comfortable' }))).toBe(false)
+  expect(validReadingWrite(edit('a', 1, { columnWidth: 'small', width: 'narrow' }, 'import'))).toBe(false)
+  expect(validReadingWrite(edit('a', 1, { columnWidth: 'wide' }))).toBe(false)
+})
+
+it.each([
+  ['lineHeight', 'compact', '1.5'], ['lineHeight', 'comfortable', '1.7'], ['lineHeight', 'spacious', '1.9'],
+  ['columnWidth', 'narrow', 'medium'], ['columnWidth', 'standard', 'large'], ['columnWidth', 'wide', 'extra-large'],
+] as const)('maps a legacy %s value of %s to %s', (key, value, expected) => {
+  expect(readingValueOrDefault(key, value)).toBe(expected)
+})
+
+it('preserves legacy row tokens and shares conflict checks and receipts across both names', () => {
+  const db = new PaperDatabase(':memory:')
+  try {
+    const store = db.readingPreferences
+    const saved = store.write(edit('a', 1, { width: 'wide', spacing: 'compact' }))
+    const { width, spacing } = saved.values
+    db.greaderDatabase.exec("UPDATE reading_preferences SET value = 'wide' WHERE key = 'width'; UPDATE reading_preferences SET value = 'compact' WHERE key = 'spacing';")
+    expect(store.snapshot().values).toEqual({ width, spacing,
+      columnWidth: { ...width, value: 'extra-large' }, lineHeight: { ...spacing, value: '1.5' } })
+    const update = { ...edit('b', 1, { lineHeight: '2.0', columnWidth: 'small' }), base: { lineHeight: spacing!.token, columnWidth: width!.token } }
+    const result = store.write(update)
+    expect(result.values).toEqual({
+      columnWidth: { value: 'small', revision: 2, token: result.appliedTokens!.columnWidth },
+      width: { value: 'narrow', revision: 2, token: result.appliedTokens!.columnWidth },
+      lineHeight: { value: '2.0', revision: 2, token: result.appliedTokens!.lineHeight },
+      spacing: { value: 'spacious', revision: 2, token: result.appliedTokens!.lineHeight },
+    })
+    expect(store.write(update)).toEqual(result)
+    const legacy = edit('a', 2, { spacing: 'comfortable', width: 'standard' })
+    expect(() => store.write({ ...legacy, base: { spacing: spacing!.token, width: width!.token } })).toThrow('newer value')
+    const after = store.write({ ...legacy, base: { spacing: result.values.spacing!.token, width: result.values.width!.token } })
+    expect(after.values.lineHeight?.value).toBe('1.7')
+    expect(after.values.columnWidth?.value).toBe('large')
+    expect(store.write(update).appliedTokens).toEqual(result.appliedTokens)
+  } finally { db.close() }
 })

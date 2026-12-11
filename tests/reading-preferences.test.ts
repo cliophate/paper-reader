@@ -64,7 +64,7 @@ it('preserves differences as overrides even if a second browser wins the first i
   server.saveReadingPreferences.mockResolvedValue({ revision: 1, generation: 0, values: { font: { value: 'source', revision: 1, token: '1'.repeat(32) }, width: { value: 'wide', revision: 1, token: '1'.repeat(32) } } })
   store.migrate(true)
   await vi.waitFor(() => expect(store.getSnapshot().notices[0]?.text).toContain('device overrides'))
-  expect(store.getSnapshot().overrides).toEqual({ markRead: 'manual', width: 'standard' })
+  expect(store.getSnapshot().overrides).toEqual({ markRead: 'manual', columnWidth: 'large' })
   expect(store.value('font')).toBe('source')
   await store.override('width', false)
   expect(store.value('width')).toBe('wide')
@@ -130,12 +130,33 @@ it('syncs each new reader font through the revisioned store', async () => {
   try {
     const tab = browser()
     await vi.waitFor(() => expect(tab.getSnapshot().hasSnapshot).toBe(true))
-    for (const [index, font] of ['newsreader', 'source-serif-4', 'alegreya', 'atkinson', 'opendyslexic'].entries()) {
+    for (const [index, font] of ['newsreader', 'source-serif-4', 'alegreya', 'inter', 'atkinson', 'opendyslexic'].entries()) {
       await tab.set('font', font)
       expect(tab.value('font')).toBe(font)
       expect(store.snapshot().values.font).toMatchObject({ value: font, revision: index + 1 })
     }
     expect(tab.getSnapshot().pending).toEqual([])
+  } finally { db.close() }
+})
+
+it('replays a new line height after a queued edit from the previous web client', async () => {
+  const { db, store } = liveServer()
+  try {
+    const tab = browser()
+    await vi.waitFor(() => expect(tab.getSnapshot().hasSnapshot).toBe(true))
+    const save = server.saveReadingPreferences.getMockImplementation()!
+    server.saveReadingPreferences.mockRejectedValue(new TypeError('Offline'))
+    await tab.set('spacing', 'spacious')
+    const upgraded = browser()
+    await vi.waitFor(() => expect(upgraded.value('lineHeight')).toBe('1.9'))
+    await upgraded.set('lineHeight', '2.1')
+    expect(upgraded.getSnapshot().pending.at(-1)?.base.lineHeight).toMatch(/^queued:/)
+
+    server.saveReadingPreferences.mockImplementation(save)
+    await upgraded.sync()
+    await vi.waitFor(() => expect(upgraded.getSnapshot().pending).toHaveLength(0))
+    expect(store.snapshot().values.lineHeight?.value).toBe('2.1')
+    expect(upgraded.getSnapshot().notices).toEqual([])
   } finally { db.close() }
 })
 
