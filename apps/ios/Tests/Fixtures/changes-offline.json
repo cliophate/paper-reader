@@ -1,0 +1,15 @@
+{
+  "serverTimeMs": 101,
+  "cursor": 101,
+  "cursorLinkNumber": 0,
+  "hasMore": false,
+  "reset": false,
+  "entries": [],
+  "deletedEntryIds": [],
+  "labels": [{"id": 1, "title": "Fieldwork"}],
+  "revisions": {"organization": "fixture", "readingPreferences": "fixture", "pulse": "fixture"},
+  "readingProgress": [],
+  "playback": [],
+  "annotations": {"updated": [], "deleted": []},
+  "briefings": []
+}
