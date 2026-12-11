@@ -13,6 +13,9 @@ targets:
       - path: Paper
         excludes:
           - Info.plist
+          - PrivacyInfo.xcprivacy
+      - path: Paper/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.cliophate.paper
