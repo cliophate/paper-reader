@@ -1,12 +1,26 @@
 import AuthenticationServices
+import BackgroundTasks
 import SwiftUI
 
 @main
 struct PaperApp: App {
+    @State private var library: LibraryModel?
+
     var body: some Scene {
         WindowGroup {
-            PaperRoot()
+            PaperRoot(library: $library)
         }
+        .backgroundTask(.appRefresh(PaperBackground.identifier)) {
+            await refreshInBackground()
+        }
+    }
+
+    @MainActor private func refreshInBackground() async {
+        guard let session = try? SessionKeychain.load(),
+              let server = try? PaperServer(session.server.absoluteString) else { return }
+        PaperBackground.schedule()
+        let model = library ?? LibraryModel(api: PaperAPI(server: server, token: session.token))
+        await model.refresh(onExpired: {})
     }
 }
 
@@ -16,7 +30,7 @@ private struct PaperRoot: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.webAuthenticationSession) private var webAuthentication
     @State private var address = ""
-    @State private var library: LibraryModel?
+    @Binding var library: LibraryModel?
     @State private var hasSavedSession = false
     @State private var savedSessionHasToken = false
     @State private var wasBackgrounded = false
@@ -44,6 +58,7 @@ private struct PaperRoot: View {
             case .background:
                 wasBackgrounded = true
                 foregroundCheck = nil
+                if library != nil { PaperBackground.schedule() }
             case .active where wasBackgrounded:
                 wasBackgrounded = false
                 if library != nil { foregroundCheck = UUID() }
@@ -66,6 +81,12 @@ private struct PaperRoot: View {
                         ForEach(Appearance.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .listRowBackground(theme.panel)
+                    if let library {
+                        OfflineSettings(library: library) {
+                            if self.library === library { signOut(message: PaperError.expiredSignIn.localizedDescription) }
+                        }
+                        .listRowBackground(theme.panel)
+                    }
                     Section {
                         if let library {
                             LabeledContent("Server", value: library.api.server.url.host() ?? address)
@@ -184,6 +205,7 @@ private struct PaperRoot: View {
                ProcessInfo.processInfo.arguments.contains("--clear-test-session") {
                 try SessionKeychain.remove()
                 UserDefaults.standard.removeObject(forKey: "readerTextSize")
+                UserDefaults.standard.removeObject(forKey: "offlineArticleCap")
                 if let directory = HighlightStore.simulatorQueueDirectory,
                    FileManager.default.fileExists(atPath: directory.path()) {
                     try FileManager.default.removeItem(at: directory)
@@ -198,6 +220,13 @@ private struct PaperRoot: View {
             savedSessionHasToken = saved.token != nil
             address = saved.server.absoluteString
             var api = PaperAPI(server: try PaperServer(address), token: saved.token)
+            let savedLibrary = LibraryModel(api: api)
+            if savedLibrary.offline.hasSavedLibrary {
+                library = savedLibrary
+                PaperBackground.schedule()
+                await recheckSignInMode()
+                return
+            }
             let mode = try await api.signInMode()
             try Task.checkCancellation()
             if mode == .tokenless, api.token != nil {
@@ -209,6 +238,7 @@ private struct PaperRoot: View {
                 throw PaperError.expiredSignIn
             }
             library = LibraryModel(api: api)
+            PaperBackground.schedule()
         } catch PaperError.expiredSignIn {
             signOut(message: PaperError.expiredSignIn.localizedDescription)
         } catch is CancellationError {
@@ -244,6 +274,7 @@ private struct PaperRoot: View {
             hasSavedSession = true
             savedSessionHasToken = api.token != nil
             library = LibraryModel(api: api)
+            PaperBackground.schedule()
             showingNoLoginNote = api.token == nil
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
             return
@@ -262,9 +293,10 @@ private struct PaperRoot: View {
             try Task.checkCancellation()
             guard self.library === library else { return }
             if mode == .tokenless {
-                library.api.token = nil
                 if savedSessionHasToken {
                     try SessionKeychain.save(.init(server: api.server.url, token: nil))
+                    library.offline.stop()
+                    self.library = LibraryModel(api: PaperAPI(server: api.server))
                     savedSessionHasToken = false
                     issue = nil
                     showingNoLoginNote = true
@@ -300,7 +332,9 @@ private struct PaperRoot: View {
     private func signOut(message: String? = nil) {
         do {
             try SessionKeychain.remove()
+            library?.offline.stop()
             library = nil
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: PaperBackground.identifier)
             hasSavedSession = false
             savedSessionHasToken = false
             showingNoLoginNote = false
@@ -321,7 +355,7 @@ private struct PaperRoot: View {
             if library === model, model.api.token == token {
                 signOut(message: PaperError.expiredSignIn.localizedDescription)
             }
-        }
+        }.id(ObjectIdentifier(model))
     }
 }
 
@@ -330,7 +364,9 @@ final class LibraryModel {
     var api: PaperAPI
     let readingSettings = ReadingSettings()
     let highlights: HighlightStore
-    private(set) var navigation: NavigationSnapshot?
+    let offline: OfflineLibrary
+    var navigation: NavigationSnapshot? { offline.navigation ?? onlineNavigation }
+    private var onlineNavigation: NavigationSnapshot?
     private(set) var navigationError: String?
     private var etag: String?
     @ObservationIgnored private var refreshID = UUID()
@@ -338,9 +374,10 @@ final class LibraryModel {
     init(api: PaperAPI) {
         self.api = api
         highlights = HighlightStore(server: api.server)
+        offline = OfflineLibrary(api: api)
     }
 
-    func refresh(onExpired: @MainActor () -> Void) async {
+    func refresh(onExpired: @escaping @MainActor () -> Void) async {
         let id = UUID()
         let api = self.api
         refreshID = id
@@ -349,16 +386,38 @@ final class LibraryModel {
             try Task.checkCancellation()
             guard refreshID == id else { return }
             if case let .updated(navigation, etag) = result {
-                self.navigation = navigation
+                self.onlineNavigation = navigation
+                offline.updateNavigation(navigation)
                 self.etag = etag
             }
             navigationError = nil
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled, self.api.token == api.token { onExpired() }
+        } catch PaperError.unreachable {
+            offline.disconnected()
+            if navigation == nil, refreshID == id { navigationError = PaperError.unreachable.localizedDescription }
         } catch is CancellationError {
             return
         } catch {
             if refreshID == id { navigationError = error.localizedDescription }
         }
+        guard !Task.isCancelled, refreshID == id else { return }
+        await offline.refresh(api: api, expedite: true, onExpired: onExpired)
+    }
+}
+
+private enum PaperBackground {
+    static var identifier: String {
+        (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])?.first
+            ?? "io.github.cliophate.paper.refresh"
+    }
+
+    @MainActor static func schedule() {
+        #if DEBUG && targetEnvironment(simulator)
+        if PaperAPI.simulatorFixtures != nil { return }
+        #endif
+        let request = BGAppRefreshTaskRequest(identifier: identifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
+        try? BGTaskScheduler.shared.submit(request)
     }
 }

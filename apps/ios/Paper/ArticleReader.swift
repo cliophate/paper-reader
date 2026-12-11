@@ -21,6 +21,7 @@ struct ArticleReader: View {
 
     let entry: Entry
     let api: PaperAPI
+    let offline: OfflineLibrary
     let stories: StoryListModel
     let filter: StoryFilter
     let settings: ReadingSettings
@@ -50,7 +51,7 @@ struct ArticleReader: View {
                 }
             } else if let article {
                 ReaderWebView(
-                    article: article, textSize: textSize, font: settings.font,
+                    article: article, offline: !offline.isOnline, textSize: textSize, font: settings.font,
                     lineSpacing: settings.lineSpacing, column: settings.column,
                     highlights: highlights.highlights(for: entry.id),
                     addHighlight: addHighlight, removeHighlight: requestRemoval,
@@ -172,7 +173,7 @@ struct ArticleReader: View {
             issue = nil
             article = nil
             do {
-                let loaded = try await api.article(entry.id)
+                let loaded = try await loadArticle()
                 try Task.checkCancellation()
                 article = loaded
                 if stories.selected?.id == entry.id, stories.selected?.read == false {
@@ -186,6 +187,25 @@ struct ArticleReader: View {
                 if !Task.isCancelled { issue = error.localizedDescription }
             }
         }
+    }
+
+    private func loadArticle() async throws -> Article {
+        if offline.isOnline {
+            do {
+                let article = try await api.article(entry.id)
+                try Task.checkCancellation()
+                offline.recordOpened(article)
+                return article
+            } catch PaperError.unreachable {
+                offline.disconnected()
+            }
+        }
+        if let article = try offline.article(entry.id) { return article }
+        throw ReaderOfflineError()
+    }
+
+    private struct ReaderOfflineError: LocalizedError {
+        var errorDescription: String? { "This article hasn't been downloaded. Connect to your server to open it." }
     }
 
     private func highlightStatus(_ message: String) -> some View {
@@ -279,12 +299,13 @@ struct ArticleReader: View {
     }
 
     private func move(by step: Int) {
-        Task { await stories.move(by: step, api: api, filter: filter, onExpired: onExpired) }
+        Task { await stories.move(by: step, api: api, offline: offline, filter: filter, onExpired: onExpired) }
     }
 
     private func change(_ operation: ArticleOperation) {
         Task {
-            if await stories.update(entry.id, operation: operation, api: api, onExpired: onExpired) {
+            if await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired),
+               offline.supported != true {
                 await onUpdate()
             }
         }

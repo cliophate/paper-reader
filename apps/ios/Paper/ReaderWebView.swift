@@ -5,6 +5,7 @@ struct ReaderWebView: UIViewRepresentable {
     @Environment(\.paperTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
     let article: Article
+    let offline: Bool
     let textSize: Int
     let font: ReaderFont
     let lineSpacing: Int
@@ -89,7 +90,7 @@ struct ReaderWebView: UIViewRepresentable {
         coordinator.style = style
         if coordinator.articleID != article.summary.id {
             coordinator.articleID = article.summary.id
-            coordinator.render(ReaderTemplate.render(article, style: style), style: style, in: view)
+            coordinator.render(ReaderTemplate.render(article, style: style, offline: offline), style: style, in: view)
         } else {
             if styleChanged { coordinator.updateStyle(in: view) }
             if highlightsChanged { coordinator.paintHighlights(in: view) }

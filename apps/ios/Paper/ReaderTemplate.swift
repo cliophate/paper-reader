@@ -53,11 +53,12 @@ enum ReaderTemplate {
         render(article, style: Style(theme: theme, fontSize: fontSize, font: font, lineSpacing: lineSpacing, column: column))
     }
 
-    static func render(_ article: Article, style: Style) -> String {
+    static func render(_ article: Article, style: Style, offline: Bool = false) -> String {
         let entry = article.summary
         let nonce = UUID().uuidString
         let base = article.originalURL.map { "<base href=\"\(escape($0.absoluteString))\">" } ?? ""
         let basePolicy = base.isEmpty ? "'none'" : "https: http:"
+        let mediaPolicy = offline ? "'none'" : "https:"
         let date = entry.date.formatted(.dateTime.month(.abbreviated).day().year())
         let metadata = [article.author, date, "\(entry.readingMinutes) min read"]
             .filter { !$0.isEmpty }
@@ -74,7 +75,7 @@ enum ReaderTemplate {
         <html lang="en">
         <head>
           <meta charset="utf-8">
-          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'nonce-\(nonce)'; img-src https:; media-src https:; font-src \(scheme):; base-uri \(basePolicy); form-action 'none'">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'nonce-\(nonce)'; img-src \(mediaPolicy); media-src \(mediaPolicy); font-src \(scheme):; base-uri \(basePolicy); form-action 'none'">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <meta name="referrer" content="no-referrer">
           <title>\(escape(entry.headline))</title>

@@ -5,6 +5,7 @@ struct StoryList: View {
     @Bindable var stories: StoryListModel
 
     let api: PaperAPI
+    let offline: OfflineLibrary
     let filter: StoryFilter
     let title: String
     let onExpired: @MainActor () -> Void
@@ -85,10 +86,19 @@ struct StoryList: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text(title)
-                    .font(.inter(17, .bold, relativeTo: .headline))
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
+                HStack(spacing: 7) {
+                    Text(title)
+                        .font(.inter(17, .bold, relativeTo: .headline))
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                    if !offline.isOnline {
+                        Image(systemName: "wifi.slash")
+                            .font(.caption)
+                            .foregroundStyle(theme.faint)
+                            .accessibilityLabel("Offline")
+                            .accessibilityIdentifier("offline-indicator")
+                    }
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Refresh articles", systemImage: "arrow.clockwise") {
@@ -101,6 +111,18 @@ struct StoryList: View {
             text: $stories.search, isPresented: $stories.searchPresented,
             placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search articles"
         )
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let message = offline.queueIssue {
+                HStack {
+                    Text(message).foregroundStyle(theme.muted)
+                    Spacer()
+                    Button("Retry") { offline.retryEdits() }
+                }
+                .font(.inter(13))
+                .padding(12)
+                .background(theme.panel)
+            }
+        }
         .alert("Could not refresh articles", isPresented: Binding(
             get: { stories.replacing && !stories.entries.isEmpty && stories.issue != nil },
             set: { if !$0 { stories.dismissIssue() } }
@@ -121,13 +143,14 @@ struct StoryList: View {
     }
 
     private func load(replacing: Bool) async {
-        await stories.load(api: api, filter: filter, replacing: replacing, onExpired: onExpired)
+        await stories.load(api: api, offline: offline, filter: filter, replacing: replacing, onExpired: onExpired)
+        if replacing { await onUpdate() }
     }
 
     private func update(_ entry: Entry, operation: ArticleOperation) async {
-        if await stories.update(entry.id, operation: operation, api: api, onExpired: onExpired) {
+        if await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired),
+           offline.supported != true {
             await load(replacing: true)
-            await onUpdate()
         }
     }
 }
@@ -149,6 +172,7 @@ final class StoryListModel {
     private(set) var issue: String?
     private(set) var updating: Set<String> = []
     private var continuation = ""
+    private var localLimit = 50
     private var filter: StoryFilter?
     private var loadID = UUID()
     private var changesDuringLoad: [String: [ArticleOperation]] = [:]
@@ -162,19 +186,26 @@ final class StoryListModel {
 
     func dismissIssue() { issue = nil }
 
-    func reset(to filter: StoryFilter, api: PaperAPI, onExpired: @MainActor () -> Void) async {
+    func reset(to filter: StoryFilter, api: PaperAPI, offline: OfflineLibrary, onExpired: @MainActor () -> Void) async {
         self.filter = filter
         entries = []
         continuation = ""
+        localLimit = 50
         selection = nil
-        await load(api: api, filter: filter, replacing: true, debounce: !filter.query.isEmpty, onExpired: onExpired)
+        await load(api: api, offline: offline, filter: filter, replacing: true,
+                   debounce: !filter.query.isEmpty, onExpired: onExpired)
     }
 
     func load(
-        api: PaperAPI, filter: StoryFilter, replacing: Bool, debounce: Bool = false,
+        api: PaperAPI, offline: OfflineLibrary, filter: StoryFilter, replacing: Bool, debounce: Bool = false,
         onExpired: @MainActor () -> Void
     ) async {
         guard self.filter == filter, replacing || (!loading && hasMore) else { return }
+        if offline.canList(filter) {
+            if !replacing { localLimit += 50 }
+            loadLocal(offline, filter: filter)
+            return
+        }
         let id = UUID()
         loadID = id
         changesDuringLoad = [:]
@@ -190,12 +221,14 @@ final class StoryListModel {
 
         do {
             if debounce { try await Task.sleep(for: .milliseconds(250)) }
+            guard offline.isOnline else { throw PaperError.unreachable }
             let page = try await api.entries(in: filter.stream, matching: filter.query, after: replacing ? "" : continuation)
             try Task.checkCancellation()
             guard loadID == id else { return }
             if replacing { entries = [] }
             var known = Set(entries.map(\.id))
             for var entry in page.items where known.insert(entry.id).inserted {
+                if offline.supported == true { entry = offline.projected(entry) }
                 for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
                 entries.append(entry)
             }
@@ -205,29 +238,64 @@ final class StoryListModel {
             if !Task.isCancelled { onExpired() }
         } catch is CancellationError {
             return
+        } catch PaperError.unreachable {
+            if loadID == id {
+                offline.disconnected()
+                issue = filter.query.isEmpty ? "This list needs a connection." : "Search needs a connection."
+            }
         } catch {
             if loadID == id { issue = error.localizedDescription }
         }
     }
 
+    func reloadLocal(_ offline: OfflineLibrary, filter: StoryFilter) {
+        guard self.filter == filter else { return }
+        if offline.canList(filter) {
+            loadLocal(offline, filter: filter)
+        } else if offline.supported == true {
+            entries = entries.map(offline.projected)
+        }
+    }
+
+    private func loadLocal(_ offline: OfflineLibrary, filter: StoryFilter) {
+        loadID = UUID()
+        loading = false
+        replacing = false
+        issue = nil
+        do {
+            let page = try offline.entries(in: filter.stream, limit: localLimit + 1)
+            entries = Array(page.prefix(localLimit))
+            continuation = page.count > localLimit ? "local" : ""
+            if selection != nil && selected == nil { selection = nil }
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
     func move(
-        by step: Int, api: PaperAPI, filter: StoryFilter, onExpired: @MainActor () -> Void
+        by step: Int, api: PaperAPI, offline: OfflineLibrary, filter: StoryFilter, onExpired: @MainActor () -> Void
     ) async {
         guard let selection, let index = selectedIndex else { return }
         if step > 0, index + step == entries.count, hasMore {
-            await load(api: api, filter: filter, replacing: false, onExpired: onExpired)
+            await load(api: api, offline: offline, filter: filter, replacing: false, onExpired: onExpired)
         }
         guard self.selection == selection, let index = selectedIndex, entries.indices.contains(index + step) else { return }
         self.selection = entries[index + step].id
     }
 
     func update(
-        _ id: String, operation: ArticleOperation, api: PaperAPI, onExpired: @MainActor () -> Void
+        _ entry: Entry, operation: ArticleOperation, api: PaperAPI, offline: OfflineLibrary,
+        onExpired: @MainActor () -> Void
     ) async -> Bool {
+        let id = entry.id
         guard updating.insert(id).inserted else { return false }
         defer { updating.remove(id) }
         do {
-            try await api.update(id, operation: operation)
+            if offline.supported == true {
+                try offline.enqueue(entry, operation: operation)
+            } else {
+                try await api.update(id, operation: operation)
+            }
             if let index = entries.firstIndex(where: { $0.id == id }) {
                 entries[index].apply(operation)
             }
