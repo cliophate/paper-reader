@@ -133,11 +133,16 @@ final class LibraryLayoutTests: XCTestCase {
         let newsreader = app.buttons["reader-font-newsreader"]
         XCTAssertTrue(newsreader.waitForExistence(timeout: 10))
         newsreader.tap()
+        app.buttons["Done"].tap()
+        _ = try await waitForReader(in: app, size: "20px", font: "Newsreader Variable", highlights: 1)
 
+        app.buttons["reader-appearance"].tap()
         let stepper = app.steppers["reader-text-size"]
         if !stepper.isHittable { app.swipeUp() }
         XCTAssertTrue(stepper.waitForExistence(timeout: 10), app.debugDescription)
-        let increment = stepper.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "increment")).firstMatch
+        let increment = stepper.buttons.matching(NSPredicate(
+            format: "identifier ENDSWITH[c] %@ OR label CONTAINS[c] %@", "increment", "increment"
+        )).firstMatch
         XCTAssertTrue(increment.exists, stepper.debugDescription)
         increment.tap()
         app.buttons["Done"].tap()

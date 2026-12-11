@@ -5,8 +5,10 @@ struct ReaderWebView: UIViewRepresentable {
     @Environment(\.paperTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
     let article: Article
-    @AppStorage("readerTextSize") private var textSize = 19
-    let settings: ReadingSettings
+    let textSize: Int
+    let font: ReaderFont
+    let lineSpacing: Int
+    let column: ReaderColumn
     let highlights: [ReaderHighlight]
     let addHighlight: (PassageAnchor) -> Void
     let removeHighlight: (String) -> Void
@@ -64,7 +66,7 @@ struct ReaderWebView: UIViewRepresentable {
         let palette = UIColor(theme.readerBackground)
         let typography = Typography(
             size: ReaderTemplate.fontSize(for: CGFloat(min(32, max(14, textSize))), typeSize: typeSize),
-            font: settings.font, lineSpacing: settings.lineSpacing, column: settings.column
+            font: font, lineSpacing: lineSpacing, column: column
         )
         guard coordinator.palette != palette || coordinator.typography != typography else {
             if highlightsChanged { coordinator.paintHighlights(in: view) }

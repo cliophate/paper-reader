@@ -6,6 +6,7 @@ struct ArticleReader: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("readerTextSize") private var textSize = 19
     @State private var highlightingIssue: String?
     @State private var removeWithNotes: String?
     @State private var confirmingCancel = false
@@ -44,7 +45,9 @@ struct ArticleReader: View {
                 }
             } else if let article {
                 ReaderWebView(
-                    article: article, settings: settings, highlights: highlights.highlights(for: entry.id),
+                    article: article, textSize: textSize, font: settings.font,
+                    lineSpacing: settings.lineSpacing, column: settings.column,
+                    highlights: highlights.highlights(for: entry.id),
                     addHighlight: addHighlight, removeHighlight: requestRemoval,
                     highlightError: { highlightingIssue = $0 }, onTestState: { readerTestState = $0 },
                     openLink: { link = BrowserLink(url: $0) },
