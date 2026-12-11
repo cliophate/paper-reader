@@ -1,0 +1,334 @@
+import SwiftUI
+import UIKit
+
+struct LibraryScreen: View {
+    @Environment(\.paperTheme) private var theme
+    @State private var stream: Stream? = .all
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var setInitialColumns = false
+    @State private var compactColumn: NavigationSplitViewColumn = .content
+    @State private var stories = StoryListModel()
+    @State private var preferences = ReadingPreferences.defaults
+    @State private var visibilityBeforeFocus: NavigationSplitViewVisibility?
+
+    let model: LibraryModel
+    let showSettings: @MainActor () -> Void
+    let onExpired: @MainActor () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            library(width: geometry.size.width)
+        }
+    }
+
+    private func library(width: CGFloat) -> some View {
+        let active = stream ?? .all
+        let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines))
+        return NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
+        } content: {
+            StoryList(
+                stories: stories, api: model.api, filter: filter,
+                title: model.navigation?.title(for: active) ?? "All",
+                onExpired: onExpired, onUpdate: refresh
+            )
+            .id(active)
+            .navigationSplitViewColumnWidth(min: 300, ideal: 356, max: 430)
+            .background {
+                if width >= 900 {
+                    InitialColumnVisibility { splitView in
+                        guard !setInitialColumns else { return }
+                        setInitialColumns = true
+                        columnVisibility = .doubleColumn
+                        UIView.performWithoutAnimation { splitView?.hide(.primary) }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Refresh feeds", systemImage: "arrow.clockwise") { Task { await refresh() } }
+                        Button("Settings", systemImage: "gearshape", action: showSettings)
+                    } label: {
+                        Label("Library options", systemImage: "ellipsis")
+                    }
+                }
+            }
+        } detail: {
+            detailColumn(filter: filter, narrowWindow: width < 900)
+                .onGeometryChange(for: Bool.self) { $0.size.width > 0 && width < 900 } action: { hasLayout in
+                    guard hasLayout, !setInitialColumns else { return }
+                    setInitialColumns = true
+                    columnVisibility = .doubleColumn
+                }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .background(theme.bg.ignoresSafeArea())
+        .onChange(of: stream) {
+            stories.search = ""
+            stories.searchPresented = false
+            stories.selection = nil
+            compactColumn = .content
+            if width < 900 { columnVisibility = .doubleColumn }
+        }
+        .onChange(of: columnVisibility) {
+            if columnVisibility != .detailOnly { visibilityBeforeFocus = nil }
+        }
+        .onChange(of: stories.selection) {
+            if stories.selection == nil, visibilityBeforeFocus != nil { toggleFocus() }
+        }
+        .task(id: filter) { await stories.reset(to: filter, api: model.api, onExpired: onExpired) }
+        .task { await refresh() }
+        .task {
+            do {
+                let loaded = try await model.api.readingPreferences()
+                if !Task.isCancelled { preferences = loaded }
+            } catch PaperError.expiredSignIn {
+                if !Task.isCancelled { onExpired() }
+            } catch {
+                // Older servers can omit shared reading settings.
+            }
+        }
+        .alert("Article update failed", isPresented: Binding(
+            get: { stories.actionIssue != nil },
+            set: { if !$0 { stories.actionIssue = nil } }
+        )) {
+            Button("OK") { stories.actionIssue = nil }
+        } message: {
+            Text(stories.actionIssue ?? "")
+        }
+    }
+
+    private var sidebar: some View {
+        List(selection: $stream) {
+            Section {
+                sidebarLink("All", to: .all, count: model.navigation?.unread) {
+                    Image(systemName: "tray")
+                }
+                sidebarLink("Starred", to: .starred, count: model.navigation?.starred) {
+                    Image(systemName: "star")
+                }
+            }
+            if let navigation = model.navigation {
+                if !navigation.savedViews.isEmpty {
+                    Section {
+                        ForEach(navigation.savedViews) { view in
+                            sidebarLink(view.title, to: .view(view.id), count: nil) {
+                                Image(systemName: "line.3.horizontal.decrease")
+                            }
+                        }
+                    } header: {
+                        sectionTitle("Saved views")
+                    }
+                }
+                if !navigation.folders.isEmpty || !navigation.uncategorized.isEmpty {
+                    Section {
+                        ForEach(navigation.folders) { folder in
+                            let destination = Stream.category(folder.id)
+                            FolderRow(folder: folder) {
+                                sidebarLink(folder.title, to: destination, count: folder.unread,
+                                            indent: 28) {
+                                    Image(systemName: "folder")
+                                }
+                            } content: {
+                                ForEach(folder.feeds) { feed in feedRow(feed, nested: true) }
+                            }
+                        }
+                        ForEach(navigation.uncategorized) { feed in feedRow(feed) }
+                    } header: {
+                        sectionTitle("Sources")
+                    }
+                }
+            } else if model.navigationError == nil {
+                ProgressView("Loading feeds")
+                    .listRowBackground(theme.panel)
+            }
+
+            if let error = model.navigationError {
+                Section {
+                    Text(error)
+                        .font(.inter(13, relativeTo: .footnote))
+                        .foregroundStyle(theme.signal)
+                    Button("Retry") { Task { await refresh() } }
+                }
+                .listRowBackground(theme.panel)
+            }
+        }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(theme.panel.ignoresSafeArea())
+        .scrollEdgeEffectStyle(.hard, for: .all)
+        .navigationTitle("Paper")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text("Paper").font(.literata(21, relativeTo: .headline))
+                    .foregroundStyle(theme.ink)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+        .refreshable { await refresh() }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.inter(10, .semibold, relativeTo: .caption))
+            .textCase(.uppercase)
+            .tracking(0.7)
+            .foregroundStyle(theme.faint)
+    }
+
+    private func feedRow(_ feed: Feed, nested: Bool = false) -> some View {
+        sidebarLink(feed.title, to: .feed(feed.id), count: feed.unread, indent: nested ? 48 : 0) {
+            FeedMark(title: feed.title, url: feed.url)
+        }
+    }
+
+    private func sidebarLink<Mark: View>(
+        _ title: String, to destination: Stream, count: Int?, indent: CGFloat = 0,
+        @ViewBuilder mark: () -> Mark
+    ) -> some View {
+        NavigationLink(value: destination) {
+            HStack(spacing: 8) {
+                mark()
+                    .frame(minWidth: 21)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.inter(14, stream == destination ? .semibold : .regular))
+                Spacer(minLength: 4)
+                SidebarCount(count: count)
+            }
+            .padding(.leading, indent)
+            .foregroundStyle(theme.ink)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue(countLabel(count, starred: destination == .starred))
+        .listRowBackground(stream == destination ? theme.selected : theme.panel)
+    }
+
+    private func detailColumn(filter: StoryFilter, narrowWindow: Bool) -> some View {
+        Group {
+            if let entry = stories.selected {
+                ArticleReader(
+                    entry: entry, api: model.api, stories: stories, filter: filter,
+                    preferences: preferences, narrowWindow: narrowWindow,
+                    focused: visibilityBeforeFocus != nil, toggleFocus: toggleFocus,
+                    onExpired: onExpired, onUpdate: refresh
+                )
+                .id(entry.id)
+            } else {
+                ContentUnavailableView("Select an article", systemImage: "doc.text")
+                    .font(.inter(16))
+                    .foregroundStyle(theme.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(theme.readerBackground.ignoresSafeArea())
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func toggleFocus() {
+        if let previous = visibilityBeforeFocus {
+            visibilityBeforeFocus = nil
+            columnVisibility = previous
+        } else {
+            visibilityBeforeFocus = columnVisibility
+            columnVisibility = .detailOnly
+        }
+    }
+
+    private func refresh() async {
+        await model.refresh(onExpired: onExpired)
+    }
+}
+
+// UIKit restores the split view's display mode before its content appears.
+private struct InitialColumnVisibility: UIViewControllerRepresentable {
+    let applyVisibility: @MainActor (UISplitViewController?) -> Void
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.applyVisibility = applyVisibility
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        var applyVisibility: (@MainActor (UISplitViewController?) -> Void)?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let applyVisibility else { return }
+            self.applyVisibility = nil
+            applyVisibility(splitViewController)
+        }
+    }
+}
+
+private struct FolderRow<Label: View, Content: View>: View {
+    @Environment(\.paperTheme) private var theme
+    // Collapsed folders survive hiding the sidebar and relaunching the app.
+    @AppStorage("collapsedFolders") private var collapsedFolders = ""
+    let folder: Folder
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        label()
+            .overlay(alignment: .leading) {
+                if !folder.feeds.isEmpty {
+                    Button {
+                        withAnimation { setExpanded(!expanded) }
+                    } label: {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.faint)
+                            .padding(.leading, 16)
+                            .frame(width: 44, height: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(.leading, -16)
+                    .accessibilityLabel(expanded ? "Collapse \(folder.title)" : "Expand \(folder.title)")
+                }
+            }
+        if expanded { content() }
+    }
+
+    private var collapsed: Set<String> {
+        Set(collapsedFolders.split(separator: "\n").map(String.init))
+    }
+
+    private var expanded: Bool { !collapsed.contains(folder.id) }
+
+    private func setExpanded(_ expand: Bool) {
+        var ids = collapsed
+        if expand { ids.remove(folder.id) } else { ids.insert(folder.id) }
+        collapsedFolders = ids.sorted().joined(separator: "\n")
+    }
+}
+
+private struct SidebarCount: View {
+    @Environment(\.paperTheme) private var theme
+    let count: Int?
+
+    var body: some View {
+        if let count, count > 0 {
+            Text(count, format: .number)
+                .font(.inter(12, .semibold, relativeTo: .caption))
+                .monospacedDigit()
+                .foregroundStyle(theme.faint)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private func countLabel(_ count: Int?, starred: Bool = false) -> String {
+    guard let count else { return "" }
+    return starred ? "\(count) starred" : "\(count) unread"
+}

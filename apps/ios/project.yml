@@ -1,0 +1,64 @@
+name: Paper
+options:
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+targets:
+  Paper:
+    type: application
+    platform: iOS
+    sources:
+      - path: Paper
+        excludes:
+          - Info.plist
+          - PrivacyInfo.xcprivacy
+      - path: Paper/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.cliophate.paper
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        INFOPLIST_FILE: Paper/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+  PaperTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Paper
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.cliophate.paper.tests
+        TARGETED_DEVICE_FAMILY: "2"
+        GENERATE_INFOPLIST_FILE: YES
+  PaperUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+      - path: Tests/Fixtures
+    dependencies:
+      - target: Paper
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.cliophate.paper.uitests
+        TARGETED_DEVICE_FAMILY: "2"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Paper
+schemes:
+  Paper:
+    build:
+      targets:
+        Paper: all
+    test:
+      targets:
+        - PaperTests
+        - PaperUITests
