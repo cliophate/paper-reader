@@ -11,6 +11,7 @@ struct ArticleReader: View {
     @State private var removeWithNotes: String?
     @State private var confirmingCancel = false
     @State private var readerTestState = ""
+    @State private var removedHighlight: RemovedHighlight?
     @State private var showingAppearance = false
     @State private var narrowReader = true
     @State private var article: Article?
@@ -31,6 +32,10 @@ struct ArticleReader: View {
     let onUpdate: @MainActor () async -> Void
 
     private var updating: Bool { stories.updating.contains(entry.id) }
+
+    private var appearanceInMore: Bool {
+        !focused && narrowWindow && narrowReader && horizontalSizeClass != .compact
+    }
 
     var body: some View {
         Group {
@@ -73,8 +78,10 @@ struct ArticleReader: View {
             }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("Appearance", systemImage: "textformat.size") { showingAppearance = true }
-                    .accessibilityIdentifier("reader-appearance")
+                if !appearanceInMore {
+                    appearanceButton
+                        .popover(isPresented: $showingAppearance, arrowEdge: .top) { appearancePanel }
+                }
                 Button(focused ? "Exit Focus" : "Focus",
                        systemImage: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
                     toggleFocus()
@@ -86,8 +93,15 @@ struct ArticleReader: View {
                 }
                 .keyboardShortcut(shortcut("s"))
                 .disabled(updating)
+                markRead
                 if narrowReader || horizontalSizeClass == .compact {
-                    Menu("More", systemImage: "ellipsis.circle") { articleActions }
+                    Menu("More", systemImage: "ellipsis.circle") {
+                        if appearanceInMore { appearanceButton }
+                        articleActions
+                    }
+                    .popover(isPresented: Binding(
+                        get: { appearanceInMore && showingAppearance }, set: { showingAppearance = $0 }
+                    ), arrowEdge: .top) { appearancePanel }
                 } else {
                     articleActions
                 }
@@ -95,9 +109,6 @@ struct ArticleReader: View {
         }
         .toolbarBackground(theme.readerBackground, for: .navigationBar)
         .toolbarBackgroundVisibility(.visible, for: .navigationBar)
-        .sheet(isPresented: $showingAppearance) {
-            ReaderAppearance(settings: settings, api: api, onExpired: onExpired)
-        }
         .sheet(item: $link) { link in
             SafariSheet(url: link.url)
                 .ignoresSafeArea()
@@ -107,19 +118,32 @@ struct ArticleReader: View {
                 highlightStatus(message)
             }
         }
+        .overlay(alignment: .bottom) {
+            if let removedHighlight { undoToast(removedHighlight) }
+        }
+        .task(id: removedHighlight?.id) {
+            guard removedHighlight != nil else { return }
+            do { try await Task.sleep(for: .seconds(8)) }
+            catch { return }
+            removedHighlight = nil
+        }
         .overlay(alignment: .bottomTrailing) {
             #if DEBUG && targetEnvironment(simulator)
             if PaperAPI.simulatorFixtures != nil {
-                Text(readerTestState)
-                    .font(.system(size: 1))
-                    .foregroundStyle(theme.readerBackground)
-                    .accessibilityIdentifier("reader-test-state")
-                    .allowsHitTesting(false)
+                VStack {
+                    Text(readerTestState).accessibilityIdentifier("reader-test-state")
+                    if let id = highlights.testLastClientID {
+                        Text(id.uuidString).accessibilityIdentifier("reader-test-client-id")
+                    }
+                }
+                .font(.system(size: 1))
+                .foregroundStyle(theme.readerBackground)
+                .allowsHitTesting(false)
             }
             #endif
         }
         .task(id: scenePhase) {
-            if scenePhase == .active { await refreshHighlights() }
+            if scenePhase == .active { await highlights.refresh(entryId: entry.id, api: api, onExpired: onExpired) }
         }
         .alert("Highlight", isPresented: Binding(
             get: { highlightingIssue != nil }, set: { if !$0 { highlightingIssue = nil } }
@@ -140,7 +164,7 @@ struct ArticleReader: View {
         .alert("Discard the pending highlight change?", isPresented: $confirmingCancel) {
             Button("Discard change", role: .destructive) {
                 highlights.cancelFailedChange(for: entry.id)
-                Task { await refreshHighlights() }
+                Task { await highlights.refresh(entryId: entry.id, api: api, onExpired: onExpired) }
             }
             Button("Keep change", role: .cancel) {}
         }
@@ -168,7 +192,10 @@ struct ArticleReader: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(message).foregroundStyle(theme.muted)
             HStack {
-                Button("Retry") { Task { await refreshHighlights() } }
+                Button("Retry") {
+                    highlights.retryChange(for: entry.id)
+                    Task { await highlights.refresh(entryId: entry.id, api: api, onExpired: onExpired) }
+                }
                 if highlights.hasFailedChange(for: entry.id) {
                     Button("Discard change") { confirmingCancel = true }
                 }
@@ -181,38 +208,61 @@ struct ArticleReader: View {
         .background(theme.panel)
     }
 
-    private func refreshHighlights() async {
-        await highlights.sync(api: api, onExpired: onExpired)
-        if !Task.isCancelled {
-            await highlights.refresh(entryId: entry.id, api: api, onExpired: onExpired)
-        }
-    }
-
     private func addHighlight(_ anchor: PassageAnchor) {
-        if highlights.add(anchor, to: entry.id) {
-            Task { await highlights.sync(api: api, onExpired: onExpired) }
-        }
+        highlights.add(anchor, to: entry.id)
     }
 
     private func requestRemoval(_ id: String) {
         if highlights.hasNotes(highlight: id, in: entry.id) { removeWithNotes = id }
-        else { removeHighlight(id) }
+        else { removeHighlight(id, offerUndo: true) }
     }
 
-    private func removeHighlight(_ id: String) {
-        if highlights.remove(id, from: entry.id) {
-            Task { await highlights.sync(api: api, onExpired: onExpired) }
+    private func removeHighlight(_ id: String, offerUndo: Bool = false) {
+        let anchor = highlights.highlights(for: entry.id).first { $0.id == id }?.anchor
+        if highlights.remove(id, from: entry.id), offerUndo, let anchor {
+            removedHighlight = RemovedHighlight(highlightID: id, anchor: anchor)
         }
     }
 
-    @ViewBuilder
-    private var articleActions: some View {
-        let original = article?.originalURL
+    private func undoToast(_ removal: RemovedHighlight) -> some View {
+        HStack(spacing: 12) {
+            Text("Highlight removed")
+            Button("Undo") {
+                if highlights.undoRemoval(removal.highlightID, anchor: removal.anchor, in: entry.id) {
+                    removedHighlight = nil
+                }
+            }
+            .foregroundStyle(theme.signal)
+            .accessibilityIdentifier("reader-undo-highlight")
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
+        .background(theme.panel, in: .capsule)
+        .overlay { Capsule().strokeBorder(theme.line) }
+        .padding(.bottom, 12)
+    }
+
+    private var appearanceButton: some View {
+        Button("Appearance", systemImage: "textformat.size") { showingAppearance = true }
+            .accessibilityIdentifier("reader-appearance")
+    }
+
+    private var appearancePanel: some View {
+        ReaderAppearance(settings: settings, api: api, onExpired: onExpired)
+            .presentationCompactAdaptation(.sheet)
+    }
+
+    private var markRead: some View {
         Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "envelope.badge" : "envelope.open") {
             change(entry.read ? .unread : .read)
         }
         .keyboardShortcut(shortcut("m"))
         .disabled(updating)
+    }
+
+    @ViewBuilder
+    private var articleActions: some View {
+        let original = article?.originalURL
         Button("Open original in Safari", systemImage: "safari") {
             if let original { openURL(original) }
         }
@@ -239,6 +289,12 @@ struct ArticleReader: View {
             }
         }
     }
+}
+
+private struct RemovedHighlight: Identifiable {
+    let id = UUID()
+    let highlightID: String
+    let anchor: PassageAnchor
 }
 
 private struct BrowserLink: Identifiable {

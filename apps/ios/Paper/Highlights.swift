@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 import Observation
 
 struct PassageAnchor: Codable, Equatable, Sendable {
@@ -49,6 +50,38 @@ struct ReaderHighlight: Encodable, Identifiable, Equatable {
     let anchor: PassageAnchor
 }
 
+struct HighlightRetry: Codable, Equatable {
+    let firstFailure: Date
+    let lastFailure: Date
+    let attempts: Int
+    let rejection: String?
+
+    init(after error: any Error, previous: HighlightRetry?, now: Date) {
+        firstFailure = previous?.firstFailure ?? now
+        lastFailure = now
+        attempts = (previous?.attempts ?? 0) + 1
+        rejection = Self.isRejection(error) ? error.localizedDescription : nil
+    }
+
+    var due: Date? {
+        guard rejection == nil else { return nil }
+        return lastFailure.addingTimeInterval(min(120, pow(2, Double(min(attempts, 7)))))
+    }
+
+    func issue(at now: Date) -> String? {
+        if let rejection { return "Couldn't save the highlight change. \(rejection)" }
+        if attempts >= 8 || now.timeIntervalSince(firstFailure) >= 300 {
+            return "A highlight change is still waiting to sync."
+        }
+        return nil
+    }
+
+    static func isRejection(_ error: any Error) -> Bool {
+        guard let error = error as? PaperError, case let .server(status, _) = error else { return false }
+        return (400..<500).contains(status) && ![408, 425, 429].contains(status)
+    }
+}
+
 @Observable @MainActor
 final class HighlightStore {
     private struct Pending: Codable, Identifiable, Equatable {
@@ -60,11 +93,11 @@ final class HighlightStore {
         let id: UUID
         let entryId: String
         var action: Action
+        var retry: HighlightRetry?
     }
 
-    private struct Failure {
-        let operation: UUID
-        let message: String
+    private enum Wake: Sendable {
+        case changed, foreground, network(Bool), retry(String)
     }
 
     private let file: URL
@@ -72,10 +105,15 @@ final class HighlightStore {
     private var annotations: [String: [Annotation]] = [:]
     private var refreshTokens: [String: UUID] = [:]
     private var loadIssues: [String: String] = [:]
-    private var failures: [String: Failure] = [:]
     private var storageIssue: String?
     private var loaded = false
     private var replaying = false
+    private var inFlight: UUID?
+    @ObservationIgnored private var worker: UUID?
+    @ObservationIgnored private var wake: AsyncStream<Wake>.Continuation?
+    #if DEBUG && targetEnvironment(simulator)
+    private(set) var testLastClientID: UUID?
+    #endif
 
     convenience init(server: PaperServer) {
         let directory = URL.applicationSupportDirectory.appending(path: "Paper/Highlight queue", directoryHint: .isDirectory)
@@ -129,10 +167,16 @@ final class HighlightStore {
     }
 
     func issue(for entryId: String) -> String? {
-        storageIssue ?? failures[entryId]?.message ?? loadIssues[entryId]
+        storageIssue ?? pending.first { $0.entryId == entryId }?.retry?.issue(at: .now) ?? loadIssues[entryId]
     }
 
-    func hasFailedChange(for entryId: String) -> Bool { failures[entryId] != nil }
+    func hasFailedChange(for entryId: String) -> Bool {
+        pending.first { $0.entryId == entryId }?.retry?.issue(at: .now) != nil
+    }
+
+    func retryChange(for entryId: String) {
+        wake?.yield(.retry(entryId))
+    }
 
     func hasNotes(highlight id: String, in entryId: String) -> Bool {
         guard let id = Int(id) else { return false }
@@ -143,7 +187,7 @@ final class HighlightStore {
     func add(_ anchor: PassageAnchor, to entryId: String) -> Bool {
         let clientId = UUID()
         let create = HighlightCreate(entryId: entryId, anchor: anchor, clientId: clientId)
-        return save(pending + [Pending(id: clientId, entryId: entryId, action: .create(create, remove: false))])
+        return enqueue(pending + [Pending(id: clientId, entryId: entryId, action: .create(create, remove: false))])
     }
 
     @discardableResult
@@ -162,12 +206,31 @@ final class HighlightStore {
         } else {
             return false
         }
-        return save(next)
+        return enqueue(next)
+    }
+
+    func undoRemoval(_ id: String, anchor: PassageAnchor, in entryId: String) -> Bool {
+        if let local = UUID(uuidString: id),
+           let index = pending.firstIndex(where: { $0.entryId == entryId && $0.id == local }),
+           case let .create(create, remove: true) = pending[index].action {
+            var next = pending
+            next[index].action = .create(create, remove: false)
+            return enqueue(next)
+        }
+        if let remote = Int(id), let edit = pending.first(where: { edit in
+            guard edit.entryId == entryId, edit.retry == nil, edit.id != inFlight,
+                  case let .delete(target, _) = edit.action else { return false }
+            return target == remote
+        }) {
+            return enqueue(pending.filter { $0.id != edit.id })
+        }
+        return add(anchor, to: entryId)
     }
 
     func cancelFailedChange(for entryId: String) {
-        guard !replaying, let failure = failures[entryId] else { return }
-        if save(pending.filter { $0.id != failure.operation }) { failures[entryId] = nil }
+        guard let edit = pending.first(where: { $0.entryId == entryId }),
+              edit.id != inFlight, edit.retry?.issue(at: .now) != nil else { return }
+        _ = enqueue(pending.filter { $0.id != edit.id })
     }
 
     func refresh(entryId: String, api: PaperAPI, onExpired: @MainActor () -> Void) async {
@@ -185,25 +248,46 @@ final class HighlightStore {
             return
         } catch {
             if refreshTokens[entryId] == token {
-                loadIssues[entryId] = "Couldn't load highlights. \(error.localizedDescription)"
+                loadIssues[entryId] = HighlightRetry.isRejection(error)
+                    ? "Couldn't load highlights. \(error.localizedDescription)" : nil
             }
         }
     }
 
+    private var queueHeads: [Pending] {
+        var entries: Set<String> = []
+        return pending.filter { entries.insert($0.entryId).inserted }
+    }
+
     @discardableResult
-    func replay(using api: any HighlightTransport, onExpired: @MainActor () -> Void = {}) async -> Set<String> {
+    func replay(
+        using api: any HighlightTransport, expedite: Bool = false, retryEntry: String? = nil,
+        now: () -> Date = { .now }, onExpired: @MainActor () -> Void = {}
+    ) async -> Set<String> {
         guard loaded, !replaying else { return [] }
         replaying = true
-        defer { replaying = false }
+        defer {
+            replaying = false
+            inFlight = nil
+        }
         var blocked: Set<String> = []
         var updated: Set<String> = []
 
-        while !Task.isCancelled, let edit = pending.first(where: { !blocked.contains($0.entryId) }) {
+        while !Task.isCancelled, let edit = queueHeads.first(where: {
+            guard !blocked.contains($0.entryId) else { return false }
+            if $0.entryId == retryEntry || $0.retry == nil { return true }
+            guard let due = $0.retry?.due else { return false }
+            return expedite || due <= now()
+        }) {
+            inFlight = edit.id
             var created: (Int, PassageAnchor)?
             var deleted: Int?
             do {
                 switch edit.action {
                 case let .create(create, _):
+                    #if DEBUG && targetEnvironment(simulator)
+                    if PaperAPI.simulatorFixtures != nil { testLastClientID = create.clientId }
+                    #endif
                     let receipt = try await api.createHighlight(create)
                     created = (receipt.id, create.anchor)
                 case let .delete(id, revision):
@@ -216,7 +300,12 @@ final class HighlightStore {
             } catch is CancellationError {
                 return updated
             } catch {
-                failures[edit.entryId] = Failure(operation: edit.id, message: "Highlight change pending. \(error.localizedDescription)")
+                if Task.isCancelled { return updated }
+                var next = pending
+                if let index = next.firstIndex(where: { $0.id == edit.id }) {
+                    next[index].retry = HighlightRetry(after: error, previous: edit.retry, now: now())
+                    guard save(next) else { return updated }
+                }
                 blocked.insert(edit.entryId)
                 continue
             }
@@ -225,6 +314,7 @@ final class HighlightStore {
             guard let index = next.firstIndex(where: { $0.id == edit.id }) else { continue }
             if let (id, _) = created, case .create(_, remove: true) = next[index].action {
                 next[index].action = .delete(id: id, revision: 1)
+                next[index].retry = nil
             } else {
                 next.remove(at: index)
             }
@@ -238,16 +328,70 @@ final class HighlightStore {
                                                        revision: 1, anchor: anchor)] + current
             }
             if let deleted { annotations[edit.entryId] = current.filter { $0.id != deleted && $0.parentId != deleted } }
-            failures[edit.entryId] = nil
             updated.insert(edit.entryId)
         }
         return updated
     }
 
-    func sync(api: PaperAPI, onExpired: @MainActor () -> Void) async {
-        for entryId in await replay(using: api, onExpired: onExpired) {
-            await refresh(entryId: entryId, api: api, onExpired: onExpired)
+    func syncWhileActive(api: PaperAPI, onExpired: @MainActor () -> Void) async {
+        let id = UUID()
+        let (events, continuation) = AsyncStream<Wake>.makeStream()
+        let monitor = NWPathMonitor()
+        var timer: Task<Void, Never>?
+        var hasPath = false
+        worker = id
+        wake = continuation
+        continuation.yield(.foreground)
+        monitor.pathUpdateHandler = { path in continuation.yield(.network(path.status == .satisfied)) }
+        monitor.start(queue: DispatchQueue(label: "Paper highlight connectivity"))
+        defer {
+            timer?.cancel()
+            monitor.cancel()
+            continuation.finish()
+            if worker == id {
+                worker = nil
+                wake = nil
+            }
         }
+
+        for await event in events {
+            guard !Task.isCancelled else { return }
+            var expedite = false
+            var retryEntry: String?
+            switch event {
+            case .changed: break
+            case .foreground: expedite = true
+            case let .retry(entryId): retryEntry = entryId
+            case let .network(reachable):
+                let changed = hasPath
+                hasPath = true
+                guard reachable, changed else { continue }
+                expedite = true
+            }
+            timer?.cancel()
+            for entryId in await replay(using: api, expedite: expedite, retryEntry: retryEntry, onExpired: onExpired) {
+                guard !Task.isCancelled else { return }
+                await refresh(entryId: entryId, api: api, onExpired: onExpired)
+            }
+            if storageIssue == nil, let due = queueHeads.compactMap(nextAttempt).min() {
+                timer = Task {
+                    do { try await Task.sleep(for: .seconds(max(1, due.timeIntervalSinceNow))) }
+                    catch { return }
+                    continuation.yield(.changed)
+                }
+            }
+        }
+    }
+
+    private func nextAttempt(_ edit: Pending) -> Date? {
+        if let retry = edit.retry { return retry.due }
+        return .now
+    }
+
+    private func enqueue(_ changes: [Pending]) -> Bool {
+        guard save(changes) else { return false }
+        wake?.yield(.changed)
+        return true
     }
 
     private func save(_ changes: [Pending]) -> Bool {

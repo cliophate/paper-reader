@@ -41,17 +41,19 @@ final class HighlightTests: XCTestCase {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let file = directory.appending(path: "queue.json")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let transport = TestHighlightTransport(failCreate: true)
+        let transport = TestHighlightTransport(createError: .server(503, nil))
         let start = HighlightStore(file: file)
         XCTAssertTrue(start.add(anchor, to: "fixture"))
         let local = try XCTUnwrap(start.highlights(for: "fixture").first)
         await start.replay(using: transport)
         XCTAssertTrue(start.hasPending)
-        XCTAssertTrue(start.issue(for: "fixture")?.contains("fixture conflict") ?? false)
+        XCTAssertNil(start.issue(for: "fixture"))
 
         let restored = HighlightStore(file: file)
         XCTAssertEqual(restored.highlights(for: "fixture"), [local])
         await restored.replay(using: transport)
+        XCTAssertTrue(restored.hasPending, "A relaunch should retain the scheduled retry")
+        await restored.replay(using: transport, expedite: true)
         XCTAssertFalse(restored.hasPending)
         XCTAssertEqual(restored.highlights(for: "fixture").first?.id, "42")
         let creates = await transport.creates
@@ -78,13 +80,80 @@ final class HighlightTests: XCTestCase {
         XCTAssertTrue(start.highlights(for: "fixture").isEmpty)
 
         let restored = HighlightStore(file: file)
-        await restored.replay(using: transport)
+        await restored.replay(using: transport, expedite: true)
         XCTAssertFalse(restored.hasPending)
         let creates = await transport.creates
         let deletes = await transport.deletes
         XCTAssertEqual(creates.count, 1)
         XCTAssertEqual(creates.first?.clientId.uuidString, local.id)
         XCTAssertEqual(deletes, ["42:1", "42:1"])
+    }
+
+    func testRetryBackoffAndRejectionClassification() {
+        let start = Date(timeIntervalSince1970: 100)
+        let first = HighlightRetry(after: PaperError.unreachable, previous: nil, now: start)
+        let second = HighlightRetry(after: PaperError.server(503, nil), previous: first, now: start + 2)
+        XCTAssertEqual(first.due, start + 2)
+        XCTAssertEqual(second.due, start + 6)
+        XCTAssertNil(second.issue(at: start + 299))
+        XCTAssertNotNil(second.issue(at: start + 300))
+        let repeated = (3...8).reduce(second) { retry, _ in
+            HighlightRetry(after: PaperError.unreachable, previous: retry, now: start + 10)
+        }
+        XCTAssertEqual(repeated.due, start + 130)
+        XCTAssertNotNil(repeated.issue(at: start + 10))
+
+        for status in [400, 404, 409] {
+            let retry = HighlightRetry(after: PaperError.server(status, "fixture"), previous: nil, now: start)
+            XCTAssertNil(retry.due)
+            XCTAssertTrue(retry.issue(at: start)?.contains("fixture") == true)
+        }
+        for status in [408, 425, 429, 500, 503] {
+            XCTAssertFalse(HighlightRetry.isRejection(PaperError.server(status, "fixture")))
+        }
+    }
+
+    @MainActor
+    func testRejectedChangeWaitsForManualRetryAndDoesNotBlockAnotherArticle() async {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = TestHighlightTransport(createError: .server(409, "fixture conflict"))
+        let store = HighlightStore(file: directory.appending(path: "queue.json"))
+        store.add(anchor, to: "fixture")
+        store.add(anchor, to: "other")
+        let updated = await store.replay(using: transport)
+        XCTAssertEqual(updated, ["other"])
+        XCTAssertTrue(store.issue(for: "fixture")?.contains("fixture conflict") == true)
+        let reconnect = await store.replay(using: transport, expedite: true)
+        XCTAssertTrue(reconnect.isEmpty)
+        let manualRetry = await store.replay(using: transport, retryEntry: "fixture")
+        XCTAssertEqual(manualRetry, ["fixture"])
+        XCTAssertNil(store.issue(for: "fixture"))
+    }
+
+    @MainActor
+    func testUndoCancelsAnUnsentDeleteAndRecreatesAnAcknowledgedDelete() async {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = TestHighlightTransport()
+        let store = HighlightStore(file: directory.appending(path: "queue.json"))
+        store.add(anchor, to: "fixture")
+        await store.replay(using: transport)
+        XCTAssertTrue(store.remove("42", from: "fixture"))
+        XCTAssertTrue(store.undoRemoval("42", anchor: anchor, in: "fixture"))
+        XCTAssertFalse(store.hasPending)
+        XCTAssertEqual(store.highlights(for: "fixture").first?.id, "42")
+
+        XCTAssertTrue(store.remove("42", from: "fixture"))
+        await store.replay(using: transport)
+        XCTAssertTrue(store.highlights(for: "fixture").isEmpty)
+        XCTAssertTrue(store.undoRemoval("42", anchor: anchor, in: "fixture"))
+        await store.replay(using: transport)
+        let creates = await transport.creates
+        let deletes = await transport.deletes
+        XCTAssertEqual(deletes, ["42:1"])
+        XCTAssertEqual(creates.map(\.anchor), [anchor, anchor])
+        XCTAssertNotEqual(creates.first?.clientId, creates.last?.clientId)
     }
 
     private var anchor: PassageAnchor {
@@ -94,21 +163,21 @@ final class HighlightTests: XCTestCase {
 }
 
 private actor TestHighlightTransport: HighlightTransport {
-    private var failCreate: Bool
+    private var createError: PaperError?
     private var failDelete: Bool
     private(set) var creates: [HighlightCreate] = []
     private(set) var deletes: [String] = []
 
-    init(failCreate: Bool = false, failDelete: Bool = false) {
-        self.failCreate = failCreate
+    init(createError: PaperError? = nil, failDelete: Bool = false) {
+        self.createError = createError
         self.failDelete = failDelete
     }
 
     func createHighlight(_ create: HighlightCreate) async throws -> HighlightReceipt {
         creates.append(create)
-        if failCreate {
-            failCreate = false
-            throw PaperError.server(409, "fixture conflict")
+        if let createError {
+            self.createError = nil
+            throw createError
         }
         return HighlightReceipt(id: 42)
     }
