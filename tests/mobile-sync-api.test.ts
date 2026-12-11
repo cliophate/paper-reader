@@ -11,6 +11,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { DATABASE_VERSION } from '../src/server/auth-schema'
 import { PaperDatabase } from '../src/server/db'
 import { ingestFeed } from '../src/server/feed-ingestion'
+import { openCoordinatedStorage } from '../src/server/storage-bootstrap'
 
 const media = 'https://example.test/episode.mp3'
 const fixtureTime = Date.now() - 10_000
@@ -103,6 +104,7 @@ it('discovers capabilities and serves the spec only after authentication', async
   expect((await fetch(base + '/api/openapi.json')).status).toBe(401)
   const spec = await json(request('/api/openapi.json'))
   expect(spec.openapi).toBe('3.1.0')
+  expect(spec.info.version).toBe('1.1')
   expect(spec.paths['/api/sync/changes'].get.operationId).toBe('getChanges')
   expect(spec.paths['/api/briefings/generate'].post.responses).toHaveProperty('202')
   expect(spec.paths['/api/briefings/generate/status'].get.responses).toHaveProperty('200')
@@ -238,6 +240,46 @@ it('reports edited notes and cascaded annotation deletions', async () => {
   const after = (await json(request(`/api/sync/changes?since=${since}`))).annotations
   expect(after.updated).toEqual([])
   expect(after.deleted).toEqual([highlight, note].map(id => ({ id, entryId, deletedAtMs: expect.any(Number) })))
+})
+
+it('returns the original annotation ID for retries and rejects changes to the create payload', async () => {
+  const entryId = entryChanges[1].id
+  const body = { entryId, clientId: crypto.randomUUID(), note: 'First draft' }
+  const create = (input: unknown) => request('/api/annotations', { method: 'POST', body: input })
+  const { id } = await json(create(body), 201)
+  expect(await json(create({ note: ' First draft ', clientId: body.clientId.toUpperCase(), entryId }))).toEqual({ id })
+  expect((await json(create({ ...body, note: 'Different draft' }), 409)).error).toMatch(/clientId.*different/)
+  expect((await json(create({ ...body, entryId: entryChanges[2].id }), 409)).error).toMatch(/clientId.*different/)
+  expect((await json(create({ ...body, clientId: 'invalid' }), 400)).error).toMatch(/clientId/)
+  const list = () => json(request('/api/annotations?' + new URLSearchParams({ entryId })))
+  expect((await list()).items).toMatchObject([{ id, note: 'First draft', revision: 1 }])
+
+  await json(request(`/api/annotations/${id}`, { method: 'PATCH', body: { revision: 1, note: 'Edited draft' } }))
+  expect(await json(create(body))).toEqual({ id })
+  expect((await list()).items).toMatchObject([{ id, note: 'Edited draft', revision: 2 }])
+  await json(request(`/api/annotations/${id}?revision=2`, { method: 'DELETE' }))
+  expect(await json(create(body))).toEqual({ id })
+  expect((await list()).items).toEqual([])
+})
+
+it('creates one highlight for parallel keyed requests and separate highlights without a key', async () => {
+  const entryId = entryChanges[2].id
+  const body = { entryId, anchor: {
+    body: 'feed', quote: { exact: 'An article', prefix: '', suffix: ' with a body.' }, position: { start: 0, end: 10 },
+  } }
+  const clientId = crypto.randomUUID()
+  const create = (input: unknown) => request('/api/annotations', { method: 'POST', body: input })
+  const replies = await Promise.all(Array.from({ length: 8 }, () => create({ ...body, clientId })))
+  expect(replies.map(response => response.status).sort()).toEqual([200, 200, 200, 200, 200, 200, 200, 201])
+  const [receipt, ...retries] = await Promise.all(replies.map(response => response.json()))
+  expect(retries).toEqual(Array(7).fill(receipt))
+  const list = () => json(request('/api/annotations?' + new URLSearchParams({ entryId })))
+  expect((await list()).items).toMatchObject([{ id: receipt.id, revision: 1 }])
+  const first = await json(create(body), 201)
+  const second = await json(create(body), 201)
+  expect(new Set([receipt.id, first.id, second.id]).size).toBe(3)
+  expect((await list()).items.map((item: { id: number }) => item.id)).toEqual([second.id, first.id, receipt.id])
+  await Promise.all([receipt, first, second].map(({ id }) => json(request(`/api/annotations/${id}?revision=1`, { method: 'DELETE' }))))
 })
 
 it('streams committed annotation, progress, preference and briefing changes without their content', async () => {
@@ -378,5 +420,38 @@ it('backs up v36 and retains existing webhook subscriptions', () => {
   try {
     expect(backup.prepare('PRAGMA user_version').get()?.user_version).toBe(36)
     expect(backup.prepare("SELECT name FROM sqlite_schema WHERE name='push_devices'").get()).toBeUndefined()
+  } finally { backup.close() }
+})
+
+it('upgrades a v37 library through storage bootstrap and leaves existing annotation keys NULL', async () => {
+  const stateDir = path.join(directory, 'annotation-migration')
+  fs.mkdirSync(stateDir)
+  const migrationPath = path.join(stateDir, 'paper.sqlite')
+  const live = new DatabaseSync(databasePath, { readOnly: true })
+  try { live.prepare('VACUUM INTO ?').run(migrationPath) }
+  finally { live.close() }
+  const original = new DatabaseSync(migrationPath)
+  let existingId: number
+  try {
+    original.exec('ALTER TABLE annotations DROP COLUMN client_id; DROP TABLE annotation_create_receipts; PRAGMA user_version=37')
+    existingId = Number(original.prepare('INSERT INTO annotations(entry_id, note, created_at) VALUES (?, ?, ?)')
+      .run(entryId, 'Existing note', '2026-01-02T03:04:05.678Z').lastInsertRowid)
+  } finally { original.close() }
+  const storage = await openCoordinatedStorage(stateDir)
+  try {
+    const db = storage.database.greaderDatabase
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(DATABASE_VERSION)
+    expect(db.prepare('SELECT note, client_id FROM annotations WHERE id = ?').get(existingId))
+      .toEqual({ note: 'Existing note', client_id: null })
+    expect(db.prepare('SELECT * FROM annotation_create_receipts').all()).toEqual([])
+    const body = { entryId, note: 'New note', clientId: crypto.randomUUID() }
+    const id = storage.database.annotations.create(body)
+    expect(storage.database.annotations.create(body)).toBe(id)
+    expect(db.prepare('SELECT client_id FROM annotations WHERE id = ?').get(id)?.client_id).toBe(body.clientId)
+  } finally { storage.close() }
+  const backup = new DatabaseSync(migrationPath + '.before-annotation-idempotency-v38', { readOnly: true })
+  try {
+    expect(backup.prepare('PRAGMA user_version').get()?.user_version).toBe(37)
+    expect(backup.prepare('SELECT note FROM annotations WHERE id = ?').get(existingId)?.note).toBe('Existing note')
   } finally { backup.close() }
 })

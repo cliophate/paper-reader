@@ -36,7 +36,11 @@ it('caches server notes and replays offline highlights, attached notes, edits an
 
   online.mockReturnValue(true)
   await Promise.all([replayAnnotationEdits(notify), replayAnnotationEdits(notify)])
-  expect(create.mock.calls.map(([input]) => input)).toEqual([{ entryId: entry.id, anchor }, { entryId: entry.id, parentId: 9, note: 'First draft' }])
+  expect(create.mock.calls.map(([input]) => input)).toEqual([
+    { entryId: entry.id, anchor, clientId: expect.any(String) },
+    { entryId: entry.id, parentId: 9, note: 'First draft', clientId: expect.any(String) },
+  ])
+  expect(create.mock.calls[0][0].clientId).not.toBe(create.mock.calls[1][0].clientId)
   expect(edit).toHaveBeenCalledExactlyOnceWith(10, 1, 'New draft')
   expect(remove).toHaveBeenCalledExactlyOnceWith(8, 1)
   expect(await read()).toMatchObject({ pending: 0, items: [{ id: 10, parentId: 9, note: 'New draft', revision: 2 }, { id: 9, revision: 3 }] })
@@ -54,13 +58,49 @@ it('keeps the draft and reports a 409 without replaying it on top of the newer r
   expect(await read()).toMatchObject({ pending: 1, issue: expect.stringContaining('changed elsewhere'), items: [{ note: 'Local edit' }] })
 })
 
-it('keeps an ambiguous create visible without sending a second POST', async () => {
-  const create = vi.spyOn(api, 'addAnnotation').mockRejectedValue(new TypeError('Connection dropped'))
+it('keeps a create queued after losing the response and retries with the same UUID', async () => {
+  const create = vi.spyOn(api, 'addAnnotation').mockRejectedValueOnce(new TypeError('Connection dropped')).mockResolvedValueOnce({ id: 9 })
   await saveAnnotation(entry, { entryId: entry.id, note: 'Local draft' })
   await replayAnnotationEdits(notify)
+  expect(await read()).toMatchObject({ pending: 1, issue: undefined, items: [{ note: 'Local draft' }] })
   await replayAnnotationEdits(notify)
-  expect(create).toHaveBeenCalledTimes(1)
-  expect(await read()).toMatchObject({ pending: 1, issue: expect.stringContaining('could not confirm'), items: [{ note: 'Local draft' }] })
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(create.mock.calls[0][0].clientId).toMatch(/^[a-f0-9-]{36}$/)
+  expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0])
+  expect(notify).not.toHaveBeenCalled()
+  expect(await read()).toMatchObject({ pending: 0, items: [{ id: 9, note: 'Local draft' }] })
+})
+
+it.each([false, true])('handles old unkeyed drafts with a prior send marker of %s', async creating => {
+  await saveAnnotation(entry, { entryId: entry.id, note: 'Legacy draft' })
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open('paper-offline-annotations')
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      const tx = db.transaction('articles', 'readwrite')
+      tx.oncomplete = () => { db.close(); resolve() }
+      tx.onabort = () => { db.close(); reject(tx.error) }
+      const store = tx.objectStore('articles')
+      const read = store.get(entry.id)
+      read.onsuccess = () => {
+        const record = read.result
+        delete record.changes[0].clientId
+        record.creating = creating
+        store.put(record)
+      }
+    }
+  })
+
+  const create = vi.spyOn(api, 'addAnnotation').mockResolvedValue({ id: 9 })
+  await replayAnnotationEdits(notify)
+  if (creating) {
+    expect(create).not.toHaveBeenCalled()
+    expect(await read()).toMatchObject({ pending: 1, issue: expect.stringContaining('could not confirm') })
+  } else {
+    expect(create).toHaveBeenCalledExactlyOnceWith({ entryId: entry.id, note: 'Legacy draft', clientId: expect.any(String) })
+    expect(await read()).toMatchObject({ pending: 0, items: [{ id: 9, note: 'Legacy draft' }] })
+  }
 })
 
 it('clears cached annotations and pending changes through the sign-out purge', async () => {

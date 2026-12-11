@@ -242,7 +242,18 @@ Schema v37 stores native push registrations and adds a briefing subscription
 to webhook targets. Paper backs up existing databases to
 `paper.sqlite.before-push-devices-v37`.
 
+Schema v38 adds a nullable annotation `client_id` and stores create receipts
+with a unique UUID per library. Existing annotations keep a NULL key.
+Paper backs up existing databases to
+`paper.sqlite.before-annotation-idempotency-v38`. To roll back, restore this
+backup in a separate data directory without the newer WAL and SHM files,
+then start the previous build against that copy.
+
 The [mobile API spec](openapi.json) is also available at `/api/openapi.json`.
+For offline annotation creates, save a `clientId` UUID with each queued request.
+POST returns 201 on creation, 200 with the original ID on a matching retry,
+and 409 if that UUID was used for a different annotation. Receipts survive note
+edits and annotation deletion.
 
 Use Node 24 or newer. From the repository root:
 

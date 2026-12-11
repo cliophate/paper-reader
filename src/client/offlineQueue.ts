@@ -190,7 +190,7 @@ export function replayArticleEdits(patchCopy: (id: string, patch: Partial<Entry>
 
 type AnnotationEdit = { kind: 'edit'; id: number; revision: number; note: string }
   | { kind: 'delete'; id: number; revision: number }
-type AnnotationChange = AnnotationEdit | { kind: 'create'; item: Annotation }
+type AnnotationChange = AnnotationEdit | { kind: 'create'; item: Annotation; clientId?: string }
 interface ArticleAnnotations {
   id: string
   items: Annotation[]
@@ -199,7 +199,7 @@ interface ArticleAnnotations {
   nextId: number
   aliases: Record<number, number>
   queued?: 1
-  creating?: boolean
+  creating?: boolean // Older versions set this before sending an unkeyed create.
   issue?: string
 }
 
@@ -228,7 +228,7 @@ function annotationIds(change: AnnotationChange, aliases: Record<number, number>
   const resolve = (id: number) => aliases[id] ?? id
   if (change.kind !== 'create') return { ...change, id: resolve(change.id) }
   const { item } = change
-  return { kind: 'create', item: { ...item, parentId: item.parentId === null ? null : resolve(item.parentId) } }
+  return { ...change, item: { ...item, parentId: item.parentId === null ? null : resolve(item.parentId) } }
 }
 
 function applyAnnotationChange(items: Annotation[], change: AnnotationChange): Annotation[] {
@@ -275,9 +275,19 @@ async function sendAnnotation(change: AnnotationChange) {
   if (change.kind === 'edit') { await api.editNote(change.id, change.revision, change.note); return change }
   if (change.kind === 'delete') { await api.removeAnnotation(change.id, change.revision); return change }
   const { anchor, note, parentId, entryId } = change.item
-  const { id } = await api.addAnnotation(anchor ? { entryId, anchor } : { entryId, note, parentId: parentId ?? undefined })
+  const { clientId } = change
+  const { id } = await api.addAnnotation(anchor ? { entryId, anchor, clientId } : { entryId, note, parentId: parentId ?? undefined, clientId })
   if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid annotation receipt.')
   return { kind: 'create', item: { ...change.item, id } } as const
+}
+
+function annotationClientId() {
+  // getRandomValues also works on plain HTTP installations.
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
 export async function saveAnnotation(entry: Entry, input: NewAnnotation | AnnotationEdit) {
@@ -288,7 +298,7 @@ export async function saveAnnotation(entry: Entry, input: NewAnnotation | Annota
   if ('note' in input && (!note || note.length > 32000)) throw new Error('Enter a note of up to 32,000 characters.')
   const change = (localId: number): AnnotationChange => 'kind' in input
     ? input.kind === 'edit' ? { ...input, note } : input
-    : { kind: 'create', item: { id: localId, entryId: entry.id, parentId: 'parentId' in input ? input.parentId ?? null : null, anchor, note,
+    : { kind: 'create', clientId: input.clientId ?? annotationClientId(), item: { id: localId, entryId: entry.id, parentId: 'parentId' in input ? input.parentId ?? null : null, anchor, note,
       revision: 1, createdAt: new Date().toISOString(), title: entry.title, author: entry.author, url: entry.url,
       publishedAt: entry.publishedAt, linkNumber: entry.linkNumber ?? 0 } }
   if (typeof indexedDB === 'undefined' && navigator.onLine) { await sendAnnotation(change(-1)); return }
@@ -329,37 +339,31 @@ export function replayAnnotationEdits(notify: (notice: string) => void) {
     })
     for (const id of ids) {
       while (!stopped()) {
-        const { changes: [first], creating, issue, aliases } = await annotationRecord(id, 'readonly', record => record)
+        const { changes: [first], creating, issue, aliases } = await annotationRecord(id, 'readwrite', (record, store) => {
+          const first = record.changes[0]
+          if (!stopped() && !record.issue && !record.creating && first?.kind === 'create' && !first.clientId) {
+            first.clientId = annotationClientId()
+            store.put(record)
+          }
+          return record
+        })
         if (!first || issue || stopped()) break
         const change = annotationIds(first, aliases)
         let saved: AnnotationChange | undefined
         let problem = creating ? unknownCreate : undefined
         if (!problem) {
-          // A lost POST response is ambiguous. Keep the draft and avoid creating a duplicate.
-          if (change.kind === 'create') {
-            const claimed = await annotationRecord(id, 'readwrite', (record, store) => {
-              if (stopped()) return false
-              store.put({ ...record, creating: true })
-              return true
-            })
-            if (!claimed || articleEditsLocked() || generation !== started) return
-            if (!navigator.onLine) {
-              await annotationRecord(id, 'readwrite', (record, store) => { store.put({ ...record, creating: undefined }) })
-              return
-            }
-          }
           try { saved = await sendAnnotation(change) }
           catch (error) {
             if (error instanceof ApiError && [400, 404, 409].includes(error.status)) {
               const reason = error.status === 409 && change.kind !== 'create' ? 'This annotation changed elsewhere.' : error.message
               problem = reason + ' Your pending changes are still on this device.'
-            } else if (change.kind === 'create' && !stopped()) {
-              problem = unknownCreate
             } else return
           }
         }
         if (articleEditsLocked() || generation !== started) return
-        await annotationRecord(id, 'readwrite', (record, store) => {
+        const committed = await annotationRecord(id, 'readwrite', (record, store) => {
+          const current = record.changes[0]
+          if (first.kind === 'create' && (current?.kind !== 'create' || current.clientId !== first.clientId || current.item.id !== first.item.id)) return false
           record.creating = undefined
           if (saved) {
             record.items = applyAnnotationChange(record.items, saved)
@@ -370,7 +374,9 @@ export function replayAnnotationEdits(notify: (notice: string) => void) {
           record.issue = problem
           record.queued = problem || !record.changes.length ? undefined : 1
           store.put(record)
+          return true
         })
+        if (!committed) break
         window.dispatchEvent(new Event(annotationChangeEvent))
         if (problem) { notify(problem); break }
       }
