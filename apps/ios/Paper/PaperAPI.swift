@@ -79,7 +79,7 @@ enum Stream: Hashable {
     }
 }
 
-struct NavigationSnapshot: Codable {
+struct NavigationSnapshot: Codable, Equatable {
     let unread: Int
     let starred: Int
     let folders: [Folder]
@@ -99,21 +99,21 @@ struct NavigationSnapshot: Codable {
     }
 }
 
-struct Folder: Codable, Identifiable {
+struct Folder: Codable, Equatable, Identifiable {
     let id: String
     let title: String
     let unread: Int
     let feeds: [Feed]
 }
 
-struct Feed: Codable, Identifiable {
+struct Feed: Codable, Equatable, Identifiable {
     let id: String
     let title: String
     let url: String
     let unread: Int
 }
 
-struct SavedView: Codable, Identifiable {
+struct SavedView: Codable, Equatable, Identifiable {
     let id: String
     let title: String
     let query: String
@@ -126,7 +126,7 @@ struct EntryPage: Decodable {
     var previousContinuation: String? = nil
 }
 
-struct Entry: Codable, Identifiable {
+struct Entry: Codable, Identifiable, Equatable {
     let id: String
     let feedId: String
     let feedTitle: String
@@ -148,7 +148,7 @@ struct Entry: Codable, Identifiable {
 }
 
 struct Article: Codable {
-    struct Label: Codable {
+    struct Label: Codable, Equatable {
         let title: String
         var id: Int? = nil
     }

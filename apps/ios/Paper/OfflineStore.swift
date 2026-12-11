@@ -123,14 +123,29 @@ struct OfflineUsage: Equatable {
     var bytes: Int64 = 0
 }
 
-@MainActor
-final class OfflineStore {
+struct OfflineEntryChange: Sendable {
+    let index: Int
+    let read: Bool
+    let starred: Bool
+
+    func apply(to entry: inout Entry) {
+        entry.read = read
+        entry.starred = starred
+    }
+}
+
+actor OfflineStore {
     static let byteLimit: Int64 = 200 * 1024 * 1024
 
-    private let database: OfflineDatabase
-    private let window: OfflineWindow
+    private let directory: URL
+    private var connection: OfflineDatabase?
+    private var prepared = false
+    let window: OfflineWindow
+    var serverSupportsSync: Bool?
+    var articleCap = 500
+    private var snapshotSequence = 0
 
-    static func directory(for api: PaperAPI) -> URL {
+    @MainActor static func directory(for api: PaperAPI) -> URL {
         #if DEBUG && targetEnvironment(simulator)
         if let root = HighlightStore.simulatorQueueDirectory {
             return root.appending(path: "Offline library")
@@ -141,16 +156,29 @@ final class OfflineStore {
         return .applicationSupportDirectory.appending(path: "Paper/Offline library/\(digest)", directoryHint: .isDirectory)
     }
 
-    init(directory: URL, window: OfflineWindow = OfflineWindow()) throws {
+    init(directory: URL, window: OfflineWindow = OfflineWindow()) {
+        self.directory = directory
         self.window = window
+    }
+
+    private var database: OfflineDatabase {
+        get throws {
+            if let connection { return connection }
+            let connection = try openDatabase()
+            self.connection = connection
+            return connection
+        }
+    }
+
+    private func openDatabase() throws -> OfflineDatabase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        var directory = directory
+        var directory = self.directory
         var resources = URLResourceValues()
         resources.isExcludedFromBackup = true
         try directory.setResourceValues(resources)
         let file = directory.appending(path: "Library.sqlite")
-        database = try OfflineDatabase(url: file)
+        let database = try OfflineDatabase(url: file)
         try database.script("""
             PRAGMA auto_vacuum = FULL;
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value BLOB NOT NULL);
@@ -170,6 +198,7 @@ final class OfflineStore {
                 read_change INTEGER NOT NULL, desired INTEGER NOT NULL, payload BLOB NOT NULL
             );
             CREATE INDEX IF NOT EXISTS edits_entry ON edits(entry, read_change, sequence);
+            CREATE INDEX IF NOT EXISTS edits_sequence ON edits(entry, sequence);
             CREATE VIEW IF NOT EXISTS local_entries AS
             SELECT entries.*,
                 coalesce((SELECT desired FROM edits WHERE entry = entries.id AND read_change = 1
@@ -180,6 +209,59 @@ final class OfflineStore {
             """)
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
                                                ofItemAtPath: file.path(percentEncoded: false))
+        return database
+    }
+
+    func prepare() throws {
+        guard !prepared else { return }
+        try boundWindow()
+        if try checkpoint() != nil { serverSupportsSync = true }
+        prepared = true
+    }
+
+    func changeCap(_ cap: Int) throws {
+        articleCap = cap
+        try prune(cap: cap)
+    }
+
+    func cacheOpened(_ article: Article) throws -> Bool {
+        let candidates = try downloadCandidates(cap: articleCap, limit: Int.max, missingOnly: false)
+        guard candidates.contains(article.summary.id) else { return false }
+        return try saveArticle(article, cap: articleCap)
+    }
+
+    func retryFailedEdits() throws {
+        for var edit in try queueHeads() where edit.retry != nil {
+            edit.retry = nil
+            try retry(edit)
+        }
+    }
+
+    func nextAttempt() throws -> Date? {
+        try queueHeads().compactMap { edit in
+            if let retry = edit.retry { return retry.due }
+            return Date.now
+        }.min()
+    }
+
+    func snapshot() throws -> OfflineSnapshot {
+        let checkpoint = try checkpoint()
+        let supported = serverSupportsSync ?? (checkpoint == nil ? nil : true)
+        let hasLocalLists = supported == true && checkpoint != nil
+        let saved = try navigation()
+        let navigation = try saved.map { checkpoint?.rebuild == nil ? try counts(for: $0) : $0 }
+        let heads = try queueHeads()
+        let queueIssue = heads.lazy.compactMap { edit -> String? in
+            guard let retry = edit.retry else { return nil }
+            if let rejection = retry.rejection { return rejection }
+            if retry.issue(at: .now) != nil { return "An article change is still waiting to sync." }
+            return nil
+        }.first
+        let pendingCount = try database.query("SELECT count(*) FROM edits") { Int($0.int(0)) }.first ?? 0
+        snapshotSequence += 1
+        return OfflineSnapshot(sequence: snapshotSequence, supported: supported, hasLocalLists: hasLocalLists,
+                               navigation: hasLocalLists ? navigation : nil, usage: try usage(),
+                               pendingCount: pendingCount, notice: try notice(), queueIssue: queueIssue)
     }
 
     func checkpoint() throws -> OfflineCheckpoint? { try setting("checkpoint") }
@@ -262,9 +344,13 @@ final class OfflineStore {
                 try database.run("DELETE FROM entries WHERE id = ?", [.text(id)])
                 try resolveMissingEdits(for: id)
             }
+            let readIDs = page.entries.filter { $0.state.read && !$0.state.starred }.map { OfflineDatabase.Value.text($0.id) }
+            let knownRead = try readIDs.isEmpty ? [] : Set(database.query("""
+                SELECT id FROM entries WHERE id IN (\(Self.placeholders(readIDs.count)))
+                """, readIDs) { $0.text(0) })
             for entry in page.entries {
                 let state = entry.state
-                if state.read && !state.starred, try self.state(for: entry.id) == nil {
+                if state.read && !state.starred, !knownRead.contains(entry.id) {
                     // This API has a modification date, but no publication date.
                     recentReadDirty = true
                     continue
@@ -325,13 +411,14 @@ final class OfflineStore {
             """)
     }
 
-    func entries(in stream: Stream, feedIDs: Set<String>, limit: Int) throws -> [Entry] {
+    func entries(in stream: Stream, feedIDs: Set<String>? = nil, limit: Int, offset: Int = 0) throws -> [Entry] {
         let scope: String
         let arguments: [OfflineDatabase.Value]
         let order: String?
         switch stream {
         case .all:
             // Navigation can change independently of entry state.
+            let feedIDs = try feedIDs ?? activeFeedIDs()
             guard !feedIDs.isEmpty else { return [] }
             scope = "visible = 1 AND feed IN (\(Self.placeholders(feedIDs.count)))"
             arguments = feedIDs.map(OfflineDatabase.Value.text)
@@ -344,7 +431,8 @@ final class OfflineStore {
             scope = "visible = 1 AND feed = ?"
             arguments = [.text(feed)]
             order = nil
-        case .category:
+        case .category(let id):
+            let feedIDs = try feedIDs ?? Set(navigation()?.folders.first { $0.id == id }?.feeds.map(\.id) ?? [])
             guard !feedIDs.isEmpty else { return [] }
             scope = "visible = 1 AND feed IN (\(Self.placeholders(feedIDs.count)))"
             arguments = feedIDs.map(OfflineDatabase.Value.text)
@@ -355,23 +443,50 @@ final class OfflineStore {
         let direction = order == "oldest" ? "ASC" : "DESC"
         return try database.query("""
             SELECT summary, local_read, local_starred FROM local_entries WHERE summary IS NOT NULL AND \(scope)
-            ORDER BY stamp \(direction), link \(direction), id \(direction) LIMIT ?
-            """, arguments + [.int(Int64(limit))], map: decodeEntry)
+            ORDER BY stamp \(direction), link \(direction), id \(direction) LIMIT ? OFFSET ?
+            """, arguments + [.int(Int64(limit)), .int(Int64(offset))], map: decodeEntry)
     }
 
     func projected(_ entry: Entry) throws -> Entry {
-        var entry = entry
-        if let flags = try database.query("SELECT local_read, local_starred FROM local_entries WHERE id = ?",
-                                          [.text(entry.id)], map: { ($0.int(0) != 0, $0.int(1) != 0) }).first {
-            (entry.read, entry.starred) = flags
+        try projected([entry])[0]
+    }
+
+    func projected(_ entries: [Entry]) throws -> [Entry] {
+        var entries = entries
+        for change in try entryChanges(entries) { change.apply(to: &entries[change.index]) }
+        return entries
+    }
+
+    func entryChanges(_ entries: [Entry]) throws -> [OfflineEntryChange] {
+        guard !entries.isEmpty else { return [] }
+        let database = try self.database
+        var matches: [String: (Bool, Bool)] = [:]
+        for start in stride(from: 0, to: entries.count, by: 250) {
+            let ids = entries[start..<min(start + 250, entries.count)].map { OfflineDatabase.Value.text($0.id) }
+            let flags = try database.query("""
+                SELECT id, local_read, local_starred FROM local_entries
+                WHERE id IN (\(Self.placeholders(ids.count)))
+                """, ids) { ($0.text(0), $0.int(1) != 0, $0.int(2) != 0) }
+            for (id, read, starred) in flags { matches[id] = (read, starred) }
         }
-        return entry
+        return entries.enumerated().compactMap { index, entry in
+            guard let (read, starred) = matches[entry.id],
+                  entry.read != read || entry.starred != starred else { return nil }
+            return OfflineEntryChange(index: index, read: read, starred: starred)
+        }
+    }
+
+    func activeFeedIDs() throws -> Set<String> {
+        let saved = try navigation()
+        let feeds = (saved?.folders.flatMap(\.feeds) ?? []) + (saved?.uncategorized ?? [])
+        return Set(feeds.map(\.id))
     }
 
     func counts(for navigation: NavigationSnapshot) throws -> NavigationSnapshot {
         let deltas = try database.query("""
             SELECT feed, sum(read - local_read) FROM local_entries
-            WHERE visible = 1 AND read != local_read GROUP BY feed
+            WHERE id IN (SELECT entry FROM edits WHERE read_change = 1)
+              AND visible = 1 AND read != local_read GROUP BY feed
             """) { ($0.text(0), Int($0.int(1))) }
         let byFeed = Dictionary(uniqueKeysWithValues: deltas)
         func count(_ feed: Feed) -> Feed {
@@ -379,7 +494,10 @@ final class OfflineStore {
         }
         let feeds = navigation.folders.flatMap(\.feeds) + navigation.uncategorized
         let unread = Set(feeds.map(\.id)).reduce(navigation.unread) { $0 + (byFeed[$1] ?? 0) }
-        let starredDelta = try database.query("SELECT coalesce(sum(local_starred - starred), 0) FROM local_entries") {
+        let starredDelta = try database.query("""
+            SELECT coalesce(sum(local_starred - starred), 0) FROM local_entries
+            WHERE id IN (SELECT entry FROM edits WHERE read_change = 0)
+            """) {
             Int($0.int(0))
         }.first ?? 0
         return NavigationSnapshot(unread: max(0, unread), starred: max(0, navigation.starred + starredDelta),
@@ -403,13 +521,6 @@ final class OfflineStore {
         return stars + unread
     }
 
-    func discardMissingSummary(_ id: String) throws {
-        try database.run("""
-            DELETE FROM entries WHERE id = ? AND summary IS NULL
-            AND NOT EXISTS (SELECT 1 FROM edits WHERE entry = entries.id)
-            """, [.text(id)])
-    }
-
     func article(_ id: String) throws -> Article? {
         let row = try database.query("""
             SELECT body, label_ids FROM entries WHERE id = ? AND body IS NOT NULL
@@ -423,41 +534,90 @@ final class OfflineStore {
                        contentHtml: article.contentHtml, fullText: article.fullText, labels: titles)
     }
 
-    func hydrate(_ article: Article, visible: Bool) throws {
-        try saveSummary(article.summary, visible: visible, existingOnly: true)
+    func hydrate(_ articles: [Article], requested: ArraySlice<String>, feedIDs: Set<String>) throws {
+        let found = Set(articles.map(\.summary.id))
+        let missing = requested.filter { !found.contains($0) }.map(OfflineDatabase.Value.text)
+        try database.transaction {
+            if !missing.isEmpty {
+                try database.run("""
+                    DELETE FROM entries WHERE id IN (\(Self.placeholders(missing.count))) AND summary IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM edits WHERE entry = entries.id)
+                    """, missing)
+            }
+            for article in articles {
+                try saveSummary(article.summary, visible: feedIDs.contains(article.summary.feedId), existingOnly: true)
+            }
+        }
     }
 
-    func downloadCandidates(cap: Int) throws -> [String] {
-        let pinned = try database.query("""
-            SELECT id FROM local_entries WHERE body IS NOT NULL AND local_starred = 1
-            """) { $0.text(0) }
-        let stars = try database.query("""
-            SELECT id FROM local_entries WHERE summary IS NOT NULL AND local_starred = 1 AND body IS NULL
-            ORDER BY stamp DESC, link DESC, id DESC LIMIT ?
-            """, [.int(Int64(max(0, cap - pinned.count)))]) { $0.text(0) }
-        let unread = try database.query("""
-            SELECT id FROM local_entries WHERE summary IS NOT NULL AND visible = 1 AND local_starred = 0 AND local_read = 0
-            ORDER BY stamp DESC, link DESC, id DESC LIMIT ?
-            """, [.int(Int64(max(0, cap - pinned.count - stars.count)))]) { $0.text(0) }
-        return pinned + stars + unread
+    func downloadCandidates(cap: Int, limit: Int, missingOnly: Bool) throws -> [String] {
+        try database.query("""
+            WITH pinned AS (
+                SELECT id FROM local_entries WHERE body IS NOT NULL AND local_starred = 1
+            ), stars AS (
+                SELECT id, body IS NULL AS missing FROM local_entries
+                WHERE summary IS NOT NULL AND local_starred = 1 AND body IS NULL
+                ORDER BY stamp DESC, link DESC, id DESC
+                LIMIT max(0, ?1 - (SELECT count(*) FROM pinned))
+            ), unread AS (
+                SELECT id, body IS NULL AS missing FROM local_entries
+                WHERE summary IS NOT NULL AND visible = 1 AND local_starred = 0 AND local_read = 0
+                ORDER BY stamp DESC, link DESC, id DESC
+                LIMIT max(0, ?1 - (SELECT count(*) FROM pinned) - (SELECT count(*) FROM stars))
+            )
+            SELECT id FROM (
+                SELECT id, 0 AS missing FROM pinned
+                UNION ALL SELECT id, missing FROM stars
+                UNION ALL SELECT id, missing FROM unread
+            ) WHERE ?2 = 0 OR missing = 1 LIMIT ?3
+            """, [.int(Int64(cap)), .bool(missingOnly), .int(Int64(limit))]) { $0.text(0) }
     }
 
     func downloaded(_ id: String) throws -> Bool {
         try database.query("SELECT 1 FROM entries WHERE id = ? AND body IS NOT NULL", [.text(id)]) { _ in true }.first ?? false
     }
 
-    func saveArticle(_ article: Article, cap: Int, byteLimit: Int64 = OfflineStore.byteLimit) throws {
-        let id = OfflineDatabase.Value.text(article.summary.id)
-        let body = try JSONEncoder().encode(article)
-        try database.transaction {
-            let pinned = try database.query("""
+    @discardableResult
+    func saveArticle(_ article: Article, cap: Int, byteLimit: Int64 = OfflineStore.byteLimit) throws -> Bool {
+        try saveArticles([article], cap: cap, byteLimit: byteLimit)
+    }
+
+    @discardableResult
+    func saveArticles(_ articles: [Article], cap: Int, byteLimit: Int64 = OfflineStore.byteLimit) throws -> Bool {
+        guard !articles.isEmpty else { return true }
+        let ids = articles.map { OfflineDatabase.Value.text($0.summary.id) }
+        return try database.transaction {
+            let states = try database.query("""
+                SELECT id, local_starred, length(body) FROM local_entries
+                WHERE id IN (\(Self.placeholders(ids.count)))
+                """, ids) { ($0.text(0), ($0.int(1) != 0, $0.optionalInt(2))) }
+            let byID = Dictionary(uniqueKeysWithValues: states)
+            var pinned = try database.query("""
                 SELECT count(*), coalesce(sum(length(body)), 0) FROM local_entries
-                WHERE body IS NOT NULL AND local_starred = 1 AND id != ?
-                """, [id]) { OfflineUsage(articles: Int($0.int(0)), bytes: $0.int(1)) }.first ?? OfflineUsage()
-            guard pinned.articles < cap, pinned.bytes + Int64(body.count) <= byteLimit else { return }
-            try database.run("UPDATE entries SET body = ? WHERE id = ?",
-                             [.data(body), id])
+                WHERE body IS NOT NULL AND local_starred = 1
+                """) { OfflineUsage(articles: Int($0.int(0)), bytes: $0.int(1)) }.first ?? OfflineUsage()
+            let encoder = JSONEncoder()
+            var skipped = false
+            for article in articles {
+                let id = article.summary.id
+                guard let (starred, previousSize) = byID[id] else { skipped = true; continue }
+                let body = try encoder.encode(article)
+                let replacingStar = starred && previousSize != nil
+                let otherPinned = pinned.articles - (replacingStar ? 1 : 0)
+                let addedBytes = Int64(body.count) - (replacingStar ? previousSize ?? 0 : 0)
+                guard otherPinned < cap, pinned.bytes + addedBytes <= byteLimit else { skipped = true; continue }
+                try database.run("UPDATE entries SET body = ? WHERE id = ?", [.data(body), .text(id)])
+                if starred {
+                    if !replacingStar { pinned.articles += 1 }
+                    pinned.bytes += addedBytes
+                }
+            }
             try trim(cap: cap, byteLimit: byteLimit)
+            if skipped { return false }
+            let saved = try database.query("""
+                SELECT count(*) FROM entries WHERE body IS NOT NULL AND id IN (\(Self.placeholders(ids.count)))
+                """, ids) { Int($0.int(0)) }.first ?? 0
+            return saved == ids.count
         }
     }
 

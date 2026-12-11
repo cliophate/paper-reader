@@ -27,7 +27,7 @@ struct OfflineSettings: View {
                 Picker("Article limit", selection: $cap) {
                     ForEach(OfflineLibrary.caps, id: \.self) { Text($0.formatted()).tag($0) }
                 }
-                .onChange(of: cap) { _, value in offline.setCap(value) }
+                .onChange(of: cap) { _, value in Task { await offline.setCap(value) } }
                 Button {
                     downloading = true
                     Task {

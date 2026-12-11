@@ -221,6 +221,8 @@ private struct PaperRoot: View {
             address = saved.server.absoluteString
             var api = PaperAPI(server: try PaperServer(address), token: saved.token)
             let savedLibrary = LibraryModel(api: api)
+            await savedLibrary.offline.open()
+            try Task.checkCancellation()
             if savedLibrary.offline.hasSavedLibrary {
                 library = savedLibrary
                 PaperBackground.schedule()
@@ -237,7 +239,7 @@ private struct PaperRoot: View {
             } else if mode == .deviceFlow, api.token == nil {
                 throw PaperError.expiredSignIn
             }
-            library = LibraryModel(api: api)
+            library = api.token == saved.token ? savedLibrary : LibraryModel(api: api)
             PaperBackground.schedule()
         } catch PaperError.expiredSignIn {
             signOut(message: PaperError.expiredSignIn.localizedDescription)
@@ -387,7 +389,8 @@ final class LibraryModel {
             guard refreshID == id else { return }
             if case let .updated(navigation, etag) = result {
                 self.onlineNavigation = navigation
-                offline.updateNavigation(navigation)
+                await offline.updateNavigation(navigation)
+                guard refreshID == id, !Task.isCancelled else { return }
                 self.etag = etag
             }
             navigationError = nil

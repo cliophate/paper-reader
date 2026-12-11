@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
 
-// A single connection. OfflineStore serializes access on the main actor.
+// OfflineStore owns and serializes access to this connection.
 final class OfflineDatabase {
     enum Value {
         case int(Int64?), text(String), data(Data)
@@ -62,11 +62,13 @@ final class OfflineDatabase {
         guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else { throw StorageError() }
     }
 
-    func transaction(_ work: () throws -> Void) throws {
+    @discardableResult
+    func transaction<T>(_ work: () throws -> T) throws -> T {
         try script("BEGIN IMMEDIATE")
         do {
-            try work()
+            let result = try work()
             try script("COMMIT")
+            return result
         } catch {
             try? script("ROLLBACK")
             throw error

@@ -174,10 +174,11 @@ final class StoryListModel {
     private(set) var issue: String?
     private(set) var updating: Set<String> = []
     private var continuation = ""
-    private var localLimit = 50
+    private let localPageSize = 50
     private(set) var showingLocal = false
     private var filter: StoryFilter?
     private var loadID = UUID()
+    private var mutationVersion = 0
     private var changesDuringLoad: [String: [ArticleOperation]] = [:]
 
     var selected: Entry? { entries.first { $0.id == selection } }
@@ -193,7 +194,6 @@ final class StoryListModel {
         self.filter = filter
         entries = []
         continuation = ""
-        localLimit = 50
         showingLocal = false
         selection = nil
         await load(api: api, offline: offline, filter: filter, replacing: true,
@@ -206,8 +206,9 @@ final class StoryListModel {
     ) async {
         guard self.filter == filter, replacing || (!loading && hasMore) else { return }
         if offline.canList(filter), entries.isEmpty || !offline.canRequestServer {
-            if !replacing { localLimit += 50 }
-            loadLocal(offline, filter: filter)
+            let replaceLocal = replacing || !showingLocal
+            await loadLocal(offline, filter: filter, replacing: replaceLocal)
+            guard self.filter == filter, !Task.isCancelled else { return }
             if !offline.canRequestServer { return }
         }
         // The live first page starts its own pagination, after the cached preview.
@@ -229,13 +230,13 @@ final class StoryListModel {
             if debounce { try await Task.sleep(for: .milliseconds(250)) }
             guard offline.canRequestServer else { throw PaperError.unreachable }
             let page = try await api.entries(in: filter.stream, matching: filter.query, after: replacing ? "" : continuation)
+            let projected = await offline.projected(page.items)
             try Task.checkCancellation()
             guard loadID == id else { return }
             offline.reachedServer()
             if replacing { entries = [] }
             var known = Set(entries.map(\.id))
-            for var entry in page.items where known.insert(entry.id).inserted {
-                if offline.supported == true { entry = offline.projected(entry) }
+            for var entry in projected where known.insert(entry.id).inserted {
                 for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
                 entries.append(entry)
             }
@@ -250,7 +251,7 @@ final class StoryListModel {
             if loadID == id {
                 offline.disconnected()
                 if offline.canList(filter), entries.isEmpty {
-                    loadLocal(offline, filter: filter)
+                    await loadLocal(offline, filter: filter, replacing: true)
                 } else if !showingLocal {
                     issue = "Available when online."
                 }
@@ -260,28 +261,47 @@ final class StoryListModel {
         }
     }
 
-    func reloadLocal(_ offline: OfflineLibrary, filter: StoryFilter) {
-        guard self.filter == filter else { return }
-        if showingLocal, !loading, offline.canList(filter) {
-            loadLocal(offline, filter: filter)
-        } else if offline.supported == true {
-            entries = entries.map(offline.projected)
+    func reloadLocal(_ offline: OfflineLibrary, filter: StoryFilter) async {
+        guard self.filter == filter, !loading else { return }
+        let id = loadID
+        let mutationVersion = self.mutationVersion
+        if showingLocal, entries.count <= localPageSize, offline.canList(filter) {
+            guard let page = try? await offline.entries(in: filter.stream, limit: localPageSize + 1),
+                  loadID == id, self.mutationVersion == mutationVersion, !Task.isCancelled else { return }
+            continuation = page.count > localPageSize ? "local" : ""
+            let refreshed = Array(page.prefix(localPageSize))
+            if refreshed != entries {
+                entries = refreshed
+                if selection != nil && selected == nil { selection = nil }
+            }
+        } else {
+            let changes = await offline.entryChanges(entries)
+            guard !changes.isEmpty, loadID == id, self.mutationVersion == mutationVersion, !Task.isCancelled else { return }
+            var refreshed = entries
+            for change in changes { change.apply(to: &refreshed[change.index]) }
+            entries = refreshed
         }
     }
 
-    private func loadLocal(_ offline: OfflineLibrary, filter: StoryFilter) {
-        loadID = UUID()
-        loading = false
-        replacing = false
+    private func loadLocal(_ offline: OfflineLibrary, filter: StoryFilter, replacing: Bool) async {
+        let id = UUID()
+        loadID = id
+        loading = true
+        self.replacing = replacing
         issue = nil
         showingLocal = true
+        defer { if loadID == id { loading = false } }
         do {
-            let page = try offline.entries(in: filter.stream, limit: localLimit + 1)
-            entries = Array(page.prefix(localLimit))
-            continuation = page.count > localLimit ? "local" : ""
+            let offset = replacing ? 0 : entries.count
+            let page = try await offline.entries(in: filter.stream, limit: localPageSize + 1, offset: offset)
+            guard loadID == id, !Task.isCancelled else { return }
+            if replacing { entries = [] }
+            var known = Set(entries.map(\.id))
+            entries += page.prefix(localPageSize).filter { known.insert($0.id).inserted }
+            continuation = page.count > localPageSize ? "local" : ""
             if selection != nil && selected == nil { selection = nil }
         } catch {
-            issue = error.localizedDescription
+            if loadID == id { issue = error.localizedDescription }
         }
     }
 
@@ -305,12 +325,13 @@ final class StoryListModel {
         defer { updating.remove(id) }
         do {
             if offline.supported == true {
-                try offline.enqueue(entry, operation: operation)
+                try await offline.enqueue(entry, operation: operation)
             } else {
                 try await api.update(id, operation: operation)
             }
             if let index = entries.firstIndex(where: { $0.id == id }) {
                 entries[index].apply(operation)
+                mutationVersion += 1
             }
             if loading { changesDuringLoad[id, default: []].append(operation) }
             return true

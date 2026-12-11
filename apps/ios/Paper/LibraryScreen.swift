@@ -83,7 +83,7 @@ struct LibraryScreen: View {
         .task(id: filter) {
             await stories.reset(to: filter, api: model.api, offline: model.offline, onExpired: onExpired)
         }
-        .onChange(of: model.offline.version) { stories.reloadLocal(model.offline, filter: filter) }
+        .task(id: model.offline.version) { await stories.reloadLocal(model.offline, filter: filter) }
         .onChange(of: model.offline.hasLocalLists) { _, available in
             if !available {
                 Task {
