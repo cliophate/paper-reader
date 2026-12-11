@@ -17,6 +17,9 @@ struct OfflineSettings: View {
                     .foregroundStyle(theme.muted)
             } else {
                 LabeledContent("Downloaded articles", value: offline.usage.articles.formatted())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Downloaded articles")
+                    .accessibilityValue(offline.usage.articles.formatted())
                     .accessibilityIdentifier("offline-download-count")
                 LabeledContent("Article storage", value: ByteCountFormatter.string(
                     fromByteCount: offline.usage.bytes, countStyle: .file

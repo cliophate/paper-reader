@@ -3,93 +3,9 @@ import XCTest
 
 final class LibraryLayoutTests: XCTestCase {
     @MainActor
-    func testDownloadedArticleOpensOfflineAndReplaysReadOnReconnect() throws {
-        continueAfterFailure = false
-        let entries = try fixture("entries")
-        let completeEntries = entries.replacingOccurrences(of: "newest|fixture-cursor", with: "")
-        let changes = try fixture("changes-offline")
-        let fixtures = [
-            "/api/status": #"{"apiVersion":1,"auth":{"enabled":false}}"#,
-            "/api/navigation": try fixture("navigation"),
-            "/api/settings/reading": #"{"revision":0,"generation":0,"values":{}}"#,
-            "/api/annotations:synthetic-entry-12": #"{"items":[],"next":null}"#,
-            "/api/entries": entries,
-            "/api/entries:bootstrap": completeEntries,
-            "/api/entries/item:synthetic-entry-12": try fixture("article-harbor"),
-            "/api/sync/changes": changes,
-            "/api/sync/changes etag": #""offline-fixture""#,
-            "POST /api/entries/offline-state": #"{"states":{"synthetic-entry-12":{"read":false,"starred":true,"stateRevision":1}}}"#,
-            "POST /api/entries/state": #"{"ok":true,"revisions":{"synthetic-entry-12":2},"modifiedAtMs":102}"#,
-        ]
-        let app = XCUIApplication()
-        app.launchEnvironment["PAPER_UI_FIXTURES"] = String(decoding: try JSONEncoder().encode(fixtures), as: UTF8.self)
-        app.launchEnvironment["PAPER_UI_FIXTURE_RUN"] = UUID().uuidString
-        app.launchArguments = ["-appearance", "Black", "--clear-test-session"]
-        addTeardownBlock { () async throws in
-            await MainActor.run {
-                app.terminate()
-                app.launchArguments = ["--clear-test-session"]
-                app.launch()
-                defer { app.terminate() }
-                XCTAssertTrue(app.buttons["Connect"].waitForExistence(timeout: 10))
-            }
-        }
-
-        XCUIDevice.shared.orientation = .portrait
-        app.launch()
-        let connect = app.buttons["Connect"]
-        XCTAssertTrue(connect.waitForExistence(timeout: 10))
-        let address = app.textFields["Server address"]
-        address.tap()
-        address.typeText("https://paper.example.org")
-        connect.tap()
-        let note = app.alerts["No login required"]
-        XCTAssertTrue(note.waitForExistence(timeout: 10))
-        note.buttons["OK"].tap()
-        openSettings(in: app)
-        let downloaded = app.staticTexts["1"]
-        XCTAssertTrue(downloaded.waitForExistence(timeout: 30), "Expected one downloaded article")
-
-        app.terminate()
-        app.launchArguments = ["-appearance", "Black", "--simulate-offline"]
-        app.launch()
-        let harbor = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
-        XCTAssertTrue(harbor.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.descendants(matching: .any)["offline-indicator"].firstMatch.waitForExistence(timeout: 10))
-        harbor.tap()
-        let headline = app.webViews.firstMatch.staticTexts["A map of the harbor"]
-        XCTAssertTrue(headline.waitForExistence(timeout: 90))
-        XCTAssertTrue(app.buttons["Mark unread"].waitForExistence(timeout: 15))
-        XCTAssertTrue(harbor.label.contains(", Read,"))
-        attachScreenshot(in: app, name: "iPad mini Portrait Black offline article")
-        openSettings(in: app)
-        XCTAssertTrue(app.staticTexts["Pending article changes"].waitForExistence(timeout: 10))
-
-        app.terminate()
-        XCUIDevice.shared.orientation = .landscapeLeft
-        app.launchArguments = ["-appearance", "Light"]
-        app.launch()
-        XCTAssertTrue(harbor.waitForExistence(timeout: 15))
-        openSettings(in: app)
-        let pending = app.staticTexts["Pending article changes"]
-        XCTAssertTrue(pending.waitForNonExistence(timeout: 30))
-        app.buttons["Done"].tap()
-        XCTAssertTrue(harbor.label.contains(", Read,"))
-        attachScreenshot(in: app, name: "iPad mini Landscape Light after reconnect")
-    }
-
-    @MainActor
-    private func openSettings(in app: XCUIApplication) {
-        app.buttons["Library options"].tap()
-        let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 15))
-        settings.tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15))
-    }
-
-    @MainActor
     func testBlackPortraitAndLightLandscapeLaunch() async throws {
         continueAfterFailure = false
+        let entries = try fixture("entries")
         let fixtures = [
             "/api/status": #"{"apiVersion":1,"auth":{"enabled":false,"bearerTokens":true,"pkceDeviceFlow":true}}"#,
             "/api/navigation": try fixture("navigation"),
@@ -100,10 +16,14 @@ final class LibraryLayoutTests: XCTestCase {
             "/api/annotations:synthetic-entry-11": #"{"items":[],"parents":{},"next":null}"#,
             "POST /api/annotations status": "503",
             "POST /api/annotations": #"{"error":"Fixture server unavailable."}"#,
-            "/api/entries": try fixture("entries"),
+            "/api/entries": entries,
+            "/api/entries:bootstrap": entries.replacingOccurrences(of: "newest|fixture-cursor", with: ""),
             "/api/entries/item:synthetic-entry-12": try fixture("article-harbor"),
             "/api/entries/item:synthetic-entry-11": try fixture("article-tides"),
-            "/api/entries/state": #"{"ok":true}"#
+            "/api/sync/changes": try fixture("changes-offline"),
+            "/api/sync/changes etag": #""offline-fixture""#,
+            "POST /api/entries/offline-state": #"{"states":{"synthetic-entry-12":{"read":false,"starred":true,"stateRevision":1}}}"#,
+            "POST /api/entries/state": #"{"ok":true,"revisions":{"synthetic-entry-12":2},"modifiedAtMs":102}"#,
         ]
         let fixtureJSON = String(decoding: try JSONEncoder().encode(fixtures), as: UTF8.self)
         let run = UUID().uuidString
@@ -141,24 +61,30 @@ final class LibraryLayoutTests: XCTestCase {
         note.buttons["OK"].tap()
 
         try await verifyColumns(in: app, width: 744, orientation: "Portrait", appearance: "Black")
-        app.buttons["Library options"].tap()
-        let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 15))
-        settings.tap()
+        openSettings(in: app)
         XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Disconnect"].exists)
+        let downloaded = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND value == %@", "offline-download-count", "1"
+        )).firstMatch
+        XCTAssertTrue(downloaded.waitForExistence(timeout: 30), "Expected one downloaded article")
         app.buttons["Done"].tap()
         try await verifyReader(in: app, orientation: "Portrait", appearance: "Black")
         try await verifyLinkInsideHighlight(in: app)
         let queuedClientID = try await verifyAppearanceAndCreateHighlight(in: app)
         attachScreenshot(in: app, name: "iPad mini Portrait Black highlights")
 
+        verifyOfflineRead(in: app)
         app.terminate()
         app.launchArguments = ["-appearance", "Light"]
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
         try await verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: "Light")
         XCTAssertFalse(note.exists)
+        openSettings(in: app)
+        XCTAssertTrue(app.descendants(matching: .any)["offline-pending-count"].firstMatch.waitForNonExistence(timeout: 30))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(harborStory(in: app, containing: ", Read,").exists)
         try await verifyReader(in: app, orientation: "Landscape", appearance: "Light")
         _ = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
         let replayed = app.staticTexts["reader-test-client-id"]
@@ -172,6 +98,40 @@ final class LibraryLayoutTests: XCTestCase {
         app.buttons["Done"].tap()
         attachScreenshot(in: app, name: "iPad mini Landscape Light highlights")
         verifySearchTyping(in: app)
+    }
+
+    @MainActor
+    private func verifyOfflineRead(in app: XCUIApplication) {
+        app.buttons["Mark unread"].tap()
+        XCTAssertTrue(harborStory(in: app, containing: ", Unread,").waitForExistence(timeout: 10))
+
+        app.terminate()
+        app.launchArguments = ["-appearance", "Black", "--simulate-offline"]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["offline-indicator"].firstMatch.waitForExistence(timeout: 15))
+        let unread = harborStory(in: app, containing: ", Unread,")
+        XCTAssertTrue(unread.waitForExistence(timeout: 15))
+        unread.tap()
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["A map of the harbor"].waitForExistence(timeout: 90))
+        XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 10))
+        attachScreenshot(in: app, name: "iPad mini Portrait Black offline article")
+
+        openSettings(in: app)
+        XCTAssertTrue(app.descendants(matching: .any)["offline-pending-count"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    private func harborStory(in app: XCUIApplication, containing status: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                        "A map of the harbor", status)).firstMatch
+    }
+
+    @MainActor
+    private func openSettings(in app: XCUIApplication) {
+        app.buttons["Library options"].tap()
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
     }
 
     @MainActor
@@ -192,9 +152,7 @@ final class LibraryLayoutTests: XCTestCase {
             XCTAssertTrue(app.buttons["Share article"].isHittable)
         }
 
-        let readStory = app.buttons.matching(NSPredicate(format:
-            "label BEGINSWITH %@ AND label CONTAINS %@", "A map of the harbor", ", Read,")).firstMatch
-        XCTAssertTrue(readStory.waitForExistence(timeout: 10))
+        XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Mark unread"].isHittable)
 
         attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader beside the list")

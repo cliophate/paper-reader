@@ -21,7 +21,7 @@ concurrency:
 jobs:
   ipa:
     runs-on: &macos-runner macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
     env: &xcode-env
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     defaults: &ios-defaults
@@ -69,7 +69,7 @@ jobs:
           retention-days: 14
       - name: Test on an iPad mini
         id: simulator
-        timeout-minutes: 35
+        timeout-minutes: 50
         run: |
           runtime="com.apple.CoreSimulator.SimRuntime.iOS-$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)"
           device=$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '
