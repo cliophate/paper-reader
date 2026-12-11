@@ -97,10 +97,8 @@ jobs:
 
   testflight-credentials:
     needs: ipa
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' &&
-       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/ios-spike'))
+    # Uploads are batched: run the workflow by hand when a TestFlight build is wanted.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

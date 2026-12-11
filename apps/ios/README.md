@@ -19,6 +19,6 @@ In App Store Connect, open **Users and Access → Integrations → App Store Con
 - `APP_STORE_CONNECT_KEY` is the full text of the downloaded `.p8` file.
 - `APPLE_TEAM_ID` is the Team ID under **Membership details** in Apple Developer.
 
-A push that changes the iPad app on `main` or `feat/ios-spike` queues an upload after tests pass. You can also rerun all jobs on an existing branch run after adding the secrets.
+Uploads only happen when someone starts the iPad app workflow by hand (Actions → iPad app → Run workflow). Pushes and pull requests build and test, but never upload.
 
 Once Apple processes the build, open **TestFlight → Internal Testing** for the app in App Store Connect. Create a group, add the build, and invite your App Store Connect account. Accept the invite on your iPad and tap **Install** in TestFlight.
