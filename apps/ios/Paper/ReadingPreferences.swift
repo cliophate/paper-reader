@@ -184,6 +184,7 @@ final class ReadingSettings {
     func sync(api: PaperAPI, refresh: Bool = false, onExpired: @MainActor () -> Void) async {
         guard !syncing else { return }
         syncing = true
+        if !pending.isEmpty { issue = nil }
         defer { syncing = false }
 
         do {
@@ -224,9 +225,9 @@ final class ReadingSettings {
                     let current: ReadingPreferences
                     if let supplied = conflict.snapshot { current = supplied }
                     else { current = try await api.readingPreferences() }
-                    for key in pending.keys where current.storeId != snapshot.storeId ||
-                        current.generation != snapshot.generation ||
-                        (current.setting(key)?.token ?? "none") != bases[key] {
+                    let reset = conflict.code == "reading-restored" || current.storeId != snapshot.storeId ||
+                        current.generation != snapshot.generation || current.revision < snapshot.revision
+                    for key in pending.keys where reset || (current.setting(key)?.token ?? "none") != bases[key] {
                         pending[key] = nil
                         bases[key] = nil
                     }

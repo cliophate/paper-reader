@@ -120,7 +120,7 @@ struct ReaderWebView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler,
-                             WKScriptMessageHandler, UIEditMenuInteractionDelegate {
+                             WKScriptMessageHandler, @MainActor UIEditMenuInteractionDelegate {
         static let world = WKContentWorld.world(name: "Paper reader highlights")
 
         var highlights: [ReaderHighlight] = []
