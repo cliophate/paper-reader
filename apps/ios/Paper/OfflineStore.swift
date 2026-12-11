@@ -340,9 +340,11 @@ actor OfflineStore {
         let cursor = try page.next(after: checkpoint.cursor)
         try database.transaction {
             var recentReadDirty = checkpoint.recentReadDirty == true
-            for id in page.deletedEntryIds {
-                try database.run("DELETE FROM entries WHERE id = ?", [.text(id)])
-                try resolveMissingEdits(for: id)
+            let deleted = page.deletedEntryIds.map(OfflineDatabase.Value.text)
+            if !deleted.isEmpty {
+                let placeholders = Self.placeholders(deleted.count)
+                try database.run("DELETE FROM entries WHERE id IN (\(placeholders))", deleted)
+                try resolveMissingEdits(deleted)
             }
             let readIDs = page.entries.filter { $0.state.read && !$0.state.starred }.map { OfflineDatabase.Value.text($0.id) }
             let knownRead = try readIDs.isEmpty ? [] : Set(database.query("""
@@ -637,11 +639,16 @@ actor OfflineStore {
             SELECT id, length(body) FROM local_entries WHERE body IS NOT NULL AND local_starred = 0
             ORDER BY stamp, link, id
             """) { ($0.text(0), $0.int(1)) }
+        var evicted: [OfflineDatabase.Value] = []
         for (id, bytes) in removable {
-            try database.run("UPDATE entries SET body = NULL WHERE id = ?", [.text(id)])
+            evicted.append(.text(id))
             usage.articles -= 1
             usage.bytes -= bytes
             if usage.articles <= cap, usage.bytes <= byteLimit { break }
+        }
+        for start in stride(from: 0, to: evicted.count, by: 250) {
+            let ids = Array(evicted[start..<min(start + 250, evicted.count)])
+            try database.run("UPDATE entries SET body = NULL WHERE id IN (\(Self.placeholders(ids.count)))", ids)
         }
     }
 
@@ -696,7 +703,7 @@ actor OfflineStore {
                 try set("notice", "Paper kept the server's version of an article changed on another device. Its pending changes were dropped.")
             case .missing:
                 try database.run("DELETE FROM entries WHERE id = ?", [.text(edit.entryID)])
-                try resolveMissingEdits(for: edit.entryID)
+                try resolveMissingEdits([.text(edit.entryID)])
             }
         }
     }
@@ -708,9 +715,10 @@ actor OfflineStore {
         }
     }
 
-    private func resolveMissingEdits(for id: String) throws {
-        if try database.query("SELECT 1 FROM edits WHERE entry = ? LIMIT 1", [.text(id)], map: { _ in true }).first == true {
-            try database.run("DELETE FROM edits WHERE entry = ?", [.text(id)])
+    private func resolveMissingEdits(_ ids: [OfflineDatabase.Value]) throws {
+        let scope = "entry IN (\(Self.placeholders(ids.count)))"
+        if try database.query("SELECT 1 FROM edits WHERE \(scope) LIMIT 1", ids, map: { _ in true }).first == true {
+            try database.run("DELETE FROM edits WHERE \(scope)", ids)
             try set("notice", "An article with pending changes was removed from the server.")
         }
     }
@@ -722,12 +730,12 @@ actor OfflineStore {
         }.first
     }
 
-    private func updateState(_ state: OfflineState, for id: String) throws {
+    private func updateState(_ state: OfflineState, for id: String, ifOlder: Bool = false) throws {
         try database.run("""
             UPDATE entries SET read = ?, starred = ?, revision = coalesce(?, revision), modified = coalesce(?, modified)
-            WHERE id = ?
+            WHERE id = ? AND (? = 0 OR modified IS NULL OR modified <= ?)
             """, [.bool(state.read), .bool(state.starred), .int(state.stateRevision),
-                  .int(state.modifiedAtMs), .text(id)])
+                  .int(state.modifiedAtMs), .text(id), .bool(ifOlder), .int(state.modifiedAtMs ?? Int64.max)])
     }
 
     private func saveSummary(_ entry: Entry, visible: Bool, existingOnly: Bool = false, updateState: Bool = false) throws {
@@ -747,11 +755,10 @@ actor OfflineStore {
                       .bool(visible), .bool(entry.read), .bool(entry.starred), .int(entry.stateRevision),
                       .int(entry.modifiedAtMs), .data(summary), labelIDs])
         }
-        if updateState, let current = try state(for: entry.id),
-           (current.modifiedAtMs ?? 0) <= (entry.modifiedAtMs ?? Int64.max) {
+        if updateState {
             try self.updateState(OfflineState(read: entry.read, starred: entry.starred,
                                               stateRevision: entry.stateRevision, modifiedAtMs: entry.modifiedAtMs),
-                                 for: entry.id)
+                                 for: entry.id, ifOlder: true)
         }
     }
 
