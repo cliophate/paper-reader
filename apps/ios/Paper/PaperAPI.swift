@@ -79,7 +79,7 @@ enum Stream: Hashable {
     }
 }
 
-struct NavigationSnapshot: Decodable {
+struct NavigationSnapshot: Codable {
     let unread: Int
     let starred: Int
     let folders: [Folder]
@@ -99,21 +99,21 @@ struct NavigationSnapshot: Decodable {
     }
 }
 
-struct Folder: Decodable, Identifiable {
+struct Folder: Codable, Identifiable {
     let id: String
     let title: String
     let unread: Int
     let feeds: [Feed]
 }
 
-struct Feed: Decodable, Identifiable {
+struct Feed: Codable, Identifiable {
     let id: String
     let title: String
     let url: String
     let unread: Int
 }
 
-struct SavedView: Decodable, Identifiable {
+struct SavedView: Codable, Identifiable {
     let id: String
     let title: String
     let query: String
@@ -122,9 +122,10 @@ struct SavedView: Decodable, Identifiable {
 struct EntryPage: Decodable {
     let items: [Entry]
     let continuation: String
+    let order: String?
 }
 
-struct Entry: Decodable, Identifiable {
+struct Entry: Codable, Identifiable {
     let id: String
     let feedId: String
     let feedTitle: String
@@ -136,13 +137,16 @@ struct Entry: Decodable, Identifiable {
     var read: Bool
     var starred: Bool
     let readingMinutes: Int
+    var linkNumber: Int64? = nil
+    var stateRevision: Int64? = nil
+    var modifiedAtMs: Int64? = nil
 
     var headline: String { displayTitle.flatMap { $0.isEmpty ? nil : $0 } ?? title }
     var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
 }
 
-struct Article: Decodable {
-    struct Label: Decodable {
+struct Article: Codable {
+    struct Label: Codable {
         let title: String
     }
 
@@ -163,6 +167,25 @@ struct Article: Decodable {
         contentHtml = try fields.decode(String.self, forKey: .contentHtml)
         fullText = try fields.decodeIfPresent(Bool.self, forKey: .fullText) ?? false
         labels = try fields.decodeIfPresent([Label].self, forKey: .labels) ?? []
+    }
+
+    init(summary: Entry, author: String, url: String, contentHtml: String, fullText: Bool, labels: [Label]) {
+        self.summary = summary
+        self.author = author
+        self.url = url
+        self.contentHtml = contentHtml
+        self.fullText = fullText
+        self.labels = labels
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try summary.encode(to: encoder)
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(author, forKey: .author)
+        try fields.encode(url, forKey: .url)
+        try fields.encode(contentHtml, forKey: .contentHtml)
+        try fields.encode(fullText, forKey: .fullText)
+        try fields.encode(labels, forKey: .labels)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -210,11 +233,14 @@ struct AppToken: Decodable {
     let scope: String
 }
 
-enum ArticleOperation: String, Encodable {
+enum ArticleOperation: String, Codable {
     case read, unread, star, unstar
+
+    var isReadChange: Bool { self == .read || self == .unread }
+    var value: Bool { self == .read || self == .star }
 }
 
-struct PaperAPI: HighlightTransport {
+struct PaperAPI: HighlightTransport, OfflineTransport {
     enum NavigationResult {
         case updated(NavigationSnapshot, etag: String?)
         case notModified
@@ -255,12 +281,14 @@ struct PaperAPI: HighlightTransport {
         return .updated(try decode(data), etag: response.value(forHTTPHeaderField: "ETag"))
     }
 
-    func entries(in stream: Stream, matching search: String, after continuation: String = "") async throws -> EntryPage {
+    func entries(in stream: Stream, matching search: String, after continuation: String = "",
+                 limit: Int? = nil) async throws -> EntryPage {
         var query = stream.query
         query.append(URLQueryItem(name: "includeContent", value: "0"))
         query.append(URLQueryItem(name: "unread", value: "0"))
         if !search.isEmpty { query.append(URLQueryItem(name: "q", value: search)) }
         if !continuation.isEmpty { query.append(URLQueryItem(name: "continuation", value: continuation)) }
+        if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
         let (data, _) = try await request("/api/entries", query: query)
         return try decode(data)
     }
@@ -349,6 +377,79 @@ struct PaperAPI: HighlightTransport {
         guard result.ok else { throw PaperError.invalidResponse }
     }
 
+    func changes(after cursor: SyncCursor?, etag: String?) async throws -> ChangeResult {
+        var query = [URLQueryItem(name: "since", value: String(cursor?.time ?? 0)),
+                     URLQueryItem(name: "limit", value: cursor == nil ? "1" : "500")]
+        if let link = cursor?.link { query.append(URLQueryItem(name: "afterLinkNumber", value: String(link))) }
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await request("/api/sync/changes", query: query, etag: etag)
+        } catch let PaperError.server(status, _) where [404, 405, 501].contains(status) {
+            return .unsupported
+        }
+        if response.statusCode == 304 { return .notModified }
+        // Older versions return a changes page without tombstones or the label catalog.
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["entries"] != nil,
+           ["reset", "deletedEntryIds", "labels", "cursorLinkNumber"].contains(where: { object[$0] == nil }) {
+            return .unsupported
+        }
+        if response.mimeType == "text/html" { return .unsupported }
+        return .page(try decode(data), etag: response.value(forHTTPHeaderField: "ETag"))
+    }
+
+    func offlineState(_ id: String) async throws -> OfflineState? {
+        struct Body: Encodable { let ids: [String] }
+        struct Result: Decodable { let states: [String: OfflineState?] }
+        let result: Result = try await post("/api/entries/offline-state", body: Body(ids: [id]))
+        guard let state = result.states[id] else { throw PaperError.invalidResponse }
+        return state
+    }
+
+    func update(_ id: String, operation: ArticleOperation, expecting base: OfflineState) async throws -> MutationResult {
+        struct Body: Encodable {
+            let ids: [String]
+            let operation: ArticleOperation
+            let expectedRevisions: [String: Int64]?
+        }
+        struct Result: Decodable {
+            let ok: Bool
+            let revisions: [String: Int64]?
+            let modifiedAtMs: Int64?
+        }
+        struct Conflict: Decodable {
+            struct State: Decodable {
+                let read: Bool
+                let starred: Bool
+                let revision: Int64
+            }
+            let code: String
+            let states: [String: State]
+        }
+        let body = Body(ids: [id], operation: operation, expectedRevisions: base.stateRevision.map { [id: $0] })
+        let (data, response) = try await request("/api/entries/state", method: "POST",
+                                                 body: JSONEncoder().encode(body), accepting: 409)
+        if response.statusCode == 409 {
+            let conflict: Conflict = try decode(data)
+            guard conflict.code == "state-conflict", let state = conflict.states[id] else {
+                throw PaperError.invalidResponse
+            }
+            return .conflict(OfflineState(read: state.read, starred: state.starred, stateRevision: state.revision))
+        }
+        let result: Result = try decode(data)
+        guard result.ok else { throw PaperError.invalidResponse }
+        if let revision = result.revisions?[id] {
+            var state = base
+            state.apply(operation)
+            state.stateRevision = revision
+            state.modifiedAtMs = result.modifiedAtMs
+            return .saved(state)
+        }
+        guard let state = try await offlineState(id) else { return .missing }
+        return state.matches(operation) ? .saved(state) : .conflict(state)
+    }
+
     private func post<Body: Encodable, Response: Decodable>(_ path: String, body: Body) async throws -> Response {
         let (data, _) = try await request(path, method: "POST", body: JSONEncoder().encode(body))
         return try decode(data)
@@ -367,6 +468,7 @@ struct PaperAPI: HighlightTransport {
         request.httpMethod = method
         #if DEBUG && targetEnvironment(simulator)
         if let fixtures = Self.simulatorFixtures, let url = request.url {
+            if ProcessInfo.processInfo.arguments.contains("--simulate-offline") { throw PaperError.unreachable }
             let suffix: String
             if path == "/api/entries/item", let body,
                let item = try? JSONDecoder().decode([String: String].self, from: body), let id = item["id"] {
@@ -379,15 +481,24 @@ struct PaperAPI: HighlightTransport {
             } else if path == "/api/annotations", method == "GET",
                       let entryId = query.first(where: { $0.name == "entryId" })?.value {
                 suffix = ":\(entryId)"
+            } else if path == "/api/sync/changes",
+                      let since = query.first(where: { $0.name == "since" })?.value,
+                      fixtures["\(path):\(since)"] != nil {
+                suffix = ":\(since)"
+            } else if path == "/api/entries", query.contains(where: { $0.name == "limit" }),
+                      fixtures["\(path):bootstrap"] != nil {
+                suffix = ":bootstrap"
             } else {
                 suffix = ""
             }
             let key = method == "GET" ? path + suffix : "\(method) \(path)\(suffix)"
             let fixture = fixtures[key] ?? fixtures[path + suffix]
-            let status = fixtures["\(key) status"].flatMap(Int.init) ?? 200
+            if path == "/api/sync/changes", fixture == nil { throw PaperError.server(404, nil) }
+            let tag = fixtures["\(key) etag"]
+            let status = etag != nil && etag == tag ? 304 : fixtures["\(key) status"].flatMap(Int.init) ?? 200
             guard let fixture,
                   let response = HTTPURLResponse(url: url, statusCode: status,
-                                                 httpVersion: nil, headerFields: nil) else {
+                                                 httpVersion: nil, headerFields: tag.map { ["ETag": $0] }) else {
                 throw PaperError.invalidResponse
             }
             return try checkedResponse(Data(fixture.utf8), response, etag: etag, accepting: accepting)

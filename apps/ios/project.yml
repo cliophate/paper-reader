@@ -9,6 +9,8 @@ targets:
   Paper:
     type: application
     platform: iOS
+    dependencies:
+      - sdk: libsqlite3.tbd
     sources:
       - path: Paper
         excludes:
@@ -28,6 +30,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.cliophate.paper
+        PAPER_REFRESH_TASK_IDENTIFIER: io.github.cliophate.paper.refresh
         TARGETED_DEVICE_FAMILY: "2"
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
