@@ -212,7 +212,7 @@ private actor FixtureTransport: OfflineTransport {
         return changes.removeFirst()
     }
 
-    func entries(in stream: Stream, matching search: String, after continuation: String, limit: Int?) async throws -> EntryPage {
+    func entries(in stream: Paper.Stream, matching search: String, after continuation: String, limit: Int?) async throws -> EntryPage {
         EntryPage(items: stream == .starred ? library.filter(\.starred) : library, continuation: "", order: "newest")
     }
 
