@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { Annotation, AnnotationPage, PassageAnchor } from '../shared/annotations.js'
+import { ANNOTATION_IDEMPOTENCY_VERSION } from './auth-schema.js'
 import { decodeHtmlText } from './text.js'
 import { transaction } from './transaction.js'
 
@@ -41,6 +43,23 @@ export function migrateAnnotationSync(db: DatabaseSync) {
   `)
 }
 
+export function migrateAnnotationIdempotency(db: DatabaseSync) {
+  transaction(db, () => {
+    // Receipts outlive annotations, including notes removed by a cascading delete.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS annotation_create_receipts (
+        client_id TEXT PRIMARY KEY NOT NULL,
+        fingerprint TEXT NOT NULL,
+        annotation_id INTEGER
+      );
+    `)
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('annotations') WHERE name = 'client_id'").get()) {
+      db.exec('ALTER TABLE annotations ADD COLUMN client_id TEXT REFERENCES annotation_create_receipts(client_id)')
+    }
+    db.exec(`PRAGMA user_version = ${ANNOTATION_IDEMPOTENCY_VERSION}`)
+  })
+}
+
 const annotationRows = `SELECT a.id, a.entry_id AS entryId, a.parent_id AS parentId,
   a.anchor, a.note, a.revision, a.created_at AS createdAt,
   e.title, COALESCE(NULLIF(e.author, ''), c.byline, '') AS author, e.url, e.published_at AS publishedAt, n.sequence AS linkNumber
@@ -72,6 +91,8 @@ function passage(value: PassageAnchor) {
 
 export const ANNOTATIONS_PER_ARTICLE = 500
 const PAGE_SIZE = 50
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
+interface AnnotationInput { entryId?: unknown; parentId?: unknown; note?: unknown; anchor?: PassageAnchor; clientId?: unknown }
 
 export class AnnotationStore {
   constructor(private readonly db: DatabaseSync) {
@@ -120,26 +141,46 @@ export class AnnotationStore {
     }
   }
 
-  create(input: { entryId?: unknown; parentId?: unknown; note?: unknown; anchor?: PassageAnchor }) {
+  create(input: AnnotationInput) {
+    return this.createWithReceipt(input).id
+  }
+
+  createWithReceipt(input: AnnotationInput) {
     if (typeof input?.entryId !== 'string' || !input.entryId) throw new AnnotationError(400, 'Choose an article.')
     const entryId = input.entryId
-    const parentId = input.parentId
+    const parentId = input.parentId ?? null
     const anchor = input.anchor ? passage(input.anchor) : null
     if (anchor && (parentId != null || input.note != null)) throw new AnnotationError(400, 'Save the highlight before adding its note.')
     const note = anchor ? '' : noteText(input.note)
+    if (parentId !== null && (typeof parentId !== 'number' || !Number.isSafeInteger(parentId)))
+      throw new AnnotationError(400, 'Choose a highlight.')
+    const key = input.clientId
+    if (key !== undefined && (typeof key !== 'string' || !uuid.test(key))) throw new AnnotationError(400, 'Send a valid clientId UUID.')
+    const clientId = key?.toLowerCase() ?? null
     return transaction(this.db, () => {
+      if (clientId !== null) {
+        const fingerprint = createHash('sha256').update(JSON.stringify([entryId, parentId, anchor, note])).digest('hex')
+        const claimed = this.db.prepare(`INSERT INTO annotation_create_receipts(client_id, fingerprint) VALUES (?, ?)
+          ON CONFLICT(client_id) DO NOTHING`).run(clientId, fingerprint)
+        if (!claimed.changes) {
+          const receipt = this.db.prepare('SELECT fingerprint, annotation_id FROM annotation_create_receipts WHERE client_id = ?').get(clientId)!
+          if (receipt.fingerprint !== fingerprint) throw new AnnotationError(409, 'This clientId was already used with a different annotation payload.')
+          return { id: Number(receipt.annotation_id), created: false }
+        }
+      }
       const now = Date.now()
       if (!this.db.prepare('SELECT 1 FROM entries WHERE id = ?').get(entryId)) throw new AnnotationError(404, 'Article not found.')
       if (this.db.prepare('SELECT 1 FROM annotations WHERE entry_id = ? LIMIT 1 OFFSET ?').get(entryId, ANNOTATIONS_PER_ARTICLE - 1))
         throw new AnnotationError(409, `This article has reached its limit of ${ANNOTATIONS_PER_ARTICLE} highlights and notes.`)
-      if (parentId != null) {
-        if (typeof parentId !== 'number' || !Number.isSafeInteger(parentId)) throw new AnnotationError(400, 'Choose a highlight.')
+      if (parentId !== null) {
         if (!this.db.prepare('UPDATE annotations SET revision = revision + 1, updated_at_ms = ? WHERE id = ? AND entry_id = ? AND anchor IS NOT NULL')
           .run(now, parentId, entryId).changes)
           throw new AnnotationError(404, 'Highlight not found in this article.')
       }
-      return Number(this.db.prepare('INSERT INTO annotations(entry_id, parent_id, anchor, note, created_at, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(entryId, parentId ?? null, anchor, note, new Date(now).toISOString(), now).lastInsertRowid)
+      const id = Number(this.db.prepare(`INSERT INTO annotations(entry_id, parent_id, anchor, note, created_at, updated_at_ms, client_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(entryId, parentId, anchor, note, new Date(now).toISOString(), now, clientId).lastInsertRowid)
+      if (clientId !== null) this.db.prepare('UPDATE annotation_create_receipts SET annotation_id = ? WHERE client_id = ?').run(id, clientId)
+      return { id, created: true }
     })
   }
 

@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Paper API", "version": "1"},
+  "info": {"title": "Paper API", "version": "1.1"},
   "servers": [{"url": "/"}],
   "security": [{"bearer": []}, {"session": []}],
   "paths": {
@@ -255,7 +255,15 @@
       },
       "post": {
         "operationId": "createAnnotation",
-        "responses": {"201": {"description": "Create a highlight or note.", "content": {"application/json": {"schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer", "format": "int64"}}}}}}, "default": {"$ref": "#/components/responses/Error"}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}},
+        "description": "The first successful request returns 201. Resending the same clientId and annotation payload returns 200 with the original ID, even after an edit or deletion. Paper compares the article, parent, anchor and trimmed note. Requests without clientId create a new annotation each time.",
+        "responses": {
+          "200": {"description": "Receipt for a previously accepted create.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AnnotationReceipt"}}}},
+          "201": {"description": "Created a highlight or note.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AnnotationReceipt"}}}},
+          "400": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"description": "The clientId was already used with a different annotation payload, or the article reached its annotation limit.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        },
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewAnnotation"}}}}
       }
     },
@@ -970,7 +978,14 @@
         }
       },
       "NewAnnotation": {
+        "type": "object",
+        "properties": {"clientId": {"type": "string", "format": "uuid", "description": "Generate one UUID per create and store it with the queued payload. Reuse it for retries within this Paper library."}},
         "oneOf": [{"type": "object", "required": ["entryId", "anchor"], "properties": {"entryId": {"type": "string"}, "anchor": {"$ref": "#/components/schemas/PassageAnchor"}}}, {"type": "object", "required": ["entryId", "note"], "properties": {"entryId": {"type": "string"}, "note": {"type": "string"}, "parentId": {"type": "integer", "format": "int64"}}}]
+      },
+      "AnnotationReceipt": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {"id": {"type": "integer", "format": "int64"}}
       },
       "Discussion": {
         "type": "object",

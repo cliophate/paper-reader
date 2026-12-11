@@ -16,8 +16,8 @@ import { migrateRetention, saveRetentionBriefingReferences } from './retention-s
 import { RetentionStore } from './retention-store.js'
 import { advanceReaderClock, ARTICLE_LABELS_VERSION, migrateArticleLabels, migrateGreader } from './greader-schema.js'
 import { ENTRY_STATE_VERSION, ENTRY_STATE_WRITES_VERSION, migrateEntryState, migrateEntryStateWrites } from './entry-state-schema.js'
-import { ANNOTATIONS_VERSION, AnnotationStore, hasAnnotations, migrateAnnotations, migrateAnnotationSync } from './annotations.js'
-import { APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, MOBILE_SYNC_VERSION, PUSH_DEVICES_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
+import { ANNOTATIONS_VERSION, AnnotationStore, hasAnnotations, migrateAnnotations, migrateAnnotationSync, migrateAnnotationIdempotency } from './annotations.js'
+import { ANNOTATION_IDEMPOTENCY_VERSION, APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, MOBILE_SYNC_VERSION, PUSH_DEVICES_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
 import { AuthStore } from './auth-store.js'
 import { StateConflictError, UndoExpiredError } from './state-errors.js'
 import crypto from 'node:crypto'
@@ -384,6 +384,10 @@ export class PaperDatabase {
               PRAGMA user_version = ${PUSH_DEVICES_VERSION};
             `)
           })
+        }
+        if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < ANNOTATION_IDEMPOTENCY_VERSION) {
+          if (version > 0) this.backupBeforeMigration(ANNOTATION_IDEMPOTENCY_VERSION, 'annotation-idempotency')
+          migrateAnnotationIdempotency(this.db)
         }
         if (!this.db.prepare(hasNormalizedContent).get()) transaction(this.db, () => {
           this.ensureColumn('entries', 'content_normalized', 'INTEGER NOT NULL DEFAULT 0')

@@ -540,9 +540,9 @@ app.get('/api/annotations/articles', (request, response) => {
   response.set('Cache-Control', 'no-store').json(database.annotations.articleIds(after))
 })
 app.post('/api/annotations', (request, response) => {
-  const id = database.annotations.create(request.body)
-  broadcastEvent('annotations', { entryId: request.body.entryId, action: 'create' })
-  response.status(201).json({ id })
+  const { id, created } = database.annotations.createWithReceipt(request.body)
+  if (created) broadcastEvent('annotations', { entryId: request.body.entryId, action: 'create' })
+  response.status(created ? 201 : 200).json({ id })
 })
 app.patch('/api/annotations/:id', (request, response) => {
   const id = Number(request.params.id)

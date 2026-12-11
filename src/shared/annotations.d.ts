@@ -25,6 +25,6 @@ export interface AnnotationPage {
   next: number | null
 }
 
-export type NewAnnotation = { entryId: string } & (
+export type NewAnnotation = { entryId: string; clientId?: string } & (
   { anchor: PassageAnchor } | { note: string; parentId?: number }
 )
