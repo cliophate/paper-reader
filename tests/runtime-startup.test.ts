@@ -30,8 +30,8 @@ async function port() {
   await new Promise<void>(resolve => server.close(() => resolve()))
   return port
 }
-function start(file: string, port: number, extra: NodeJS.ProcessEnv = {}) {
-  const child = spawn(process.execPath, ['--import', 'tsx', `src/server/${file}.ts`], {
+function start(file: string, port: number, extra: NodeJS.ProcessEnv = {}, preload?: string) {
+  const child = spawn(process.execPath, ['--import', 'tsx', ...(preload ? ['--import', preload] : []), `src/server/${file}.ts`], {
     stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME: directory, NODE_NO_WARNINGS: '1',
       STATE_DIR: directory, PAPER_BACKEND: 'standalone', PORT: String(port), HOST: '127.0.0.1', PUBLIC_URL: `http://127.0.0.1:${port}`,
       PAPER_SYNC_ENABLED: 'false', CODEX_ENABLED: 'false', ...extra },
@@ -40,7 +40,7 @@ function start(file: string, port: number, extra: NodeJS.ProcessEnv = {}) {
   let output = ''
   child.stdout!.on('data', chunk => { output += chunk }); child.stderr!.on('data', chunk => { output += chunk })
   const exited = once(child, 'exit').then(([code]) => ({ code, output }))
-  return { child, exited }
+  return { child, exited, output: () => output }
 }
 async function ready(port: number) {
   for (let i = 0; i < 200; i++) {
@@ -49,6 +49,21 @@ async function ready(port: number) {
   }
   throw new Error('Synthetic server did not start')
 }
+
+it('serves health during the first Pulse tick after listening', async () => {
+  const number = await port()
+  const preload = path.join(directory, 'probe-pulse.mjs')
+  fs.writeFileSync(preload, `
+    import { PulseService } from ${JSON.stringify(new URL('../src/server/pulse.ts', import.meta.url).href)}
+    PulseService.prototype.refresh = async function () {
+      console.log('Starting test Pulse tick')
+      const response = await fetch('http://127.0.0.1:${number}/health')
+      console.log('Health during Pulse tick:', response.status)
+    }
+  `)
+  const server = start('index', number, {}, preload)
+  await expect.poll(server.output, { timeout: 10000 }).toMatch(/Paper is listening.*Starting test Pulse tick.*Health during Pulse tick: 200.*HTTP listening after \d+ ms, Pulse first tick took \d+ ms/s)
+}, 15000)
 
 it('starts the actual server and briefing CLI together, then admits a current CLI while excluding exclusive access', async () => {
   const number = await port()
