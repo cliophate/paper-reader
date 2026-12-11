@@ -6,7 +6,7 @@
   "reset": false,
   "entries": [],
   "deletedEntryIds": [],
-  "labels": [{"id": 1, "title": "Fieldwork"}],
+  "labels": [{"id": 2, "title": "Coastal surveys"}],
   "revisions": {"organization": "fixture", "readingPreferences": "fixture", "pulse": "fixture"},
   "readingProgress": [],
   "playback": [],

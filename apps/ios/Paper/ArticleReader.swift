@@ -190,6 +190,7 @@ struct ArticleReader: View {
     }
 
     private func loadArticle() async throws -> Article {
+        if let article = try? offline.article(entry.id) { return article }
         if offline.isOnline {
             do {
                 let article = try await api.article(entry.id)
@@ -200,7 +201,6 @@ struct ArticleReader: View {
                 offline.disconnected()
             }
         }
-        if let article = try offline.article(entry.id) { return article }
         throw ReaderOfflineError()
     }
 

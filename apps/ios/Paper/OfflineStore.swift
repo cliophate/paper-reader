@@ -128,7 +128,8 @@ final class OfflineStore {
         var resources = URLResourceValues()
         resources.isExcludedFromBackup = true
         try directory.setResourceValues(resources)
-        database = try OfflineDatabase(url: directory.appending(path: "Library.sqlite"))
+        let file = directory.appending(path: "Library.sqlite")
+        database = try OfflineDatabase(url: file)
         try database.script("""
             PRAGMA auto_vacuum = FULL;
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value BLOB NOT NULL);
@@ -156,7 +157,7 @@ final class OfflineStore {
             FROM entries;
             """)
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                                               ofItemAtPath: directory.appending(path: "Library.sqlite").path())
+                                               ofItemAtPath: file.path(percentEncoded: false))
     }
 
     func checkpoint() throws -> OfflineCheckpoint? { try setting("checkpoint") }
@@ -434,18 +435,20 @@ final class OfflineStore {
 
     private func saveSummary(_ entry: Entry, visible: Bool, existingOnly: Bool = false) throws {
         let summary = try JSONEncoder().encode(entry)
+        let labelIDs = try entry.labels.map { try JSONEncoder().encode($0.compactMap(\.id)) }
+            .map(OfflineDatabase.Value.data) ?? .int(nil)
         if existingOnly {
             try database.run("UPDATE entries SET summary = ?, stamp = ?, visible = max(visible, ?) WHERE id = ?",
                              [.data(summary), .int(entry.timestamp), .bool(visible), .text(entry.id)])
         } else {
             try database.run("""
-                INSERT INTO entries(id, feed, stamp, link, visible, read, starred, revision, modified, summary)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO entries(id, feed, stamp, link, visible, read, starred, revision, modified, summary, label_ids)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET stamp = excluded.stamp, visible = max(entries.visible, excluded.visible),
-                    summary = excluded.summary
+                    summary = excluded.summary, label_ids = coalesce(entries.label_ids, excluded.label_ids)
                 """, [.text(entry.id), .text(entry.feedId), .int(entry.timestamp), .int(entry.linkNumber ?? 0),
                       .bool(visible), .bool(entry.read), .bool(entry.starred), .int(entry.stateRevision),
-                      .int(entry.modifiedAtMs), .data(summary)])
+                      .int(entry.modifiedAtMs), .data(summary), labelIDs])
         }
     }
 

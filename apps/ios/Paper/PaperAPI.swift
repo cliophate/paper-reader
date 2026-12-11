@@ -140,6 +140,7 @@ struct Entry: Codable, Identifiable {
     var linkNumber: Int64? = nil
     var stateRevision: Int64? = nil
     var modifiedAtMs: Int64? = nil
+    var labels: [Article.Label]? = nil
 
     var headline: String { displayTitle.flatMap { $0.isEmpty ? nil : $0 } ?? title }
     var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
@@ -148,6 +149,7 @@ struct Entry: Codable, Identifiable {
 struct Article: Codable {
     struct Label: Codable {
         let title: String
+        var id: Int? = nil
     }
 
     let summary: Entry
@@ -389,14 +391,18 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             return .unsupported
         }
         if response.statusCode == 304 { return .notModified }
-        // Older versions return a changes page without tombstones or the label catalog.
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           object["entries"] != nil,
-           ["reset", "deletedEntryIds", "labels", "cursorLinkNumber"].contains(where: { object[$0] == nil }) {
-            return .unsupported
-        }
         if response.mimeType == "text/html" { return .unsupported }
-        return .page(try decode(data), etag: response.value(forHTTPHeaderField: "ETag"))
+        do {
+            let page = try JSONDecoder().decode(ChangePage.self, from: data)
+            return .page(page, etag: response.value(forHTTPHeaderField: "ETag"))
+        } catch let DecodingError.keyNotFound(key, _) where [
+            "reset", "deletedEntryIds", "labels", "cursorLinkNumber", "labelIds"
+        ].contains(key.stringValue) {
+            // Older versions return changes without the deletion and label fields.
+            return .unsupported
+        } catch {
+            throw PaperError.invalidResponse
+        }
     }
 
     func offlineState(_ id: String) async throws -> OfflineState? {

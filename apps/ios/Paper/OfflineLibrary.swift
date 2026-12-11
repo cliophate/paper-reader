@@ -33,10 +33,12 @@ final class OfflineLibrary {
     @ObservationIgnored private var pathAvailable = true
     @ObservationIgnored private var activeWork: Task<Bool, Never>?
     @ObservationIgnored private var events: AsyncStream<Wake>.Continuation?
+    @ObservationIgnored private var networkWorker: UUID?
     @ObservationIgnored private var paused = false
+    @ObservationIgnored private var cleared = false
     @ObservationIgnored private var countsDirty = false
 
-    private enum Wake: Sendable { case path(Bool), edited, retry, timer }
+    private enum Wake: Sendable { case reconnected, edited, retry, timer }
 
     convenience init(api: PaperAPI) {
         self.init(directory: OfflineStore.directory(for: api))
@@ -85,6 +87,7 @@ final class OfflineLibrary {
 
     func clear() async {
         paused = true
+        cleared = true
         let work = activeWork
         work?.cancel()
         _ = await work?.value
@@ -125,8 +128,12 @@ final class OfflineLibrary {
 
     func canList(_ filter: StoryFilter) -> Bool {
         guard filter.query.isEmpty, hasLocalLists else { return false }
-        if case .view = filter.stream { return false }
-        return true
+        switch filter.stream {
+        case .view: return false
+        case .feed, .category:
+            return !isOnline || (try? entries(in: filter.stream, limit: 1).isEmpty) == false
+        case .all, .starred: return true
+        }
     }
 
     func entries(in stream: Stream, limit: Int) throws -> [Entry] {
@@ -164,8 +171,10 @@ final class OfflineLibrary {
     func disconnected() { isOnline = false }
 
     @discardableResult
-    func refresh(api: any OfflineTransport, expedite: Bool = false, onExpired: @escaping @MainActor () -> Void = {}) async -> Bool {
+    func refresh(api: any OfflineTransport, expedite: Bool = false, resumeDownloads: Bool = true,
+                 onExpired: @escaping @MainActor () -> Void = {}) async -> Bool {
         guard pathAvailable, !paused else { return false }
+        if resumeDownloads { cleared = false }
         if let activeWork { return await activeWork.value }
         let work = Task {
             await sync(api: api, expedite: expedite, onExpired: onExpired)
@@ -177,16 +186,40 @@ final class OfflineLibrary {
     }
 
     func syncWhileActive(api: PaperAPI, onExpired: @escaping @MainActor () -> Void) async {
+        let worker = UUID()
         let (stream, continuation) = AsyncStream<Wake>.makeStream()
+        networkWorker = worker
         events = continuation
         let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { path in continuation.yield(.path(path.status == .satisfied)) }
+        monitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            Task { @MainActor in
+                guard let self, self.networkWorker == worker else { return }
+                #if DEBUG && targetEnvironment(simulator)
+                if PaperAPI.simulatorFixtures != nil { return }
+                #endif
+                let restored = available && !self.pathAvailable
+                self.pathAvailable = available
+                if !available {
+                    self.disconnected()
+                    self.activeWork?.cancel()
+                } else if restored {
+                    self.isOnline = true
+                    continuation.yield(.reconnected)
+                }
+            }
+        }
         monitor.start(queue: DispatchQueue(label: "Paper offline connectivity"))
         var timer: Task<Void, Never>?
+        var delay = 2.0
         defer {
             monitor.cancel()
             timer?.cancel()
             continuation.finish()
+            if networkWorker == worker {
+                networkWorker = nil
+                events = nil
+            }
         }
 
         // Edits can already be waiting before the view starts its worker.
@@ -194,22 +227,7 @@ final class OfflineLibrary {
         for await event in stream {
             guard !Task.isCancelled else { return }
             var expedite = false
-            if case let .path(available) = event {
-                #if DEBUG && targetEnvironment(simulator)
-                if PaperAPI.simulatorFixtures != nil,
-                   ProcessInfo.processInfo.arguments.contains("--simulate-offline") { continue }
-                #endif
-                let restored = available && !pathAvailable
-                pathAvailable = available
-                if !available {
-                    disconnected()
-                    activeWork?.cancel()
-                    continue
-                }
-                guard restored else { continue }
-                isOnline = true
-                expedite = true
-            }
+            if case .reconnected = event { expedite = true }
             if case .retry = event {
                 do {
                     if let store {
@@ -226,11 +244,14 @@ final class OfflineLibrary {
             guard pathAvailable, !paused, supported == true else { continue }
             timer?.cancel()
             if expedite || pendingCount > 0 {
-                await refresh(api: api, expedite: expedite, onExpired: onExpired)
+                let refreshed = await refresh(api: api, expedite: expedite, resumeDownloads: false, onExpired: onExpired)
+                // A failed change pull can prevent replay from reaching the queue.
+                delay = refreshed ? 2 : min(120, delay * 2)
             }
             if let heads = try? store?.queueHeads(), let due = heads.compactMap(nextAttempt).min() {
+                let wait = max(delay, due.timeIntervalSinceNow)
                 timer = Task {
-                    do { try await Task.sleep(for: .seconds(max(2, due.timeIntervalSinceNow))) }
+                    do { try await Task.sleep(for: .seconds(wait)) }
                     catch { return }
                     continuation.yield(.timer)
                 }
@@ -250,6 +271,10 @@ final class OfflineLibrary {
         issue = nil
         defer { syncing = false }
         do {
+            if cleared {
+                try await replay(api, store: store, expedite: expedite)
+                return true
+            }
             if let savedNavigation { try store.saveNavigation(savedNavigation) }
             try await pull(api, store: store)
             isOnline = true

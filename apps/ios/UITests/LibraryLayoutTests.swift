@@ -55,7 +55,7 @@ final class LibraryLayoutTests: XCTestCase {
         app.launch()
         let harbor = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
         XCTAssertTrue(harbor.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.images["Offline"].exists || app.staticTexts["Offline"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["offline-indicator"].firstMatch.waitForExistence(timeout: 10))
         harbor.tap()
         let headline = app.webViews.firstMatch.staticTexts["A map of the harbor"]
         XCTAssertTrue(headline.waitForExistence(timeout: 90))

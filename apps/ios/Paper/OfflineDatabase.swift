@@ -48,7 +48,7 @@ final class OfflineDatabase {
 
     init(url: URL) throws {
         var handle: OpaquePointer?
-        let status = sqlite3_open_v2(url.path(), &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
+        let status = sqlite3_open_v2(url.path(percentEncoded: false), &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
         guard let handle, status == SQLITE_OK else {
             sqlite3_close(handle)
             throw StorageError()

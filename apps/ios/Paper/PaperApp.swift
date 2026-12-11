@@ -207,7 +207,7 @@ private struct PaperRoot: View {
                 UserDefaults.standard.removeObject(forKey: "readerTextSize")
                 UserDefaults.standard.removeObject(forKey: "offlineArticleCap")
                 if let directory = HighlightStore.simulatorQueueDirectory,
-                   FileManager.default.fileExists(atPath: directory.path()) {
+                   FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
                     try FileManager.default.removeItem(at: directory)
                 }
             }
@@ -393,6 +393,7 @@ final class LibraryModel {
             navigationError = nil
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled, self.api.token == api.token { onExpired() }
+            return
         } catch PaperError.unreachable {
             offline.disconnected()
             if navigation == nil, refreshID == id { navigationError = PaperError.unreachable.localizedDescription }
