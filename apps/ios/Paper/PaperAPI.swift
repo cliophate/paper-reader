@@ -371,6 +371,11 @@ struct PaperAPI: HighlightTransport {
             if path == "/api/entries/item", let body,
                let item = try? JSONDecoder().decode([String: String].self, from: body), let id = item["id"] {
                 suffix = ":\(id)"
+            } else if path == "/api/settings/reading", method == "PATCH", let body,
+                      let write = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let values = write["values"] as? [String: String], values.count == 1, let setting = values.keys.first,
+                      fixtures["PATCH \(path):\(setting)"] != nil {
+                suffix = ":\(setting)"
             } else if path == "/api/annotations", method == "GET",
                       let entryId = query.first(where: { $0.name == "entryId" })?.value {
                 suffix = ":\(entryId)"
@@ -378,14 +383,8 @@ struct PaperAPI: HighlightTransport {
                 suffix = ""
             }
             let key = method == "GET" ? path + suffix : "\(method) \(path)\(suffix)"
-            var fixture = fixtures[key] ?? fixtures[path + suffix]
+            let fixture = fixtures[key] ?? fixtures[path + suffix]
             let status = fixtures["\(key) status"].flatMap(Int.init) ?? 200
-            if path == "/api/annotations", method == "POST", status == 503, let body {
-                let post: HighlightCreate = try decode(body)
-                fixture = String(decoding: try JSONEncoder().encode([
-                    "error": "Fixture received POST with clientId \(post.clientId.uuidString)."
-                ]), as: UTF8.self)
-            }
             guard let fixture,
                   let response = HTTPURLResponse(url: url, statusCode: status,
                                                  httpVersion: nil, headerFields: nil) else {
