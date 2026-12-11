@@ -323,6 +323,7 @@ private struct PaperRoot: View {
 @Observable @MainActor
 final class LibraryModel {
     var api: PaperAPI
+    let readingSettings = ReadingSettings()
     private(set) var navigation: NavigationSnapshot?
     private(set) var navigationError: String?
     private var etag: String?

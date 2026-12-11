@@ -5,6 +5,7 @@ struct ArticleReader: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var showingAppearance = false
     @State private var narrowReader = true
     @State private var article: Article?
     @State private var issue: String?
@@ -15,7 +16,7 @@ struct ArticleReader: View {
     let api: PaperAPI
     let stories: StoryListModel
     let filter: StoryFilter
-    let preferences: ReadingPreferences
+    let settings: ReadingSettings
     let narrowWindow: Bool
     let focused: Bool
     let toggleFocus: () -> Void
@@ -36,7 +37,7 @@ struct ArticleReader: View {
                         .buttonStyle(.bordered)
                 }
             } else if let article {
-                ReaderWebView(article: article, preferences: preferences) { url in
+                ReaderWebView(article: article, settings: settings) { url in
                     link = BrowserLink(url: url)
                 } onError: {
                     issue = "Paper could not display this article."
@@ -61,6 +62,8 @@ struct ArticleReader: View {
             }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("Appearance", systemImage: "textformat.size") { showingAppearance = true }
+                    .accessibilityIdentifier("reader-appearance")
                 Button(focused ? "Exit Focus" : "Focus",
                        systemImage: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
                     toggleFocus()
@@ -81,6 +84,9 @@ struct ArticleReader: View {
         }
         .toolbarBackground(theme.readerBackground, for: .navigationBar)
         .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .sheet(isPresented: $showingAppearance) {
+            ReaderAppearance(settings: settings, api: api, onExpired: onExpired)
+        }
         .sheet(item: $link) { link in
             SafariSheet(url: link.url)
                 .ignoresSafeArea()

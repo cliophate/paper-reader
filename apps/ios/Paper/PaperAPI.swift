@@ -141,40 +141,6 @@ struct Entry: Decodable, Identifiable {
     var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
 }
 
-struct ReadingPreferences: Decodable {
-    private struct Setting: Decodable {
-        let value: String
-    }
-
-    private var values: [String: Setting] = [:]
-    static let defaults = ReadingPreferences()
-
-    var baseSize: CGFloat {
-        switch values["size"]?.value {
-        case "small": 17
-        case "large": 21
-        default: 19
-        }
-    }
-
-    /// Reader measure in ch, matching the web reader's narrow, standard and wide widths.
-    var measure: Int {
-        switch values["width"]?.value {
-        case "narrow": 60
-        case "wide": 78
-        default: 68
-        }
-    }
-
-    var lineHeight: Double {
-        switch values["spacing"]?.value {
-        case "compact": 1.55
-        case "spacious": 1.88
-        default: 1.72
-        }
-    }
-}
-
 struct Article: Decodable {
     struct Label: Decodable {
         let title: String
@@ -302,6 +268,22 @@ struct PaperAPI {
         return try decode(data)
     }
 
+    func writeReadingPreferences(_ write: ReadingPreferenceWrite) async throws -> ReadingPreferences {
+        let (data, response) = try await request("/api/settings/reading", method: "PATCH",
+                                                 body: JSONEncoder().encode(write), accepting: 409)
+        if response.statusCode == 409 {
+            struct Conflict: Decodable {
+                let error: String
+                let code: String?
+                let snapshot: ReadingPreferences?
+            }
+            let conflict = try? decode(data) as Conflict
+            throw ReadingPreferenceConflict(message: conflict?.error ?? "Shared reading preferences changed.",
+                                            code: conflict?.code, snapshot: conflict?.snapshot)
+        }
+        return try decode(data)
+    }
+
     func article(_ id: String) async throws -> Article {
         struct Body: Encodable {
             let id: String
@@ -327,7 +309,7 @@ struct PaperAPI {
     }
 
     private func post<Body: Encodable, Response: Decodable>(_ path: String, body: Body) async throws -> Response {
-        let (data, _) = try await request(path, body: JSONEncoder().encode(body))
+        let (data, _) = try await request(path, method: "POST", body: JSONEncoder().encode(body))
         return try decode(data)
     }
 
@@ -337,9 +319,11 @@ struct PaperAPI {
     }
 
     private func request(
-        _ path: String, query: [URLQueryItem] = [], etag: String? = nil, body: Data? = nil
+        _ path: String, query: [URLQueryItem] = [], etag: String? = nil,
+        method: String = "GET", body: Data? = nil, accepting: Int? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: try server.endpoint(path, query: query), timeoutInterval: 25)
+        request.httpMethod = method
         #if DEBUG && targetEnvironment(simulator)
         if let fixtures = Self.simulatorFixtures {
             let fixtureKey = if path == "/api/entries/item",
@@ -362,7 +346,6 @@ struct PaperAPI {
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         if let body {
-            request.httpMethod = "POST"
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
@@ -382,7 +365,7 @@ struct PaperAPI {
 
         guard let response = raw as? HTTPURLResponse else { throw PaperError.invalidResponse }
         let status = response.statusCode
-        if status == 304, etag != nil { return (data, response) }
+        if status == accepting || (status == 304 && etag != nil) { return (data, response) }
         if (300..<400).contains(status) { throw PaperError.redirect }
         guard (200..<300).contains(status) else {
             struct ErrorBody: Decodable {

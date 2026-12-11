@@ -5,7 +5,8 @@ struct ReaderWebView: UIViewRepresentable {
     @Environment(\.paperTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
     let article: Article
-    let preferences: ReadingPreferences
+    @AppStorage("readerTextSize") private var textSize = 19
+    let settings: ReadingSettings
     let openLink: (URL) -> Void
     let onError: () -> Void
 
@@ -34,30 +35,34 @@ struct ReaderWebView: UIViewRepresentable {
         coordinator.openLink = openLink
         coordinator.onError = onError
         let palette = UIColor(theme.readerBackground)
-        let fontSize = ReaderTemplate.fontSize(for: preferences.baseSize, typeSize: typeSize)
-        let lineHeight = preferences.lineHeight
-        let measure = preferences.measure
-        guard coordinator.palette != palette || coordinator.fontSize != fontSize ||
-              coordinator.lineHeight != lineHeight || coordinator.measure != measure else { return }
+        let typography = Typography(
+            size: ReaderTemplate.fontSize(for: CGFloat(min(32, max(14, textSize))), typeSize: typeSize),
+            font: settings.font, lineSpacing: settings.lineSpacing, column: settings.column
+        )
+        guard coordinator.palette != palette || coordinator.typography != typography else { return }
         coordinator.palette = palette
-        coordinator.fontSize = fontSize
-        coordinator.lineHeight = lineHeight
-        coordinator.measure = measure
+        coordinator.typography = typography
         view.backgroundColor = palette
         view.scrollView.backgroundColor = palette
         view.scrollView.indicatorStyle = theme.isDark ? .white : .black
         coordinator.render(
-            ReaderTemplate.render(article, theme: theme, fontSize: fontSize, lineHeight: lineHeight, measure: measure), in: view
+            ReaderTemplate.render(article, theme: theme, fontSize: typography.size, font: typography.font,
+                                  lineSpacing: typography.lineSpacing, column: typography.column), in: view
         )
+    }
+
+    struct Typography: Equatable {
+        let size: CGFloat
+        let font: ReaderFont
+        let lineSpacing: Int
+        let column: ReaderColumn
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler {
         var openLink: ((URL) -> Void)?
         var onError: (() -> Void)?
         var palette: UIColor?
-        var fontSize: CGFloat?
-        var lineHeight: Double?
-        var measure: Int?
+        var typography: Typography?
 
         private var documentURL: URL?
         private var document = Data()
@@ -126,21 +131,17 @@ struct ReaderWebView: UIViewRepresentable {
                 return
             }
 
-            let font: (name: String, ext: String, mime: String)
-            switch url {
-            case ReaderTemplate.literataURL: font = ("Literata", "ttf", "font/ttf")
-            case ReaderTemplate.literataItalicURL: font = ("Literata-Italic", "ttf", "font/ttf")
-            case ReaderTemplate.interURL: font = ("Inter-Regular", "otf", "font/otf")
-            default:
+            let file = url.lastPathComponent
+            guard url.absoluteString == "\(ReaderTemplate.origin)/\(file)", ReaderTemplate.fontFiles.contains(file) else {
                 task.didFailWithError(URLError(.resourceUnavailable))
                 return
             }
-            guard let resource = Bundle.main.url(forResource: font.name, withExtension: font.ext),
+            guard let resource = Bundle.main.url(forResource: file, withExtension: nil),
                   let data = try? Data(contentsOf: resource) else {
                 task.didFailWithError(URLError(.fileDoesNotExist))
                 return
             }
-            serve(data, mime: font.mime, encoding: nil, url: url, task: task)
+            serve(data, mime: "font/woff2", encoding: nil, url: url, task: task)
         }
 
         func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
