@@ -20,16 +20,17 @@ concurrency:
 
 jobs:
   ipa:
-    runs-on: macos-26-intel
+    runs-on: &macos-runner macos-26-intel
     timeout-minutes: 45
-    env:
+    env: &xcode-env
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
-    defaults:
+    defaults: &ios-defaults
       run:
         working-directory: apps/ios
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Generate the Xcode project
+      - &generate-project
+        name: Generate the Xcode project
         run: |
           xcodebuild -version
           generator="$RUNNER_TEMP/xcodegen.zip"
@@ -93,3 +94,77 @@ jobs:
           path: ${{ runner.temp }}/ipad-screenshots
           if-no-files-found: error
           retention-days: 14
+
+  testflight-credentials:
+    needs: ipa
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/ios-spike'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check TestFlight secrets
+        id: check
+        env:
+          TESTFLIGHT_READY: >-
+            ${{ secrets.APP_STORE_CONNECT_KEY_ID != '' &&
+                secrets.APP_STORE_CONNECT_ISSUER_ID != '' &&
+                secrets.APP_STORE_CONNECT_KEY != '' &&
+                secrets.APPLE_TEAM_ID != '' }}
+        run: |
+          if [[ "$TESTFLIGHT_READY" != "true" ]]; then
+            echo "::notice::Skipping TestFlight upload because one or more Apple secrets are missing."
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  testflight:
+    name: Upload to TestFlight
+    needs: testflight-credentials
+    if: needs.testflight-credentials.outputs.ready == 'true'
+    runs-on: *macos-runner
+    timeout-minutes: 30
+    env: *xcode-env
+    defaults: *ios-defaults
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *generate-project
+      - name: Sign, archive, and upload
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/paper-app-store-connect.p8"
+          printf '%s\n' "$APP_STORE_CONNECT_KEY" > "$key"
+          unset APP_STORE_CONNECT_KEY
+
+          # GitHub allows up to 50 reruns of each run.
+          build_number=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          archive="$RUNNER_TEMP/Paper.xcarchive"
+          signing_args=(
+            -allowProvisioningUpdates
+            -authenticationKeyPath "$key"
+            -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID"
+            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
+          )
+
+          xcodebuild archive -scheme Paper -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$archive" \
+            "${signing_args[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$build_number"
+
+          xcodebuild -exportArchive -archivePath "$archive" \
+            -exportOptionsPlist ExportOptions.plist -exportPath "$RUNNER_TEMP/testflight" \
+            "${signing_args[@]}"
+      - name: Remove the App Store Connect key
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: rm -f "$RUNNER_TEMP/paper-app-store-connect.p8"

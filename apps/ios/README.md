@@ -7,3 +7,18 @@ The [iPad app workflow](../../.github/workflows/ios.yml) generates the Xcode pro
 Follow the [SideStore setup guide](https://docs.sidestore.io/docs/installation/prerequisites) with a free Apple ID. The first setup needs a USB connection to a computer. Linux works with iloader and usbmuxd. Save `Paper.ipa` to Files on the iPad, connect LocalDevVPN, then open SideStore and tap **My Apps** > **+** to pick the file. SideStore signs the app for seven days. Tap its days counter in SideStore to refresh the signing before it expires.
 
 Open Paper and enter your server's HTTPS address. If your server uses a tailnet or another VPN, reconnect to it after installing Paper.
+
+## TestFlight
+
+Register the explicit bundle ID `io.github.cliophate.paper` in Apple Developer, then create an iOS app in App Store Connect with that bundle ID.
+
+In App Store Connect, open **Users and Access → Integrations → App Store Connect API**. Create a team key with the Admin role and download the `.p8` file. Add these repository secrets under **Settings → Secrets and variables → Actions** on GitHub.
+
+- `APP_STORE_CONNECT_KEY_ID` is the Key ID on the Team Keys page.
+- `APP_STORE_CONNECT_ISSUER_ID` is the Issuer ID on the same page.
+- `APP_STORE_CONNECT_KEY` is the full text of the downloaded `.p8` file.
+- `APPLE_TEAM_ID` is the Team ID under **Membership details** in Apple Developer.
+
+A push that changes the iPad app on `main` or `feat/ios-spike` queues an upload after tests pass. You can also rerun all jobs on an existing branch run after adding the secrets.
+
+Once Apple processes the build, open **TestFlight → Internal Testing** for the app in App Store Connect. Create a group, add the build, and invite your App Store Connect account. Accept the invite on your iPad and tap **Install** in TestFlight.
