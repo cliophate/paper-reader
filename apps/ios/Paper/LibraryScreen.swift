@@ -8,7 +8,7 @@ struct LibraryScreen: View {
     @State private var setInitialColumns = false
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var stories = StoryListModel()
-    @State private var preferences = ReadingPreferences.defaults
+    @Environment(\.scenePhase) private var scenePhase
     @State private var visibilityBeforeFocus: NavigationSplitViewVisibility?
 
     let model: LibraryModel
@@ -82,14 +82,17 @@ struct LibraryScreen: View {
         }
         .task(id: filter) { await stories.reset(to: filter, api: model.api, onExpired: onExpired) }
         .task { await refresh() }
-        .task {
-            do {
-                let loaded = try await model.api.readingPreferences()
-                if !Task.isCancelled { preferences = loaded }
-            } catch PaperError.expiredSignIn {
-                if !Task.isCancelled { onExpired() }
-            } catch {
-                // Older servers can omit shared reading settings.
+        .task(id: scenePhase) {
+            if scenePhase == .active { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                if model.highlights.hasPending {
+                    await model.highlights.sync(api: model.api, onExpired: onExpired)
+                }
+                do { try await Task.sleep(for: .seconds(30)) }
+                catch { return }
             }
         }
         .alert("Article update failed", isPresented: Binding(
@@ -215,7 +218,7 @@ struct LibraryScreen: View {
             if let entry = stories.selected {
                 ArticleReader(
                     entry: entry, api: model.api, stories: stories, filter: filter,
-                    preferences: preferences, narrowWindow: narrowWindow,
+                    settings: model.readingSettings, highlights: model.highlights, narrowWindow: narrowWindow,
                     focused: visibilityBeforeFocus != nil, toggleFocus: toggleFocus,
                     onExpired: onExpired, onUpdate: refresh
                 )

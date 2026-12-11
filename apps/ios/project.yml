@@ -14,6 +14,12 @@ targets:
         excludes:
           - Info.plist
           - PrivacyInfo.xcprivacy
+          - ReaderPassage.js
+          - ReaderHighlights.js
+      - path: Paper/ReaderPassage.js
+        buildPhase: resources
+      - path: Paper/ReaderHighlights.js
+        buildPhase: resources
       - path: Paper/PrivacyInfo.xcprivacy
         buildPhase: resources
     settings:

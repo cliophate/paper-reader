@@ -183,6 +183,11 @@ private struct PaperRoot: View {
             if PaperAPI.simulatorFixtures != nil,
                ProcessInfo.processInfo.arguments.contains("--clear-test-session") {
                 try SessionKeychain.remove()
+                UserDefaults.standard.removeObject(forKey: "readerTextSize")
+                if let directory = HighlightStore.simulatorQueueDirectory,
+                   FileManager.default.fileExists(atPath: directory.path()) {
+                    try FileManager.default.removeItem(at: directory)
+                }
             }
             #endif
             guard let saved = try SessionKeychain.load() else {
@@ -323,6 +328,8 @@ private struct PaperRoot: View {
 @Observable @MainActor
 final class LibraryModel {
     var api: PaperAPI
+    let readingSettings = ReadingSettings()
+    let highlights: HighlightStore
     private(set) var navigation: NavigationSnapshot?
     private(set) var navigationError: String?
     private var etag: String?
@@ -330,6 +337,7 @@ final class LibraryModel {
 
     init(api: PaperAPI) {
         self.api = api
+        highlights = HighlightStore(server: api.server)
     }
 
     func refresh(onExpired: @MainActor () -> Void) async {

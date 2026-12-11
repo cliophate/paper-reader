@@ -141,40 +141,6 @@ struct Entry: Decodable, Identifiable {
     var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
 }
 
-struct ReadingPreferences: Decodable {
-    private struct Setting: Decodable {
-        let value: String
-    }
-
-    private var values: [String: Setting] = [:]
-    static let defaults = ReadingPreferences()
-
-    var baseSize: CGFloat {
-        switch values["size"]?.value {
-        case "small": 17
-        case "large": 21
-        default: 19
-        }
-    }
-
-    /// Reader measure in ch, matching the web reader's narrow, standard and wide widths.
-    var measure: Int {
-        switch values["width"]?.value {
-        case "narrow": 60
-        case "wide": 78
-        default: 68
-        }
-    }
-
-    var lineHeight: Double {
-        switch values["spacing"]?.value {
-        case "compact": 1.55
-        case "spacious": 1.88
-        default: 1.72
-        }
-    }
-}
-
 struct Article: Decodable {
     struct Label: Decodable {
         let title: String
@@ -184,6 +150,7 @@ struct Article: Decodable {
     let author: String
     let url: String
     let contentHtml: String
+    let fullText: Bool
     let labels: [Label]
 
     var originalURL: URL? { URL(string: url, encodingInvalidCharacters: false)?.readerLink }
@@ -194,11 +161,12 @@ struct Article: Decodable {
         author = try fields.decode(String.self, forKey: .author)
         url = try fields.decode(String.self, forKey: .url)
         contentHtml = try fields.decode(String.self, forKey: .contentHtml)
+        fullText = try fields.decodeIfPresent(Bool.self, forKey: .fullText) ?? false
         labels = try fields.decodeIfPresent([Label].self, forKey: .labels) ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
-        case author, url, contentHtml, labels
+        case author, url, contentHtml, fullText, labels
     }
 }
 
@@ -246,7 +214,7 @@ enum ArticleOperation: String, Encodable {
     case read, unread, star, unstar
 }
 
-struct PaperAPI {
+struct PaperAPI: HighlightTransport {
     enum NavigationResult {
         case updated(NavigationSnapshot, etag: String?)
         case notModified
@@ -302,6 +270,61 @@ struct PaperAPI {
         return try decode(data)
     }
 
+    func writeReadingPreferences(_ write: ReadingPreferenceWrite) async throws -> ReadingPreferences {
+        let (data, response) = try await request("/api/settings/reading", method: "PATCH",
+                                                 body: JSONEncoder().encode(write), accepting: 409)
+        if response.statusCode == 409 {
+            struct Conflict: Decodable {
+                let error: String
+                let code: String?
+                let snapshot: ReadingPreferences?
+            }
+            let conflict = try? decode(data) as Conflict
+            throw ReadingPreferenceConflict(message: conflict?.error ?? "Shared reading preferences changed.",
+                                            code: conflict?.code, snapshot: conflict?.snapshot)
+        }
+        return try decode(data)
+    }
+
+    func annotations(_ entryId: String) async throws -> [Annotation] {
+        struct Page: Decodable {
+            let items: [Annotation]
+            let next: Int?
+        }
+        var items: [Annotation] = []
+        var before: Int?
+        repeat {
+            var query = [URLQueryItem(name: "entryId", value: entryId)]
+            if let before { query.append(URLQueryItem(name: "before", value: String(before))) }
+            let (data, _) = try await request("/api/annotations", query: query)
+            let page: Page = try decode(data)
+            if let cursor = page.next, cursor <= 0 || cursor >= (before ?? Int.max) {
+                throw PaperError.invalidResponse
+            }
+            items.append(contentsOf: page.items.filter { $0.entryId == entryId })
+            before = page.next
+        } while before != nil
+        return items
+    }
+
+    func createHighlight(_ create: HighlightCreate) async throws -> HighlightReceipt {
+        let (data, response) = try await request("/api/annotations", method: "POST", body: JSONEncoder().encode(create))
+        guard response.statusCode == 200 || response.statusCode == 201 else { throw PaperError.invalidResponse }
+        let receipt: HighlightReceipt = try decode(data)
+        guard receipt.id > 0 else { throw PaperError.invalidResponse }
+        return receipt
+    }
+
+    func deleteHighlight(id: Int, revision: Int) async throws {
+        do {
+            let query = [URLQueryItem(name: "revision", value: String(revision))]
+            _ = try await request("/api/annotations/\(id)", query: query, method: "DELETE")
+        } catch let PaperError.server(status, message) where status == 404 && message == "Annotation not found." {
+            // A retry can follow a delete whose response was lost.
+            return
+        }
+    }
+
     func article(_ id: String) async throws -> Article {
         struct Body: Encodable {
             let id: String
@@ -327,7 +350,7 @@ struct PaperAPI {
     }
 
     private func post<Body: Encodable, Response: Decodable>(_ path: String, body: Body) async throws -> Response {
-        let (data, _) = try await request(path, body: JSONEncoder().encode(body))
+        let (data, _) = try await request(path, method: "POST", body: JSONEncoder().encode(body))
         return try decode(data)
     }
 
@@ -337,32 +360,44 @@ struct PaperAPI {
     }
 
     private func request(
-        _ path: String, query: [URLQueryItem] = [], etag: String? = nil, body: Data? = nil
+        _ path: String, query: [URLQueryItem] = [], etag: String? = nil,
+        method: String = "GET", body: Data? = nil, accepting: Int? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: try server.endpoint(path, query: query), timeoutInterval: 25)
+        request.httpMethod = method
         #if DEBUG && targetEnvironment(simulator)
-        if let fixtures = Self.simulatorFixtures {
-            let fixtureKey = if path == "/api/entries/item",
-                                let body,
-                                let request = try? JSONDecoder().decode([String: String].self, from: body),
-                                let id = request["id"] {
-                "\(path):\(id)"
+        if let fixtures = Self.simulatorFixtures, let url = request.url {
+            let suffix: String
+            if path == "/api/entries/item", let body,
+               let item = try? JSONDecoder().decode([String: String].self, from: body), let id = item["id"] {
+                suffix = ":\(id)"
+            } else if path == "/api/annotations", method == "GET",
+                      let entryId = query.first(where: { $0.name == "entryId" })?.value {
+                suffix = ":\(entryId)"
             } else {
-                path
+                suffix = ""
             }
-            guard let fixture = fixtures[fixtureKey],
-                  let url = request.url,
-                  let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            let key = method == "GET" ? path + suffix : "\(method) \(path)\(suffix)"
+            var fixture = fixtures[key] ?? fixtures[path + suffix]
+            let status = fixtures["\(key) status"].flatMap(Int.init) ?? 200
+            if path == "/api/annotations", method == "POST", status == 503, let body {
+                let post: HighlightCreate = try decode(body)
+                fixture = String(decoding: try JSONEncoder().encode([
+                    "error": "Fixture received POST with clientId \(post.clientId.uuidString)."
+                ]), as: UTF8.self)
+            }
+            guard let fixture,
+                  let response = HTTPURLResponse(url: url, statusCode: status,
+                                                 httpVersion: nil, headerFields: nil) else {
                 throw PaperError.invalidResponse
             }
-            return (Data(fixture.utf8), response)
+            return try checkedResponse(Data(fixture.utf8), response, etag: etag, accepting: accepting)
         }
         #endif
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         if let body {
-            request.httpMethod = "POST"
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
@@ -381,8 +416,14 @@ struct PaperAPI {
         }
 
         guard let response = raw as? HTTPURLResponse else { throw PaperError.invalidResponse }
+        return try checkedResponse(data, response, etag: etag, accepting: accepting)
+    }
+
+    private func checkedResponse(
+        _ data: Data, _ response: HTTPURLResponse, etag: String?, accepting: Int?
+    ) throws -> (Data, HTTPURLResponse) {
         let status = response.statusCode
-        if status == 304, etag != nil { return (data, response) }
+        if status == accepting || (status == 304 && etag != nil) { return (data, response) }
         if (300..<400).contains(status) { throw PaperError.redirect }
         guard (200..<300).contains(status) else {
             struct ErrorBody: Decodable {

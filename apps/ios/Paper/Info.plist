@@ -46,6 +46,12 @@
 		<string>Inter-SemiBold.otf</string>
 		<string>Inter-Bold.otf</string>
 		<string>Literata.ttf</string>
+		<string>PaperFontPreview-alegreya.ttf</string>
+		<string>PaperFontPreview-atkinson-hyperlegible-next.ttf</string>
+		<string>PaperFontPreview-newsreader.ttf</string>
+		<string>PaperFontPreview-Accessible.otf</string>
+		<string>PaperFontPreview-source-sans-3.ttf</string>
+		<string>PaperFontPreview-source-serif-4.ttf</string>
 	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>

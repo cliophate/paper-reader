@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import XCTest
+import UIKit
 @testable import Paper
 
 final class PaperTests: XCTestCase {
@@ -117,7 +118,7 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(html.contains("Alex&#39;s &amp; Jo"))
         XCTAssertTrue(html.contains("?a=1&amp;b=2"))
         XCTAssertTrue(html.contains("<li>&lt;Charts&gt;</li>"))
-        XCTAssertTrue(html.contains("<article><p>Synthetic article</p></article>"))
+        XCTAssertTrue(html.contains("<article data-passage-body=\"feed\"><p>Synthetic article</p></article>"))
     }
 
     @MainActor
@@ -145,28 +146,74 @@ final class PaperTests: XCTestCase {
     func testReaderTypographyScalesAndUsesSharedPreferences() throws {
         struct Item: Decodable { let entry: Article }
         let article: Item = try fixture("article-harbor")
-        let defaults = ReadingPreferences.defaults
-        let standard = ReaderTemplate.fontSize(for: defaults.baseSize, typeSize: .large)
-        let larger = ReaderTemplate.fontSize(for: defaults.baseSize, typeSize: .accessibility2)
+        let standard = ReaderTemplate.fontSize(for: 19, typeSize: .large)
+        let larger = ReaderTemplate.fontSize(for: 19, typeSize: .accessibility2)
         XCTAssertEqual(standard, 19, accuracy: 0.01)
         XCTAssertGreaterThan(larger, standard)
-        XCTAssertEqual(defaults.lineHeight, 1.72)
+        XCTAssertEqual(ReaderColumn.allCases.map(\.pixels), [600, 680, 760, 880])
 
-        let preferences = try JSONDecoder().decode(ReadingPreferences.self, from: Data(
-            #"{"values":{"size":{"value":"large"},"spacing":{"value":"spacious"},"width":{"value":"narrow"},"font":{"value":"source"}}}"#.utf8
-        ))
-        XCTAssertEqual(preferences.baseSize, 21)
-        XCTAssertEqual(preferences.measure, 60)
-        XCTAssertTrue(ReaderTemplate.render(article.entry, theme: .light, measure: preferences.measure).contains("max-width: 60ch;"))
-        let html = ReaderTemplate.render(article.entry, theme: .black, fontSize: larger, lineHeight: preferences.lineHeight)
-        XCTAssertTrue(html.contains("font-size: \(larger)px;"))
-        XCTAssertTrue(html.contains("font: 1rem/1.88 Literata, Georgia, serif;"))
-        XCTAssertTrue(html.contains("@font-face { font-family: Literata; src: url('paper-reader://local/Literata-Italic.ttf'); font-style: italic;"))
+        let html = ReaderTemplate.render(article.entry, theme: .black, fontSize: larger, font: .alegreya,
+                                         lineSpacing: 19, column: .extraLarge)
+        XCTAssertTrue(html.contains("font-size: \(larger + 1)px;"))
+        XCTAssertTrue(html.contains("font: 1rem/1.9 'Alegreya Variable', Georgia, serif;"))
+        XCTAssertTrue(html.contains("font-variant-numeric: lining-nums;"))
+        XCTAssertTrue(html.contains("width: min(880px, calc(100% - var(--reader-gutters)));"))
+        XCTAssertTrue(html.contains("--reader-gutters: 40px;"))
         XCTAssertTrue(html.contains("font-synthesis: none;"))
         XCTAssertTrue(html.contains("header h1 { font-size: clamp(1.47rem"))
         XCTAssertTrue(html.contains("article :is(h1, h2) { font-size: 1.25em; }"))
         XCTAssertTrue(html.contains("article h3 { font-size: 1.1em; }"))
         XCTAssertTrue(html.contains("article :is(h4, h5, h6) { font-size: 1em; }"))
+    }
+
+    func testReadingPreferenceMappingAndWrite() throws {
+        let data = Data("""
+        {"storeId":"0123456789abcdef0123456789abcdef","revision":5,"generation":2,"values":{
+          "spacing":{"value":"spacious","revision":1,"token":"old-spacing"},
+          "width":{"value":"narrow","revision":2,"token":"old-width"},
+          "columnWidth":{"value":"small","revision":2,"token":"old-width"},
+          "font":{"value":"source","revision":5,"token":"old-font"}
+        }}
+        """.utf8)
+        let preferences = try JSONDecoder().decode(ReadingPreferences.self, from: data)
+        XCTAssertEqual(preferences.value(.lineHeight), "1.9")
+        XCTAssertEqual(preferences.value(.columnWidth), "small")
+        XCTAssertEqual(preferences.value(.font), "source")
+        XCTAssertEqual(ReadingPreferences().value(.lineHeight), "1.7")
+        XCTAssertEqual(ReadingPreferences().value(.columnWidth), "large")
+        XCTAssertEqual(ReadingPreferences().value(.font), "literata")
+        XCTAssertEqual(ReadingPreferences.lineHeightValue(20), "2.0")
+
+        let token = try XCTUnwrap(preferences.setting(.lineHeight)?.token)
+        let edit = ReadingPreferenceWrite(snapshot: preferences, device: "device", writer: "writer",
+                                          sequence: 3, base: ["lineHeight": token], values: ["lineHeight": "2.0"])
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(edit)) as? [String: Any])
+        XCTAssertEqual(body["storeId"] as? String, preferences.storeId)
+        XCTAssertEqual(body["knownRevision"] as? Int, 5)
+        XCTAssertEqual(body["generation"] as? Int, 2)
+        XCTAssertEqual(body["sequence"] as? Int, 3)
+        XCTAssertEqual(body["action"] as? String, "edit")
+        XCTAssertEqual(body["base"] as? [String: String], ["lineHeight": "old-spacing"])
+        XCTAssertEqual(body["values"] as? [String: String], ["lineHeight": "2.0"])
+    }
+
+    @MainActor
+    func testReaderFontFacesAndBundleResources() {
+        let css = ReaderTemplate.fontFaces
+        for font in ReaderFont.allCases {
+            let family = String(font.cssFamily.split(separator: ",")[0])
+            let faces = css.components(separatedBy: "@font-face").filter { $0.contains("font-family: \(family);") }
+            XCTAssertTrue(faces.contains { $0.contains("font-style: normal") }, font.title)
+            XCTAssertTrue(faces.contains { $0.contains("font-style: italic") }, font.title)
+            XCTAssertNotNil(UIFont(name: font.previewPostScriptName, size: 17), font.title)
+        }
+        XCTAssertFalse(ReaderTemplate.fontFiles.isEmpty)
+        for file in ReaderTemplate.fontFiles {
+            XCTAssertNotNil(Bundle.main.url(forResource: file, withExtension: nil), file)
+        }
+        XCTAssertFalse(css.contains("cyrillic"))
+        XCTAssertTrue(css.contains("InterVariable-Italic-latin-ext.woff2"))
+        XCTAssertTrue(css.contains("literata-latin-ext-wght-italic.woff2"))
     }
 
     private func fixture<T: Decodable>(_ name: String) throws -> T {

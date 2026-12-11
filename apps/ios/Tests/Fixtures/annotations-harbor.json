@@ -1,0 +1,24 @@
+{
+  "items": [
+    {
+      "id": 42,
+      "entryId": "synthetic-entry-12",
+      "parentId": null,
+      "revision": 1,
+      "anchor": {
+        "body": "feed",
+        "position": {
+          "start": 104,
+          "end": 114
+        },
+        "quote": {
+          "exact": "same chart",
+          "prefix": " pairs depth soundings with public records and puts both on the ",
+          "suffix": ".\nReading the chart\nWalk the west pier at low tide to see the ol"
+        }
+      }
+    }
+  ],
+  "parents": {},
+  "next": null
+}

@@ -5,9 +5,12 @@ import UIKit
 enum ReaderTemplate {
     static let scheme = "paper-reader"
     static let origin = "\(scheme)://local"
-    static let literataURL = URL(string: "\(origin)/Literata.ttf")!
-    static let literataItalicURL = URL(string: "\(origin)/Literata-Italic.ttf")!
-    static let interURL = URL(string: "\(origin)/Inter-Regular.otf")!
+    static let fontFaces = Bundle.main.url(forResource: "ReaderFonts", withExtension: "css")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+
+    static let fontFiles = Set(
+        fontFaces.components(separatedBy: "url(\(origin)/").dropFirst().compactMap { $0.split(separator: ")").first.map(String.init) }
+    )
 
     static func fontSize(for baseSize: CGFloat, typeSize: DynamicTypeSize) -> CGFloat {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
@@ -15,7 +18,8 @@ enum ReaderTemplate {
     }
 
     static func render(
-        _ article: Article, theme: PaperTheme, fontSize: CGFloat = 19, lineHeight: Double = 1.72, measure: Int = 68
+        _ article: Article, theme: PaperTheme, fontSize: CGFloat = 19, font: ReaderFont = .literata,
+        lineSpacing: Int = 17, column: ReaderColumn = .large
     ) -> String {
         let entry = article.summary
         let nonce = UUID().uuidString
@@ -30,6 +34,8 @@ enum ReaderTemplate {
         let labels = chips.isEmpty ? "" : "<ul class=\"labels\" aria-label=\"Article labels\">\(chips)</ul>"
         let body = article.contentHtml.isEmpty ? "<p>\(escape(entry.excerpt))</p>" : article.contentHtml
 
+        let passageBody = article.contentHtml.isEmpty ? "" : " data-passage-body=\"\(article.fullText ? "full" : "feed")\""
+
         return """
         <!doctype html>
         <html lang="en">
@@ -41,9 +47,7 @@ enum ReaderTemplate {
           <title>\(escape(entry.headline))</title>
           \(base)
           <style nonce="\(nonce)">
-            @font-face { font-family: Literata; src: url('\(literataURL.absoluteString)'); font-weight: 100 900; }
-            @font-face { font-family: Literata; src: url('\(literataItalicURL.absoluteString)'); font-style: italic; font-weight: 100 900; }
-            @font-face { font-family: Inter; src: url('\(interURL.absoluteString)'); }
+            \(fontFaces)
             :root {
               color-scheme: \(theme.isDark ? "dark" : "light");
               --paper: \(hex(theme.readerBackground));
@@ -53,28 +57,35 @@ enum ReaderTemplate {
               --rule: \(hex(theme.line));
               --signal: \(hex(theme.signal));
               --body-ink: \(theme.isDark ? "color-mix(in srgb, var(--ink) 92%, var(--muted))" : "var(--ink)");
-              font-size: \(fontSize)px;
+              font-size: \(fontSize + CGFloat(font.sizeAdjustment))px;
               font-synthesis: none;
               -webkit-text-size-adjust: 100%;
             }
             html { background: var(--paper); color: var(--ink); }
             body { margin: 0; }
             main {
-              box-sizing: content-box;
               margin-inline: auto;
-              max-width: \(measure)ch;
-              padding: clamp(24px, 5vw, 56px) clamp(20px, 5vw, 56px) 64px;
+              width: min(\(column.pixels)px, calc(100% - var(--reader-gutters)));
+              padding: clamp(24px, 5vw, 56px) 0 64px;
               overflow-wrap: anywhere;
-              font: 1rem/\(lineHeight) Literata, Georgia, serif;
+              font: 1rem/\(ReadingPreferences.lineHeightValue(lineSpacing)) \(font.cssFamily);
+              font-variant-numeric: \(font == .alegreya ? "lining-nums" : "normal");
+              --reader-gutters: 72px;
             }
+            @media (max-width: 1180px) { main { --reader-gutters: 48px; } }
+            @media (max-width: 1040px) { main { --reader-gutters: 40px; } }
             header { padding-bottom: 20px; margin-bottom: 24px; border-bottom: 1px solid var(--rule); }
             header h1 { font-size: clamp(1.47rem, calc(5.2vw * \(fontSize / 19)), 2.21rem); line-height: 1.17; letter-spacing: -.025em; margin: 8px 0 12px; }
-            .feed, .metadata, .labels { font: max(13px, .68rem)/1.5 Inter, system-ui, sans-serif; color: var(--muted); }
+            .feed, .metadata, .labels { font: max(13px, .68rem)/1.5 'Inter Variable', system-ui, sans-serif; color: var(--muted); }
             .feed { margin: 0; }
             .metadata, .labels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
             .labels { list-style: none; padding: 0; margin-top: 12px; gap: 6px; }
             .labels li { background: var(--soft); border: 1px solid var(--rule); border-radius: 1em; padding: 2px 9px; }
             article { color: var(--body-ink); }
+            ::highlight(paper-passages) {
+              background-color: \(theme.isDark ? "#6b5126" : "#edd182");
+              color: \(theme.isDark ? "#fff5db" : "#232019");
+            }
             article p { margin: 0 0 1em; }
             article :is(h1, h2, h3, h4, h5, h6) {
               color: var(--ink);
@@ -108,7 +119,7 @@ enum ReaderTemplate {
               <p class="metadata">\(metadata)</p>
               \(labels)
             </header>
-            <article>\(body)</article>
+            <article\(passageBody)>\(body)</article>
           </main>
         </body>
         </html>
