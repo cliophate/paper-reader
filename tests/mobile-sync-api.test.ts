@@ -12,6 +12,7 @@ import { DATABASE_VERSION } from '../src/server/auth-schema'
 import { PaperDatabase } from '../src/server/db'
 import { ingestFeed } from '../src/server/feed-ingestion'
 import { openCoordinatedStorage } from '../src/server/storage-bootstrap'
+import { retainedDeletions } from '../src/server/native-sync'
 
 const media = 'https://example.test/episode.mp3'
 const fixtureTime = Date.now() - 10_000
@@ -507,12 +508,12 @@ it('requests a fresh library when the deletion window no longer covers the curso
     const sql = db.greaderDatabase
     // Fill the journal up to its boundary, then exercise pruning through an article deletion.
     const since = Date.now() - 100
-    sql.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096)
+    sql.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${retainedDeletions})
       INSERT INTO sync_deletions(entry_id, sequence, modified_ms) SELECT 'old-'||i, i, ? FROM n`).run(since)
     sql.prepare('DELETE FROM entries WHERE id = ?').run(entryChanges[2].id)
     const changes = await json(request('/api/sync/changes?since=' + since))
     expect(changes.reset).toBe(true)
-    expect(sql.prepare('SELECT count(*) AS n FROM sync_deletions').get()?.n).toBe(4096)
+    expect(sql.prepare('SELECT count(*) AS n FROM sync_deletions').get()?.n).toBe(retainedDeletions)
     expect((await json(request('/api/sync/changes?since=' + changes.serverTimeMs))).reset).toBe(false)
   } finally { db.close() }
 })

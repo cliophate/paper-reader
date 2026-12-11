@@ -385,7 +385,7 @@ app.get('/api/status', (_request, response) => response.json({
     retention: true,
     feedChecks: !!standalone,
     articleLabels: !!standalone,
-    saveLibraryUrl: !!standalone && database.auth.enabled(),
+    saveLibraryUrl: !!standalone,
     readerApi: readerAuth.enabled(),
   },
   publicUrl: process.env.PUBLIC_URL ? new URL(config.publicUrl).origin : '',
@@ -1314,7 +1314,6 @@ app.post('/api/settings/connections/test-save/:destination', asyncRoute(async (r
 }))
 
 app.post('/api/save/library', (request, response) => {
-  if (!database.auth.enabled()) return response.status(401).json({ error: 'Enable owner login to save links.' })
   if (!standalone) return response.status(422).json({ error: 'Saving links requires a standalone library.' })
   const { id, created } = saveLibraryUrl(database, backend.identity.id, request.body ?? {})
   if (created) standalone.state.invalidate()

@@ -2,7 +2,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { NATIVE_SYNC_VERSION } from './auth-schema.js'
 import { transaction } from './transaction.js'
 
-const retainedDeletions = 4096
+// Tombstones are small. Keep enough to cover a large retention purge without forcing resyncs.
+export const retainedDeletions = 100_000
 
 export function migrateNativeSync(db: DatabaseSync, upgrading: boolean) {
   transaction(db, () => {
