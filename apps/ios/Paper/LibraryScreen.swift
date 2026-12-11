@@ -85,6 +85,16 @@ struct LibraryScreen: View {
         .task(id: scenePhase) {
             if scenePhase == .active { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
         }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                if model.highlights.hasPending {
+                    await model.highlights.sync(api: model.api, onExpired: onExpired)
+                }
+                do { try await Task.sleep(for: .seconds(30)) }
+                catch { return }
+            }
+        }
         .alert("Article update failed", isPresented: Binding(
             get: { stories.actionIssue != nil },
             set: { if !$0 { stories.actionIssue = nil } }
@@ -208,7 +218,7 @@ struct LibraryScreen: View {
             if let entry = stories.selected {
                 ArticleReader(
                     entry: entry, api: model.api, stories: stories, filter: filter,
-                    settings: model.readingSettings, narrowWindow: narrowWindow,
+                    settings: model.readingSettings, highlights: model.highlights, narrowWindow: narrowWindow,
                     focused: visibilityBeforeFocus != nil, toggleFocus: toggleFocus,
                     onExpired: onExpired, onUpdate: refresh
                 )

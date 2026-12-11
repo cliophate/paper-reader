@@ -34,6 +34,8 @@ enum ReaderTemplate {
         let labels = chips.isEmpty ? "" : "<ul class=\"labels\" aria-label=\"Article labels\">\(chips)</ul>"
         let body = article.contentHtml.isEmpty ? "<p>\(escape(entry.excerpt))</p>" : article.contentHtml
 
+        let passageBody = article.contentHtml.isEmpty ? "" : " data-passage-body=\"\(article.fullText ? "full" : "feed")\""
+
         return """
         <!doctype html>
         <html lang="en">
@@ -80,6 +82,10 @@ enum ReaderTemplate {
             .labels { list-style: none; padding: 0; margin-top: 12px; gap: 6px; }
             .labels li { background: var(--soft); border: 1px solid var(--rule); border-radius: 1em; padding: 2px 9px; }
             article { color: var(--body-ink); }
+            ::highlight(paper-passages) {
+              background-color: \(theme.isDark ? "#6b5126" : "#edd182");
+              color: \(theme.isDark ? "#fff5db" : "#232019");
+            }
             article p { margin: 0 0 1em; }
             article :is(h1, h2, h3, h4, h5, h6) {
               color: var(--ink);
@@ -113,7 +119,7 @@ enum ReaderTemplate {
               <p class="metadata">\(metadata)</p>
               \(labels)
             </header>
-            <article>\(body)</article>
+            <article\(passageBody)>\(body)</article>
           </main>
         </body>
         </html>

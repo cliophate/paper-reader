@@ -150,6 +150,7 @@ struct Article: Decodable {
     let author: String
     let url: String
     let contentHtml: String
+    let fullText: Bool
     let labels: [Label]
 
     var originalURL: URL? { URL(string: url, encodingInvalidCharacters: false)?.readerLink }
@@ -160,11 +161,12 @@ struct Article: Decodable {
         author = try fields.decode(String.self, forKey: .author)
         url = try fields.decode(String.self, forKey: .url)
         contentHtml = try fields.decode(String.self, forKey: .contentHtml)
+        fullText = try fields.decodeIfPresent(Bool.self, forKey: .fullText) ?? false
         labels = try fields.decodeIfPresent([Label].self, forKey: .labels) ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
-        case author, url, contentHtml, labels
+        case author, url, contentHtml, fullText, labels
     }
 }
 
@@ -212,7 +214,7 @@ enum ArticleOperation: String, Encodable {
     case read, unread, star, unstar
 }
 
-struct PaperAPI {
+struct PaperAPI: HighlightTransport {
     enum NavigationResult {
         case updated(NavigationSnapshot, etag: String?)
         case notModified
@@ -282,6 +284,45 @@ struct PaperAPI {
                                             code: conflict?.code, snapshot: conflict?.snapshot)
         }
         return try decode(data)
+    }
+
+    func annotations(_ entryId: String) async throws -> [Annotation] {
+        struct Page: Decodable {
+            let items: [Annotation]
+            let next: Int?
+        }
+        var items: [Annotation] = []
+        var before: Int?
+        repeat {
+            var query = [URLQueryItem(name: "entryId", value: entryId)]
+            if let before { query.append(URLQueryItem(name: "before", value: String(before))) }
+            let (data, _) = try await request("/api/annotations", query: query)
+            let page: Page = try decode(data)
+            if let cursor = page.next, cursor <= 0 || cursor >= (before ?? Int.max) {
+                throw PaperError.invalidResponse
+            }
+            items.append(contentsOf: page.items.filter { $0.entryId == entryId })
+            before = page.next
+        } while before != nil
+        return items
+    }
+
+    func createHighlight(_ create: HighlightCreate) async throws -> HighlightReceipt {
+        let (data, response) = try await request("/api/annotations", method: "POST", body: JSONEncoder().encode(create))
+        guard response.statusCode == 200 || response.statusCode == 201 else { throw PaperError.invalidResponse }
+        let receipt: HighlightReceipt = try decode(data)
+        guard receipt.id > 0 else { throw PaperError.invalidResponse }
+        return receipt
+    }
+
+    func deleteHighlight(id: Int, revision: Int) async throws {
+        do {
+            let query = [URLQueryItem(name: "revision", value: String(revision))]
+            _ = try await request("/api/annotations/\(id)", query: query, method: "DELETE")
+        } catch let PaperError.server(status, message) where status == 404 && message == "Annotation not found." {
+            // A retry can follow a delete whose response was lost.
+            return
+        }
     }
 
     func article(_ id: String) async throws -> Article {

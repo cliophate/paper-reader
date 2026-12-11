@@ -5,6 +5,11 @@ struct ArticleReader: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var highlightingIssue: String?
+    @State private var removeWithNotes: String?
+    @State private var confirmingCancel = false
+    @State private var readerTestState = ""
     @State private var showingAppearance = false
     @State private var narrowReader = true
     @State private var article: Article?
@@ -17,6 +22,7 @@ struct ArticleReader: View {
     let stories: StoryListModel
     let filter: StoryFilter
     let settings: ReadingSettings
+    let highlights: HighlightStore
     let narrowWindow: Bool
     let focused: Bool
     let toggleFocus: () -> Void
@@ -37,11 +43,13 @@ struct ArticleReader: View {
                         .buttonStyle(.bordered)
                 }
             } else if let article {
-                ReaderWebView(article: article, settings: settings) { url in
-                    link = BrowserLink(url: url)
-                } onError: {
-                    issue = "Paper could not display this article."
-                }
+                ReaderWebView(
+                    article: article, settings: settings, highlights: highlights.highlights(for: entry.id),
+                    addHighlight: addHighlight, removeHighlight: requestRemoval,
+                    highlightError: { highlightingIssue = $0 }, onTestState: { readerTestState = $0 },
+                    openLink: { link = BrowserLink(url: $0) },
+                    onError: { issue = "Paper could not display this article." }
+                )
                 .id(retry)
             } else {
                 ProgressView("Loading article")
@@ -91,6 +99,48 @@ struct ArticleReader: View {
             SafariSheet(url: link.url)
                 .ignoresSafeArea()
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let message = highlights.issue(for: entry.id) {
+                highlightStatus(message)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            #if DEBUG && targetEnvironment(simulator)
+            if PaperAPI.simulatorFixtures != nil {
+                Text(readerTestState)
+                    .font(.system(size: 1))
+                    .foregroundStyle(theme.readerBackground)
+                    .accessibilityIdentifier("reader-test-state")
+                    .allowsHitTesting(false)
+            }
+            #endif
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await refreshHighlights() }
+        }
+        .alert("Highlight", isPresented: Binding(
+            get: { highlightingIssue != nil }, set: { if !$0 { highlightingIssue = nil } }
+        )) {
+            Button("OK") { highlightingIssue = nil }
+        } message: {
+            Text(highlightingIssue ?? "")
+        }
+        .alert("Remove highlight and its notes?", isPresented: Binding(
+            get: { removeWithNotes != nil }, set: { if !$0 { removeWithNotes = nil } }
+        )) {
+            Button("Remove", role: .destructive) {
+                if let id = removeWithNotes { removeHighlight(id) }
+                removeWithNotes = nil
+            }
+            Button("Cancel", role: .cancel) { removeWithNotes = nil }
+        }
+        .alert("Discard the pending highlight change?", isPresented: $confirmingCancel) {
+            Button("Discard change", role: .destructive) {
+                highlights.cancelFailedChange(for: entry.id)
+                Task { await refreshHighlights() }
+            }
+            Button("Keep change", role: .cancel) {}
+        }
         .task(id: retry) {
             issue = nil
             article = nil
@@ -108,6 +158,47 @@ struct ArticleReader: View {
             } catch {
                 if !Task.isCancelled { issue = error.localizedDescription }
             }
+        }
+    }
+
+    private func highlightStatus(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(message).foregroundStyle(theme.muted)
+            HStack {
+                Button("Retry") { Task { await refreshHighlights() } }
+                if highlights.hasFailedChange(for: entry.id) {
+                    Button("Discard change") { confirmingCancel = true }
+                }
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(theme.signal)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.panel)
+    }
+
+    private func refreshHighlights() async {
+        await highlights.sync(api: api, onExpired: onExpired)
+        if !Task.isCancelled {
+            await highlights.refresh(entryId: entry.id, api: api, onExpired: onExpired)
+        }
+    }
+
+    private func addHighlight(_ anchor: PassageAnchor) {
+        if highlights.add(anchor, to: entry.id) {
+            Task { await highlights.sync(api: api, onExpired: onExpired) }
+        }
+    }
+
+    private func requestRemoval(_ id: String) {
+        if highlights.hasNotes(highlight: id, in: entry.id) { removeWithNotes = id }
+        else { removeHighlight(id) }
+    }
+
+    private func removeHighlight(_ id: String) {
+        if highlights.remove(id, from: entry.id) {
+            Task { await highlights.sync(api: api, onExpired: onExpired) }
         }
     }
 

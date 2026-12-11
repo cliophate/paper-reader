@@ -118,7 +118,7 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(html.contains("Alex&#39;s &amp; Jo"))
         XCTAssertTrue(html.contains("?a=1&amp;b=2"))
         XCTAssertTrue(html.contains("<li>&lt;Charts&gt;</li>"))
-        XCTAssertTrue(html.contains("<article><p>Synthetic article</p></article>"))
+        XCTAssertTrue(html.contains("<article data-passage-body=\"feed\"><p>Synthetic article</p></article>"))
     }
 
     @MainActor

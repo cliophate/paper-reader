@@ -324,6 +324,7 @@ private struct PaperRoot: View {
 final class LibraryModel {
     var api: PaperAPI
     let readingSettings = ReadingSettings()
+    let highlights: HighlightStore
     private(set) var navigation: NavigationSnapshot?
     private(set) var navigationError: String?
     private var etag: String?
@@ -331,6 +332,7 @@ final class LibraryModel {
 
     init(api: PaperAPI) {
         self.api = api
+        highlights = HighlightStore(server: api.server)
     }
 
     func refresh(onExpired: @MainActor () -> Void) async {
