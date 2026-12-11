@@ -23,6 +23,9 @@
   --reader-size: 19px;
   --reader-line: 1.7;
   --reader-width: 760px;
+  --highlight-fill: #edd182;
+  --highlight-ink: #232019;
+  --highlight-target-fill: #efad52;
   color-scheme: light;
 }
 
@@ -97,6 +100,9 @@
   --accent-ink: #171716;
   --signal: #e69a90;
   --shadow: 0 20px 70px rgb(0 0 0 / 42%);
+  --highlight-fill: #4a3717;
+  --highlight-ink: #f5ebd1;
+  --highlight-target-fill: #4a3717;
   color-scheme: dark;
 }
 
@@ -127,6 +133,9 @@
     --accent-ink: #171716;
     --signal: #e69a90;
     --shadow: 0 20px 70px rgb(0 0 0 / 42%);
+    --highlight-fill: #4a3717;
+    --highlight-ink: #f5ebd1;
+    --highlight-target-fill: #4a3717;
     color-scheme: dark;
   }
 }
@@ -1438,8 +1447,8 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--ink); out
 .feed-overrides input[type=checkbox] { width: auto; height: auto; }
 .feed-overrides iframe { display: block; width: 100%; height: 280px; margin-top: 12px; background: white; }
 
-::highlight(paper-passages) { background-color: #edd182; color: #232019; }
-::highlight(paper-passage-target) { background-color: #efad52; color: #232019; text-decoration: underline; }
+::highlight(paper-passages) { background-color: var(--highlight-fill); color: var(--highlight-ink); }
+::highlight(paper-passage-target) { background-color: var(--highlight-target-fill); color: var(--highlight-ink); text-decoration: underline; }
 .reader-actions .reader-notes { gap: 4px; color: var(--ink); }
 .annotation-row:focus { outline: 2px solid var(--signal); outline-offset: -2px; }
 .annotation-dialog { max-height: 85dvh; overflow: auto; }

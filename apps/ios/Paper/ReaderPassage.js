@@ -1,5 +1,12 @@
-// Transpiled from src/client/passage.ts. Keep the web and iPad anchors compatible.
+// Generated from src/client/passage.ts by npm run generate:reader-passage.
 globalThis.paperPassage = (() => {
+    const exports = {};
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.anchorPassage = anchorPassage;
+    exports.passageIndex = passageIndex;
+    exports.locatePassage = locatePassage;
+    exports.passageText = passageText;
     const REQUIRED_CONTEXT = 24;
     const startsWithWordChar = /^[\p{L}\p{M}\p{N}_]/u;
     const endsWithWordChar = /[\p{L}\p{M}\p{N}_]$/u;
@@ -122,5 +129,5 @@ globalThis.paperPassage = (() => {
             },
         };
     }
-    return { anchorPassage, locatePassage, passageIndex, passageText };
+    return exports;
 })();

@@ -86,13 +86,8 @@ struct LibraryScreen: View {
             if scenePhase == .active { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
         }
         .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            while !Task.isCancelled {
-                if model.highlights.hasPending {
-                    await model.highlights.sync(api: model.api, onExpired: onExpired)
-                }
-                do { try await Task.sleep(for: .seconds(30)) }
-                catch { return }
+            if scenePhase == .active {
+                await model.highlights.syncWhileActive(api: model.api, onExpired: onExpired)
             }
         }
         .alert("Article update failed", isPresented: Binding(

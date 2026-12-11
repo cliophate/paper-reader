@@ -26,13 +26,26 @@ struct ReaderWebView: UIViewRepresentable {
         configuration.setURLSchemeHandler(context.coordinator, forURLScheme: ReaderTemplate.scheme)
         configuration.allowsInlineMediaPlayback = true
         let controller = configuration.userContentController
-        for name in ["ReaderPassage", "ReaderHighlights"] {
+        for name in ["ReaderPassage", "ReaderHighlights", "ReaderAppearance"] {
             if let url = Bundle.main.url(forResource: name, withExtension: "js"),
                let source = try? String(contentsOf: url, encoding: .utf8) {
                 controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd,
                                                       forMainFrameOnly: true, in: Coordinator.world))
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if PaperAPI.simulatorFixtures != nil {
+            controller.addUserScript(WKUserScript(source: """
+                (() => {
+                    let timer;
+                    addEventListener("scroll", () => {
+                        clearTimeout(timer);
+                        timer = setTimeout(() => webkit.messageHandlers.readerHighlights.postMessage({kind: "scroll"}), 80);
+                    }, { passive: true });
+                })();
+                """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Coordinator.world))
+        }
+        #endif
         controller.add(context.coordinator, contentWorld: Coordinator.world, name: "readerHighlights")
 
         let view = SelectionWebView(frame: .zero, configuration: configuration)
@@ -46,9 +59,9 @@ struct ReaderWebView: UIViewRepresentable {
             guard let view else { return }
             coordinator?.highlightSelection(in: view)
         }
-        let removeMenu = UIEditMenuInteraction(delegate: context.coordinator)
-        view.addInteraction(removeMenu)
-        context.coordinator.removeMenu = removeMenu
+        let highlightMenu = UIEditMenuInteraction(delegate: context.coordinator)
+        view.addInteraction(highlightMenu)
+        context.coordinator.highlightMenu = highlightMenu
         view.accessibilityIdentifier = "article-web-view"
         return view
     }
@@ -64,23 +77,23 @@ struct ReaderWebView: UIViewRepresentable {
         let highlightsChanged = coordinator.highlights != highlights
         coordinator.highlights = highlights
         let palette = UIColor(theme.readerBackground)
-        let typography = Typography(
-            size: ReaderTemplate.fontSize(for: CGFloat(min(32, max(14, textSize))), typeSize: typeSize),
+        let style = ReaderTemplate.Style(
+            theme: theme,
+            fontSize: ReaderTemplate.fontSize(for: CGFloat(min(32, max(14, textSize))), typeSize: typeSize),
             font: font, lineSpacing: lineSpacing, column: column
         )
-        guard coordinator.palette != palette || coordinator.typography != typography else {
-            if highlightsChanged { coordinator.paintHighlights(in: view) }
-            return
-        }
-        coordinator.palette = palette
-        coordinator.typography = typography
         view.backgroundColor = palette
         view.scrollView.backgroundColor = palette
         view.scrollView.indicatorStyle = theme.isDark ? .white : .black
-        coordinator.render(
-            ReaderTemplate.render(article, theme: theme, fontSize: typography.size, font: typography.font,
-                                  lineSpacing: typography.lineSpacing, column: typography.column), in: view
-        )
+        let styleChanged = coordinator.style != style
+        coordinator.style = style
+        if coordinator.articleID != article.summary.id {
+            coordinator.articleID = article.summary.id
+            coordinator.render(ReaderTemplate.render(article, style: style), style: style, in: view)
+        } else {
+            if styleChanged { coordinator.updateStyle(in: view) }
+            if highlightsChanged { coordinator.paintHighlights(in: view) }
+        }
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
@@ -90,7 +103,11 @@ struct ReaderWebView: UIViewRepresentable {
 
     private final class SelectionWebView: WKWebView {
         var highlightSelection: (() -> Void)?
-        var hasPassageSelection = false
+        var hasPassageSelection = false {
+            didSet {
+                if oldValue != hasPassageSelection { UIMenuSystem.context.setNeedsRebuild() }
+            }
+        }
 
         override func buildMenu(with builder: any UIMenuBuilder) {
             super.buildMenu(with: builder)
@@ -114,13 +131,6 @@ struct ReaderWebView: UIViewRepresentable {
         }
     }
 
-    struct Typography: Equatable {
-        let size: CGFloat
-        let font: ReaderFont
-        let lineSpacing: Int
-        let column: ReaderColumn
-    }
-
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler,
                              WKScriptMessageHandler, @MainActor UIEditMenuInteractionDelegate {
         static let world = WKContentWorld.world(name: "Paper reader highlights")
@@ -130,27 +140,30 @@ struct ReaderWebView: UIViewRepresentable {
         var removeHighlight: ((String) -> Void)?
         var highlightError: ((String) -> Void)?
         var onTestState: ((String) -> Void)?
-        weak var removeMenu: UIEditMenuInteraction?
+        weak var highlightMenu: UIEditMenuInteraction?
         var openLink: ((URL) -> Void)?
         var onError: (() -> Void)?
-        var palette: UIColor?
-        var typography: Typography?
+        var articleID: String?
+        var style: ReaderTemplate.Style?
 
         private var finished = false
         private var tappedHighlight: String?
         private var paintID = UUID()
+        private var renderedStyle: ReaderTemplate.Style?
+        #if DEBUG && targetEnvironment(simulator)
+        private var diagnosticID = UUID()
+        #endif
         private var documentURL: URL?
         private var document = Data()
         private var allowDocumentLoad = false
         private var navigation: WKNavigation?
-        private var scrollOffset: CGPoint?
 
-        func render(_ html: String, in view: WKWebView) {
+        func render(_ html: String, style: ReaderTemplate.Style, in view: WKWebView) {
             finished = false
             tappedHighlight = nil
             (view as? SelectionWebView)?.hasPassageSelection = false
-            removeMenu?.dismissMenu()
-            if documentURL != nil, scrollOffset == nil { scrollOffset = view.scrollView.contentOffset }
+            highlightMenu?.dismissMenu()
+            renderedStyle = style
             let url = URL(string: "\(ReaderTemplate.origin)/\(UUID().uuidString)")!
             document = Data(html.utf8)
             documentURL = url
@@ -176,13 +189,23 @@ struct ReaderWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard self.navigation === navigation else { return }
             finished = true
+            updateStyle(in: webView)
             paintHighlights(in: webView)
-            guard let scrollOffset else { return }
-            self.scrollOffset = nil
-            let scroll = webView.scrollView
-            let bottom = max(-scroll.adjustedContentInset.top,
-                             scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
-            scroll.setContentOffset(CGPoint(x: 0, y: min(scrollOffset.y, bottom)), animated: false)
+        }
+
+        func updateStyle(in view: WKWebView) {
+            guard finished, let url = documentURL, let style, renderedStyle != style else { return }
+            renderedStyle = style
+            view.callAsyncJavaScript(
+                "if (location.href === page) await paperAppearance.apply(root, main);",
+                arguments: ["page": url.absoluteString, "root": style.root, "main": style.main], in: nil, in: Self.world
+            ) { [weak self, weak view] result in
+                guard let self, self.documentURL == url, self.style == style else { return }
+                if case .failure = result { self.onError?() }
+                #if DEBUG && targetEnvironment(simulator)
+                if let view { self.readTestState(in: view, url: url) }
+                #endif
+            }
         }
 
         func paintHighlights(in view: WKWebView) {
@@ -200,9 +223,7 @@ struct ReaderWebView: UIViewRepresentable {
                     self.highlightError?("Paper couldn't display highlights in this article.")
                 }
                 #if DEBUG && targetEnvironment(simulator)
-                if let view, PaperAPI.simulatorFixtures != nil, case let .success(count as Int) = result {
-                    self.readTestState(in: view, url: url, count: count, request: request)
-                }
+                if let view { self.readTestState(in: view, url: url) }
                 #endif
             }
         }
@@ -242,7 +263,11 @@ struct ReaderWebView: UIViewRepresentable {
                 let point = CGPoint(x: x, y: y)
                 guard view.bounds.contains(point) else { return }
                 tappedHighlight = id
-                removeMenu?.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+                highlightMenu?.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+            #if DEBUG && targetEnvironment(simulator)
+            case "scroll":
+                if finished, let url = documentURL { readTestState(in: view, url: url) }
+            #endif
             default:
                 break
             }
@@ -250,15 +275,21 @@ struct ReaderWebView: UIViewRepresentable {
 
         func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                                  suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let tappedHighlight else { return nil }
+            guard let tappedHighlight, let item = highlights.first(where: { $0.id == tappedHighlight }) else { return nil }
+            let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = item.anchor.quote.exact
+            }
             let remove = UIAction(title: "Remove", image: UIImage(systemName: "trash"), attributes: .destructive) {
                 [weak self] _ in self?.removeHighlight?(tappedHighlight)
             }
-            return UIMenu(children: [remove])
+            return UIMenu(children: [copy, remove])
         }
 
         #if DEBUG && targetEnvironment(simulator)
-        private func readTestState(in view: WKWebView, url: URL, count: Int, request: UUID) {
+        private func readTestState(in view: WKWebView, url: URL) {
+            guard PaperAPI.simulatorFixtures != nil else { return }
+            let request = UUID()
+            diagnosticID = request
             view.callAsyncJavaScript(
                 """
                 await document.fonts.ready;
@@ -274,12 +305,26 @@ struct ReaderWebView: UIViewRepresentable {
                 const loaded = [...document.fonts].some(face =>
                     face.family.replaceAll(/['"]/g, "") === font.fontFamily.split(",")[0].replaceAll(/['"]/g, "") &&
                     face.status === "loaded");
-                return [font.fontSize, font.fontFamily, count, rect.x + rect.width / 2,
-                        rect.y + rect.height / 2, loaded].join(" | ");
+                const paragraphs = [...document.querySelectorAll("article p")];
+                const visible = paragraphs.findIndex(p => {
+                    const bounds = p.getBoundingClientRect();
+                    return bounds.bottom > 0 && bounds.top < innerHeight;
+                });
+                const top = paragraphs[visible]?.getBoundingClientRect().top ?? -1;
+                const marked = document.querySelector("#fixture-highlight-start")?.firstChild;
+                if (marked?.nodeType === Node.TEXT_NODE) {
+                    range.setStart(marked, 0);
+                    range.setEnd(marked, 3);
+                }
+                const mark = range.getBoundingClientRect();
+                return [font.fontSize, font.fontFamily, CSS.highlights.get("paper-passages")?.size ?? 0,
+                        rect.x + rect.width / 2, rect.y + rect.height / 2, loaded, location.pathname,
+                        font.getPropertyValue("--reader-line").trim(), visible, top, scrollY,
+                        mark.x + mark.width / 2, mark.y + mark.height / 2].join(" | ");
                 """,
-                arguments: ["count": count], in: nil, in: Self.world
+                arguments: [:], in: nil, in: Self.world
             ) { [weak self] result in
-                if self?.documentURL == url, self?.paintID == request, case let .success(value as String) = result {
+                if self?.documentURL == url, self?.diagnosticID == request, case let .success(value as String) = result {
                     self?.onTestState?(value)
                 }
             }

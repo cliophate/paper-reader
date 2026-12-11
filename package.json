@@ -10,6 +10,8 @@
     "build:server": "tsc -p tsconfig.server.json",
     "start": "node dist-server/index.js",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "generate:reader-passage": "node scripts/generate-reader-passage.mjs",
+    "check:reader-passage": "node scripts/generate-reader-passage.mjs --check",
     "test": "vitest run",
     "test:watch": "vitest",
     "briefing": "tsx src/server/briefing-cli.ts",

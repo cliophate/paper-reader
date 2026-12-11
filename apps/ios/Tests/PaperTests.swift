@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 import SwiftUI
 import XCTest
 import UIKit
@@ -139,6 +140,8 @@ final class PaperTests: XCTestCase {
             XCTAssertTrue(html.contains("form-action 'none'"))
             XCTAssertTrue(html.contains("--paper: \(paper);"))
             XCTAssertTrue(html.contains("--ink: \(ink);"))
+            XCTAssertTrue(html.contains("--highlight-fill: \(theme.isDark ? "#4a3717" : "#edd182");"))
+            XCTAssertTrue(html.contains("--highlight-ink: \(theme.isDark ? "#f5ebd1" : "#232019");"))
         }
     }
 
@@ -154,16 +157,53 @@ final class PaperTests: XCTestCase {
 
         let html = ReaderTemplate.render(article.entry, theme: .black, fontSize: larger, font: .alegreya,
                                          lineSpacing: 19, column: .extraLarge)
-        XCTAssertTrue(html.contains("font-size: \(larger + 1)px;"))
-        XCTAssertTrue(html.contains("font: 1rem/1.9 'Alegreya Variable', Georgia, serif;"))
-        XCTAssertTrue(html.contains("font-variant-numeric: lining-nums;"))
-        XCTAssertTrue(html.contains("width: min(880px, calc(100% - var(--reader-gutters)));"))
+        XCTAssertTrue(html.contains("--reader-size: \(larger + 1)px;"))
+        XCTAssertTrue(html.contains("--reader-font: 'Alegreya Variable', Georgia, serif;"))
+        XCTAssertTrue(html.contains("--reader-line: 1.9;"))
+        XCTAssertTrue(html.contains("--reader-numerals: lining-nums;"))
+        XCTAssertTrue(html.contains("--reader-width: 880px;"))
         XCTAssertTrue(html.contains("--reader-gutters: 40px;"))
         XCTAssertTrue(html.contains("font-synthesis: none;"))
         XCTAssertTrue(html.contains("header h1 { font-size: clamp(1.47rem"))
         XCTAssertTrue(html.contains("article :is(h1, h2) { font-size: 1.25em; }"))
         XCTAssertTrue(html.contains("article h3 { font-size: 1.1em; }"))
         XCTAssertTrue(html.contains("article :is(h4, h5, h6) { font-size: 1em; }"))
+    }
+
+    @MainActor
+    func testReaderAppearanceSetsRootAndMainVariablesAndRestoresTheVisibleParagraph() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderAppearance", withExtension: "js"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        let scrollY = 250;
+        const innerHeight = 600;
+        const root = new Map();
+        const main = new Map();
+        const paragraph = {
+            getBoundingClientRect() {
+                const top = (main.has("--reader-line") ? 300 : 230) - scrollY;
+                return { top, bottom: top + 120, height: 120 };
+            }
+        };
+        const document = {
+            documentElement: { style: root },
+            querySelector() { return { style: main, querySelectorAll: () => [paragraph] }; },
+            fonts: { ready: Promise.resolve() }
+        };
+        root.setProperty = root.set.bind(root);
+        main.setProperty = main.set.bind(main);
+        function scrollBy({ top }) { scrollY += top; }
+        """)
+        context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        let style = ReaderTemplate.Style(theme: .black, fontSize: 20, font: .newsreader, lineSpacing: 18, column: .small)
+        context.objectForKeyedSubscript("paperAppearance")?.invokeMethod("apply", withArguments: [style.root, style.main])
+        let applied = context.evaluateScript("""
+        root.get("--paper") === "#000000" && root.get("--reader-size") === "21.0px" &&
+        main.get("--reader-line") === "1.8" && main.get("--reader-width") === "600px" &&
+        main.get("--reader-font").includes("Newsreader") && paragraph.getBoundingClientRect().top === -20;
+        """)
+        XCTAssertNil(context.exception?.toString())
+        XCTAssertEqual(applied?.toBool(), true)
     }
 
     func testReadingPreferenceMappingAndWrite() throws {

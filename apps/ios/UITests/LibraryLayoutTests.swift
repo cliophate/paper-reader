@@ -10,9 +10,11 @@ final class LibraryLayoutTests: XCTestCase {
             "/api/navigation": try fixture("navigation"),
             "/api/settings/reading": #"{"revision":1,"generation":0,"values":{"font":{"value":"literata","revision":1,"token":"00000000000000000000000000000001"}}}"#,
             "PATCH /api/settings/reading": #"{"revision":2,"generation":0,"values":{"font":{"value":"newsreader","revision":2,"token":"00000000000000000000000000000002"}},"appliedTokens":{"font":"00000000000000000000000000000002"}}"#,
+            "PATCH /api/settings/reading:lineHeight": #"{"revision":3,"generation":0,"values":{"font":{"value":"newsreader","revision":2,"token":"00000000000000000000000000000002"},"lineHeight":{"value":"1.8","revision":3,"token":"00000000000000000000000000000003"}},"appliedTokens":{"lineHeight":"00000000000000000000000000000003"}}"#,
             "/api/annotations:synthetic-entry-12": try fixture("annotations-harbor"),
             "/api/annotations:synthetic-entry-11": #"{"items":[],"parents":{},"next":null}"#,
             "POST /api/annotations status": "503",
+            "POST /api/annotations": #"{"error":"Fixture server unavailable."}"#,
             "/api/entries": try fixture("entries"),
             "/api/entries/item:synthetic-entry-12": try fixture("article-harbor"),
             "/api/entries/item:synthetic-entry-11": try fixture("article-tides"),
@@ -62,7 +64,8 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(app.buttons["Disconnect"].exists)
         app.buttons["Done"].tap()
         try await verifyReader(in: app, orientation: "Portrait", appearance: "Black")
-        let queuedPost = try await verifyAppearanceAndCreateHighlight(in: app)
+        try await verifyLinkInsideHighlight(in: app)
+        let queuedClientID = try await verifyAppearanceAndCreateHighlight(in: app)
         attachScreenshot(in: app, name: "iPad mini Portrait Black highlights")
 
         app.terminate()
@@ -73,7 +76,15 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertFalse(note.exists)
         try await verifyReader(in: app, orientation: "Landscape", appearance: "Light")
         _ = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
-        XCTAssertTrue(app.staticTexts[queuedPost].waitForExistence(timeout: 15), "Expected replay with the same clientId")
+        let replayed = app.staticTexts["reader-test-client-id"]
+        XCTAssertTrue(replayed.waitForExistence(timeout: 15))
+        XCTAssertEqual(replayed.label, queuedClientID, "Expected replay with the same clientId")
+        try await verifyRemoveAndUndo(in: app)
+        let appearance = app.buttons["reader-appearance"]
+        appearance.tap()
+        verifyPopover(in: app, below: appearance)
+        attachScreenshot(in: app, name: "iPad mini Landscape Light Appearance")
+        app.buttons["Done"].tap()
         attachScreenshot(in: app, name: "iPad mini Landscape Light highlights")
         verifySearchTyping(in: app)
     }
@@ -91,6 +102,7 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(app.buttons["Unstar"].isHittable)
         if orientation == "Portrait" {
             XCTAssertTrue(app.buttons["More"].isHittable)
+            XCTAssertFalse(app.buttons["reader-appearance"].isHittable)
         } else {
             XCTAssertTrue(app.buttons["Share article"].isHittable)
         }
@@ -98,6 +110,7 @@ final class LibraryLayoutTests: XCTestCase {
         let readStory = app.buttons.matching(NSPredicate(format:
             "label BEGINSWITH %@ AND label CONTAINS %@", "A map of the harbor", ", Read,")).firstMatch
         XCTAssertTrue(readStory.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Mark unread"].isHittable)
 
         attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader beside the list")
 
@@ -110,6 +123,7 @@ final class LibraryLayoutTests: XCTestCase {
         }
         XCTAssertFalse(story.exists && story.isHittable, "Focus should hide the article list")
         XCTAssertTrue(headline.waitForExistence(timeout: 60))
+        XCTAssertTrue(app.buttons["reader-appearance"].isHittable)
         attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader in Focus")
 
         focus.tap()
@@ -127,52 +141,120 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
+    private func verifyLinkInsideHighlight(in app: XCUIApplication) async throws {
+        _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
+        let link = app.webViews.firstMatch.links["same chart"]
+        XCTAssertTrue(link.waitForExistence(timeout: 15), app.debugDescription)
+        link.tap()
+        let dismiss = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "Close"])).firstMatch
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 15), "Expected the Safari sheet after tapping the highlighted link")
+        dismiss.tap()
+        XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 15))
+    }
+
+    @MainActor
     private func verifyAppearanceAndCreateHighlight(in app: XCUIApplication) async throws -> String {
         _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
-        app.buttons["reader-appearance"].tap()
-        let newsreader = app.buttons["reader-font-newsreader"]
-        XCTAssertTrue(newsreader.waitForExistence(timeout: 10))
-        newsreader.tap()
-        app.buttons["Done"].tap()
-        _ = try await waitForReader(in: app, size: "20px", font: "Newsreader Variable", highlights: 1)
-
-        app.buttons["reader-appearance"].tap()
-        let stepper = app.steppers["reader-text-size"]
-        if !stepper.isHittable { app.swipeUp() }
-        XCTAssertTrue(stepper.waitForExistence(timeout: 10), app.debugDescription)
-        let increment = stepper.buttons.matching(NSPredicate(
-            format: "identifier ENDSWITH[c] %@ OR label CONTAINS[c] %@", "increment", "increment"
-        )).firstMatch
-        XCTAssertTrue(increment.exists, stepper.debugDescription)
-        increment.tap()
-        app.buttons["Done"].tap()
-
-        let state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1)
-        let x = try XCTUnwrap(Double(state[3]))
-        let y = try XCTUnwrap(Double(state[4]))
         let web = app.webViews.firstMatch
-        let word = web.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        web.swipeUp(velocity: .slow)
+        let before = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1,
+                                             scrolled: true)
+
+        let more = app.buttons["More"]
+        let anchor = more.frame
+        more.tap()
+        let appearance = app.buttons["reader-appearance"]
+        XCTAssertTrue(appearance.waitForExistence(timeout: 10), app.debugDescription)
+        appearance.tap()
+        verifyPopover(in: app, below: anchor)
+        attachScreenshot(in: app, name: "iPad mini Portrait Black Appearance")
+
+        app.buttons["reader-font-newsreader"].tap()
+        increment("reader-text-size", in: app)
+        increment("reader-line-spacing", in: app)
+        app.buttons["Done"].tap()
+
+        let after = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
+                                            line: "1.8", scrolled: true)
+        XCTAssertEqual(before[6], after[6], "Appearance changes should keep the same WebKit document")
+        XCTAssertEqual(before[8], after[8], "The same paragraph should remain first in the viewport")
+        XCTAssertEqual(try XCTUnwrap(Double(after[9])), try XCTUnwrap(Double(before[9])), accuracy: 3)
+
+        web.swipeDown(velocity: .fast)
+        let state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
+                                            line: "1.8", scrolled: false)
+        let word = try coordinate(in: web, x: state[3], y: state[4])
         word.press(forDuration: 1.2)
         let highlight = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Highlight")).firstMatch
         XCTAssertTrue(highlight.waitForExistence(timeout: 15), app.debugDescription)
         highlight.tap()
 
         _ = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 2)
-        let post = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Fixture received POST with clientId")).firstMatch
+        let post = app.staticTexts["reader-test-client-id"]
         XCTAssertTrue(post.waitForExistence(timeout: 15))
-        let id = String(post.label.split(separator: " ").last?.dropLast() ?? "")
-        XCTAssertNotNil(UUID(uuidString: id), post.label)
+        XCTAssertNotNil(UUID(uuidString: post.label), post.label)
+        XCTAssertFalse(app.staticTexts["A highlight change is still waiting to sync."].exists)
+        XCTAssertFalse(app.buttons["Discard change"].exists, "A temporary error should stay quiet")
         return post.label
     }
 
     @MainActor
-    private func waitForReader(in app: XCUIApplication, size: String, font: String, highlights: Int) async throws -> [String] {
+    private func verifyRemoveAndUndo(in app: XCUIApplication) async throws {
+        let state = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+        let mark = try coordinate(in: app.webViews.firstMatch, x: state[11], y: state[12])
+        mark.tap()
+        let remove = app.menuItems["Remove"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.menuItems["Copy"].exists)
+        remove.tap()
+        let undo = app.buttons["reader-undo-highlight"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5), app.debugDescription)
+        _ = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 1)
+        undo.tap()
+        _ = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+    }
+
+    @MainActor
+    private func coordinate(in web: XCUIElement, x: String, y: String) throws -> XCUICoordinate {
+        web.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: try XCTUnwrap(Double(x)), dy: try XCTUnwrap(Double(y))))
+    }
+
+    @MainActor
+    private func increment(_ identifier: String, in app: XCUIApplication) {
+        let stepper = app.steppers[identifier]
+        XCTAssertTrue(stepper.isHittable, app.debugDescription)
+        let increment = stepper.buttons.matching(NSPredicate(
+            format: "identifier ENDSWITH[c] %@ OR label CONTAINS[c] %@", "increment", "increment"
+        )).firstMatch
+        XCTAssertTrue(increment.exists, stepper.debugDescription)
+        increment.tap()
+    }
+
+    @MainActor
+    private func verifyPopover(in app: XCUIApplication, below anchor: XCUIElement) {
+        verifyPopover(in: app, below: anchor.frame)
+    }
+
+    @MainActor
+    private func verifyPopover(in app: XCUIApplication, below anchor: CGRect) {
+        let title = app.staticTexts["Appearance"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertLessThan(abs(title.frame.midY - anchor.maxY), 85, "Expected a popover anchored in the toolbar")
+        XCTAssertTrue(app.buttons["reader-font-opendyslexic"].isHittable, "The last font should fit without scrolling")
+    }
+
+    @MainActor
+    private func waitForReader(
+        in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil, scrolled: Bool? = nil
+    ) async throws -> [String] {
         let diagnostic = app.staticTexts["reader-test-state"]
         XCTAssertTrue(diagnostic.waitForExistence(timeout: 45), app.debugDescription)
         var state: [String] = []
         for _ in 0..<45 {
             state = diagnostic.label.components(separatedBy: " | ")
-            if state.count == 6, state[0] == size, state[1].contains(font), state[2] == String(highlights), state[5] == "true" {
+            if state.count == 13, state[0] == size, state[1].contains(font), state[2] == String(highlights), state[5] == "true",
+               line == nil || state[7] == line, scrolled == nil || ((Double(state[10]) ?? 0) > 0) == scrolled {
                 return state
             }
             try await Task.sleep(for: .milliseconds(500))

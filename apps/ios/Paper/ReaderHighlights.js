@@ -26,7 +26,7 @@
     });
 
     document.addEventListener("click", event => {
-        if (!event.isTrusted || !getSelection()?.isCollapsed) return;
+        if (!event.isTrusted || !getSelection()?.isCollapsed || event.target.closest?.("a[href]")) return;
         for (const [id, range] of ranges) {
             for (const rect of range.getClientRects()) {
                 if (event.clientX < rect.left || event.clientX > rect.right ||
