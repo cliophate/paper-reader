@@ -123,6 +123,7 @@ struct EntryPage: Decodable {
     let items: [Entry]
     let continuation: String
     let order: String?
+    var previousContinuation: String? = nil
 }
 
 struct Entry: Codable, Identifiable {
@@ -284,10 +285,11 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     }
 
     func entries(in stream: Stream, matching search: String, after continuation: String = "",
-                 limit: Int? = nil) async throws -> EntryPage {
+                 limit: Int? = nil, unread: Bool = false, reverse: Bool = false) async throws -> EntryPage {
         var query = stream.query
         query.append(URLQueryItem(name: "includeContent", value: "0"))
-        query.append(URLQueryItem(name: "unread", value: "0"))
+        query.append(URLQueryItem(name: "unread", value: unread ? "1" : "0"))
+        if reverse { query.append(URLQueryItem(name: "reverse", value: "1")) }
         if !search.isEmpty { query.append(URLQueryItem(name: "q", value: search)) }
         if !continuation.isEmpty { query.append(URLQueryItem(name: "continuation", value: continuation)) }
         if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }

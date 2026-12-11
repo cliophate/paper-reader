@@ -83,12 +83,31 @@ enum MutationResult {
 }
 
 struct OfflineCheckpoint: Codable {
-    enum Rebuild: String, Codable { case all, starred }
+    enum Rebuild: String, Codable { case all, unread, starred, recentRead }
 
     var cursor: SyncCursor
     var etag: String?
     var rebuild: Rebuild?
     var continuation = ""
+    var rebuildCount: Int?
+    var rebuildPages: Int?
+    var reverse: Bool?
+    var recentReadDirty: Bool?
+}
+
+struct OfflineWindow {
+    var unread = 5_000
+    var starred = 2_000
+    var recentRead = 500
+    var articleRequests = 300
+
+    func limit(for stage: OfflineCheckpoint.Rebuild) -> Int {
+        switch stage {
+        case .all, .unread: unread
+        case .starred: starred
+        case .recentRead: recentRead
+        }
+    }
 }
 
 struct OfflineEdit: Codable {
@@ -109,6 +128,7 @@ final class OfflineStore {
     static let byteLimit: Int64 = 200 * 1024 * 1024
 
     private let database: OfflineDatabase
+    private let window: OfflineWindow
 
     static func directory(for api: PaperAPI) -> URL {
         #if DEBUG && targetEnvironment(simulator)
@@ -121,7 +141,8 @@ final class OfflineStore {
         return .applicationSupportDirectory.appending(path: "Paper/Offline library/\(digest)", directoryHint: .isDirectory)
     }
 
-    init(directory: URL) throws {
+    init(directory: URL, window: OfflineWindow = OfflineWindow()) throws {
+        self.window = window
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         var directory = directory
@@ -143,6 +164,7 @@ final class OfflineStore {
             CREATE INDEX IF NOT EXISTS entry_feed ON entries(feed, stamp, link, id);
             CREATE INDEX IF NOT EXISTS entry_missing_summary ON entries(id) WHERE summary IS NULL;
             CREATE INDEX IF NOT EXISTS entry_downloads ON entries(stamp, link, id) WHERE body IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS entry_window ON entries(read, starred, stamp, link, id);
             CREATE TABLE IF NOT EXISTS edits (
                 sequence INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, entry TEXT NOT NULL,
                 read_change INTEGER NOT NULL, desired INTEGER NOT NULL, payload BLOB NOT NULL
@@ -173,21 +195,61 @@ final class OfflineStore {
             try database.run("DELETE FROM entries")
             try database.run("DELETE FROM settings WHERE key IN ('order-all', 'order-starred')")
             try set("labels", page.labels)
-            try set("checkpoint", OfflineCheckpoint(cursor: .init(time: page.serverTimeMs), rebuild: .all))
+            try set("checkpoint", OfflineCheckpoint(cursor: .init(time: page.serverTimeMs), rebuild: .unread))
         }
     }
 
-    func rebuild(_ page: EntryPage, at checkpoint: OfflineCheckpoint) throws {
+    func rebuild(_ page: EntryPage, at checkpoint: OfflineCheckpoint, reversed: Bool = false) throws {
         guard let stage = checkpoint.rebuild,
-              page.continuation.isEmpty || page.continuation != checkpoint.continuation else {
+              stage != .all else {
             throw PaperError.invalidResponse
         }
+        let continuation = reversed ? page.previousContinuation ?? "" : page.continuation
+        guard continuation.isEmpty || continuation != checkpoint.continuation else { throw PaperError.invalidResponse }
+        let previousCount = checkpoint.rebuildCount ?? 0
+        let matching = page.items.filter {
+            switch stage {
+            case .unread: !$0.read
+            case .starred: $0.starred
+            case .recentRead: $0.read
+            case .all: false
+            }
+        }
+        let items = matching.prefix(max(0, window.limit(for: stage) - previousCount))
         var next = checkpoint
-        next.continuation = page.continuation
-        if page.continuation.isEmpty { next.rebuild = stage == .all ? .starred : nil }
+        next.rebuildCount = previousCount + items.count
+        let pages = (checkpoint.rebuildPages ?? 0) + 1
+        next.rebuildPages = pages
+        next.continuation = continuation
+        next.reverse = reversed
+        let pageLimit = stage == .recentRead && reversed ? 4 : (window.limit(for: stage) + 249) / 250
+        if continuation.isEmpty || next.rebuildCount == window.limit(for: stage) || pages >= pageLimit {
+            switch stage {
+            case .unread: next.rebuild = .starred
+            case .starred: next.rebuild = .recentRead
+            case .recentRead: next.rebuild = nil
+            case .all: break
+            }
+            next.rebuildCount = nil
+            next.rebuildPages = nil
+            next.continuation = ""
+            next.reverse = nil
+        }
         try database.transaction {
-            try set("order-\(stage.rawValue)", page.order ?? "newest")
-            for entry in page.items { try saveSummary(entry, visible: stage == .all) }
+            if stage != .recentRead {
+                try set(stage == .unread ? "order-all" : "order-starred", page.order ?? "newest")
+            }
+            for entry in items { try saveSummary(entry, visible: stage != .starred) }
+            try set("checkpoint", next)
+        }
+    }
+
+    func restartLegacyRebuild(_ checkpoint: OfflineCheckpoint) throws {
+        var next = checkpoint
+        next.rebuild = .unread
+        next.continuation = ""
+        try database.transaction {
+            try pruneWindow()
             try set("checkpoint", next)
         }
     }
@@ -195,12 +257,18 @@ final class OfflineStore {
     func apply(_ page: ChangePage, etag: String?, after checkpoint: OfflineCheckpoint) throws {
         let cursor = try page.next(after: checkpoint.cursor)
         try database.transaction {
+            var recentReadDirty = checkpoint.recentReadDirty == true
             for id in page.deletedEntryIds {
                 try database.run("DELETE FROM entries WHERE id = ?", [.text(id)])
                 try resolveMissingEdits(for: id)
             }
             for entry in page.entries {
                 let state = entry.state
+                if state.read && !state.starred, try self.state(for: entry.id) == nil {
+                    // This API has a modification date, but no publication date.
+                    recentReadDirty = true
+                    continue
+                }
                 try database.run("""
                     INSERT INTO entries(id, feed, link, read, starred, revision, modified, label_ids)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -213,8 +281,48 @@ final class OfflineStore {
                           .data(try JSONEncoder().encode(entry.labelIds))])
             }
             try set("labels", page.labels)
-            try set("checkpoint", OfflineCheckpoint(cursor: cursor, etag: page.hasMore ? nil : etag))
+            try pruneWindow()
+            try set("checkpoint", OfflineCheckpoint(cursor: cursor, etag: page.hasMore ? nil : etag,
+                                                    recentReadDirty: recentReadDirty))
         }
+    }
+
+    func refreshRecentRead(_ items: [Entry]) throws {
+        guard var checkpoint = try checkpoint() else { return }
+        try database.transaction {
+            for entry in items { try saveSummary(entry, visible: true, updateState: true) }
+            try pruneWindow()
+            checkpoint.recentReadDirty = false
+            try set("checkpoint", checkpoint)
+        }
+    }
+
+    func boundWindow() throws {
+        try database.transaction { try pruneWindow() }
+    }
+
+    private func pruneWindow() throws {
+        // Keep pending edits outside the caps. Cached stars also survive pruning.
+        for (read, limit) in [(true, window.recentRead), (false, window.unread)] {
+            try database.run("""
+                DELETE FROM entries WHERE id IN (
+                    SELECT id FROM entries WHERE read = ? AND starred = 0 AND summary IS NOT NULL
+                    ORDER BY stamp DESC, link DESC, id DESC LIMIT -1 OFFSET ?
+                ) AND NOT EXISTS (SELECT 1 FROM edits WHERE entry = entries.id)
+                """, [.bool(read), .int(Int64(limit))])
+        }
+        for (starred, limit) in [(true, window.starred), (false, window.unread)] {
+            try database.run("""
+                DELETE FROM entries WHERE id IN (
+                    SELECT id FROM entries WHERE starred = ? AND summary IS NULL
+                    ORDER BY link DESC, id DESC LIMIT -1 OFFSET ?
+                ) AND NOT EXISTS (SELECT 1 FROM edits WHERE entry = entries.id)
+                """, [.bool(starred), .int(Int64(limit))])
+        }
+        try database.run("""
+            DELETE FROM entries WHERE summary IS NULL AND read = 1 AND starred = 0
+            AND NOT EXISTS (SELECT 1 FROM edits WHERE entry = entries.id)
+            """)
     }
 
     func entries(in stream: Stream, feedIDs: Set<String>, limit: Int) throws -> [Entry] {
@@ -261,26 +369,45 @@ final class OfflineStore {
     }
 
     func counts(for navigation: NavigationSnapshot) throws -> NavigationSnapshot {
-        let counts = try database.query("""
-            SELECT feed, count(*) FROM local_entries WHERE visible = 1 AND local_read = 0 GROUP BY feed
+        let deltas = try database.query("""
+            SELECT feed, sum(read - local_read) FROM local_entries
+            WHERE visible = 1 AND read != local_read GROUP BY feed
             """) { ($0.text(0), Int($0.int(1))) }
-        let byFeed = Dictionary(uniqueKeysWithValues: counts)
+        let byFeed = Dictionary(uniqueKeysWithValues: deltas)
         func count(_ feed: Feed) -> Feed {
-            Feed(id: feed.id, title: feed.title, url: feed.url, unread: byFeed[feed.id] ?? 0)
+            Feed(id: feed.id, title: feed.title, url: feed.url, unread: max(0, feed.unread + (byFeed[feed.id] ?? 0)))
         }
         let feeds = navigation.folders.flatMap(\.feeds) + navigation.uncategorized
-        let unread = Set(feeds.map(\.id)).reduce(0) { $0 + (byFeed[$1] ?? 0) }
-        let starred = try database.query("SELECT count(*) FROM local_entries WHERE local_starred = 1") {
+        let unread = Set(feeds.map(\.id)).reduce(navigation.unread) { $0 + (byFeed[$1] ?? 0) }
+        let starredDelta = try database.query("SELECT coalesce(sum(local_starred - starred), 0) FROM local_entries") {
             Int($0.int(0))
         }.first ?? 0
-        return NavigationSnapshot(unread: unread, starred: starred, folders: navigation.folders.map { folder in
+        return NavigationSnapshot(unread: max(0, unread), starred: max(0, navigation.starred + starredDelta),
+                                  folders: navigation.folders.map { folder in
             let feeds = folder.feeds.map(count)
             return Folder(id: folder.id, title: folder.title, unread: feeds.reduce(0) { $0 + $1.unread }, feeds: feeds)
         }, uncategorized: navigation.uncategorized.map(count), savedViews: navigation.savedViews)
     }
 
-    func missingSummaries() throws -> [String] {
-        try database.query("SELECT id FROM entries WHERE summary IS NULL ORDER BY link DESC") { $0.text(0) }
+    func missingSummaries(limit: Int) throws -> [String] {
+        let knownStars = try database.query("SELECT count(*) FROM entries WHERE starred = 1 AND summary IS NOT NULL") {
+            Int($0.int(0))
+        }.first ?? 0
+        let stars = try database.query("""
+            SELECT id FROM entries WHERE summary IS NULL AND starred = 1 ORDER BY link DESC, id DESC LIMIT ?
+            """, [.int(Int64(min(limit, max(0, window.starred - knownStars))))]) { $0.text(0) }
+        let unread = try database.query("""
+            SELECT id FROM entries WHERE summary IS NULL AND starred = 0 AND read = 0
+            ORDER BY link DESC, id DESC LIMIT ?
+            """, [.int(Int64(limit - stars.count))]) { $0.text(0) }
+        return stars + unread
+    }
+
+    func discardMissingSummary(_ id: String) throws {
+        try database.run("""
+            DELETE FROM entries WHERE id = ? AND summary IS NULL
+            AND NOT EXISTS (SELECT 1 FROM edits WHERE entry = entries.id)
+            """, [.text(id)])
     }
 
     func article(_ id: String) throws -> Article? {
@@ -301,15 +428,18 @@ final class OfflineStore {
     }
 
     func downloadCandidates(cap: Int) throws -> [String] {
-        let stars = try database.query("""
-            SELECT id FROM local_entries WHERE summary IS NOT NULL AND local_starred = 1
-            ORDER BY stamp DESC, link DESC, id DESC
+        let pinned = try database.query("""
+            SELECT id FROM local_entries WHERE body IS NOT NULL AND local_starred = 1
             """) { $0.text(0) }
+        let stars = try database.query("""
+            SELECT id FROM local_entries WHERE summary IS NOT NULL AND local_starred = 1 AND body IS NULL
+            ORDER BY stamp DESC, link DESC, id DESC LIMIT ?
+            """, [.int(Int64(max(0, cap - pinned.count)))]) { $0.text(0) }
         let unread = try database.query("""
             SELECT id FROM local_entries WHERE summary IS NOT NULL AND visible = 1 AND local_starred = 0 AND local_read = 0
             ORDER BY stamp DESC, link DESC, id DESC LIMIT ?
-            """, [.int(Int64(max(0, cap - stars.count)))]) { $0.text(0) }
-        return stars + unread
+            """, [.int(Int64(max(0, cap - pinned.count - stars.count)))]) { $0.text(0) }
+        return pinned + stars + unread
     }
 
     func downloaded(_ id: String) throws -> Bool {
@@ -317,9 +447,16 @@ final class OfflineStore {
     }
 
     func saveArticle(_ article: Article, cap: Int, byteLimit: Int64 = OfflineStore.byteLimit) throws {
+        let id = OfflineDatabase.Value.text(article.summary.id)
+        let body = try JSONEncoder().encode(article)
         try database.transaction {
+            let pinned = try database.query("""
+                SELECT count(*), coalesce(sum(length(body)), 0) FROM local_entries
+                WHERE body IS NOT NULL AND local_starred = 1 AND id != ?
+                """, [id]) { OfflineUsage(articles: Int($0.int(0)), bytes: $0.int(1)) }.first ?? OfflineUsage()
+            guard pinned.articles < cap, pinned.bytes + Int64(body.count) <= byteLimit else { return }
             try database.run("UPDATE entries SET body = ? WHERE id = ?",
-                             [.data(try JSONEncoder().encode(article)), .text(article.summary.id)])
+                             [.data(body), id])
             try trim(cap: cap, byteLimit: byteLimit)
         }
     }
@@ -433,7 +570,7 @@ final class OfflineStore {
                   .int(state.modifiedAtMs), .text(id)])
     }
 
-    private func saveSummary(_ entry: Entry, visible: Bool, existingOnly: Bool = false) throws {
+    private func saveSummary(_ entry: Entry, visible: Bool, existingOnly: Bool = false, updateState: Bool = false) throws {
         let summary = try JSONEncoder().encode(entry)
         let labelIDs = try entry.labels.map { try JSONEncoder().encode($0.compactMap(\.id)) }
             .map(OfflineDatabase.Value.data) ?? .int(nil)
@@ -449,6 +586,12 @@ final class OfflineStore {
                 """, [.text(entry.id), .text(entry.feedId), .int(entry.timestamp), .int(entry.linkNumber ?? 0),
                       .bool(visible), .bool(entry.read), .bool(entry.starred), .int(entry.stateRevision),
                       .int(entry.modifiedAtMs), .data(summary), labelIDs])
+        }
+        if updateState, let current = try state(for: entry.id),
+           (current.modifiedAtMs ?? 0) <= (entry.modifiedAtMs ?? Int64.max) {
+            try self.updateState(OfflineState(read: entry.read, starred: entry.starred,
+                                              stateRevision: entry.stateRevision, modifiedAtMs: entry.modifiedAtMs),
+                                 for: entry.id)
         }
     }
 

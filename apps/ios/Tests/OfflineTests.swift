@@ -96,6 +96,11 @@ final class OfflineTests: XCTestCase {
         try store.prune(cap: 0, byteLimit: 1)
         XCTAssertTrue(try store.downloaded(starred.id))
         XCTAssertEqual(try store.usage().articles, 1)
+
+        try store.enqueue(newest, operation: .star)
+        try store.saveArticle(article(newest), cap: 1)
+        XCTAssertFalse(try store.downloaded(newest.id))
+        XCTAssertTrue(try store.downloaded(starred.id))
     }
 
     @MainActor
@@ -151,6 +156,115 @@ final class OfflineTests: XCTestCase {
         XCTAssertFalse(library.hasLocalLists)
     }
 
+    @MainActor
+    func testRebuildStopsAtEachWindowLimit() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let unread = (1...5_200).map { entry("unread-\($0)", time: Int64($0)) }
+        let stars = (1...2_200).map { entry("star-\($0)", time: Int64($0), read: true, starred: true) }
+        let read = (1...650).map { entry("read-\($0)", time: Int64(10_000 + $0), read: true) }
+        let transport = FixtureTransport(
+            changes: [.page(try page(time: 100), etag: nil), .page(try page(time: 101), etag: nil)],
+            library: unread + stars + read, order: "oldest"
+        )
+        let library = OfflineLibrary(directory: directory, window: OfflineWindow(articleRequests: 0))
+        library.updateNavigation(navigation)
+        let synced = await library.refresh(api: transport)
+        XCTAssertTrue(synced, library.issue ?? "")
+        let all = try library.entries(in: .all, limit: 6_000)
+        XCTAssertEqual(all.filter { !$0.read }.count, 5_000)
+        XCTAssertEqual(all.filter(\.read).count, 500)
+        XCTAssertTrue(all.contains { $0.id == "unread-5200" })
+        XCTAssertFalse(all.contains { $0.id == "unread-200" })
+        XCTAssertTrue(all.contains { $0.id == "read-650" })
+        XCTAssertFalse(all.contains { $0.id == "read-150" })
+        let starred = try library.entries(in: .starred, limit: 3_000)
+        XCTAssertEqual(starred.count, 2_000)
+        XCTAssertTrue(starred.contains { $0.id == "star-2200" })
+        let requests = await transport.listRequests
+        XCTAssertEqual(requests, 33, "30 pages plus one order probe for each window")
+    }
+
+    @MainActor
+    func testBulkChangesToUnknownReadEntriesUseNoArticleRequests() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let window = OfflineWindow(unread: 5, starred: 5, recentRead: 2)
+        let store = try OfflineStore(directory: directory, window: window)
+        let latest = entry("latest", time: 10_000, read: true)
+        let next = entry("next", time: 9_000, read: true)
+        let newRead = entry("new-read", time: 11_000, read: true)
+        try rebuild(store, entries: [latest, next])
+
+        let pages: [ChangeResult] = try (1...5).map { index in
+            let rows = try (1...500).map { row in
+                try change(entry("old-\(index)-\(row)", time: Int64(row), read: true))
+            }.joined(separator: ",")
+            return .page(try page(time: 200, cursor: Int64(100 + index), link: Int64(index),
+                                  more: index < 5, entries: rows), etag: nil)
+        }
+        let transport = FixtureTransport(changes: pages, library: [newRead, latest, next])
+        let library = OfflineLibrary(directory: directory, window: window)
+        library.updateNavigation(navigation)
+        let synced = await library.refresh(api: transport)
+        XCTAssertTrue(synced, library.issue ?? "")
+        XCTAssertEqual(try library.entries(in: .all, limit: 10).map(\.id), ["new-read", "latest"])
+        XCTAssertTrue(try store.missingSummaries(limit: 10).isEmpty)
+        let articleRequests = await transport.articleRequests
+        let listRequests = await transport.listRequests
+        XCTAssertEqual(articleRequests, [])
+        XCTAssertEqual(listRequests, 1)
+    }
+
+    @MainActor
+    func testWindowPruningKeepsPendingEditsAndStars() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try OfflineStore(directory: directory, window: OfflineWindow(recentRead: 1))
+        let newest = entry("newest", time: 50, read: true)
+        let stale = entry("stale", time: 20)
+        let pending = entry("pending", time: 10)
+        let star = entry("star", time: 5, read: true, starred: true)
+        try rebuild(store, entries: [newest, stale, pending, star])
+        try store.saveArticle(article(star), cap: 500)
+        try store.enqueue(pending, operation: .read)
+
+        let rows = [stale, pending].map { original in
+            entry(original.id, time: original.timestamp, read: true)
+        }
+        let changes = try page(time: 125, entries: rows.map(change).joined(separator: ","))
+        try store.apply(changes, etag: nil, after: XCTUnwrap(store.checkpoint()))
+        XCTAssertEqual(try store.entries(in: .all, feedIDs: ["feed"], limit: 10).map(\.id), ["newest", "pending"])
+        XCTAssertEqual(try store.entries(in: .starred, feedIDs: [], limit: 10).map(\.id), ["star"])
+        XCTAssertTrue(try store.downloaded("star"))
+        XCTAssertEqual(try store.edits().map(\.entryID), ["pending"])
+    }
+
+    @MainActor
+    func testHydrationBudgetResumesOnNextSync() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let window = OfflineWindow(articleRequests: 3)
+        let store = try OfflineStore(directory: directory, window: window)
+        try rebuild(store, entries: [])
+        let arrivals = (1...7).map { entry("new-\($0)", time: Int64($0)) }
+        let update = try page(time: 200, entries: arrivals.map(change).joined(separator: ","))
+        let transport = FixtureTransport(changes: [.page(update, etag: "caught-up"), .notModified],
+                                         library: arrivals)
+        let library = OfflineLibrary(directory: directory, window: window)
+        library.updateNavigation(navigation)
+        let first = await library.refresh(api: transport)
+        XCTAssertTrue(first, library.issue ?? "")
+        let firstRequests = await transport.articleRequests
+        XCTAssertEqual(firstRequests.sorted(), ["new-5", "new-6", "new-7"])
+        XCTAssertEqual(try store.missingSummaries(limit: 10).count, 4)
+        let second = await library.refresh(api: transport)
+        XCTAssertTrue(second, library.issue ?? "")
+        let secondRequests = await transport.articleRequests
+        XCTAssertEqual(secondRequests.sorted(), ["new-2", "new-3", "new-4", "new-5", "new-6", "new-7"])
+        XCTAssertEqual(try store.missingSummaries(limit: 10), ["new-1"])
+    }
+
     private func entry(_ id: String, time: Int64, read: Bool = false, starred: Bool = false) -> Entry {
         Entry(id: id, feedId: "feed", feedTitle: "Field Notes", feedUrl: "", title: id, displayTitle: nil,
               excerpt: "", timestamp: time, read: read, starred: starred, readingMinutes: 1,
@@ -175,7 +289,16 @@ final class OfflineTests: XCTestCase {
     private func rebuild(_ store: OfflineStore, entries: [Entry]) throws {
         try store.startRebuild(page(time: 100))
         try store.rebuild(EntryPage(items: entries, continuation: "", order: "newest"), at: XCTUnwrap(store.checkpoint()))
-        try store.rebuild(EntryPage(items: [], continuation: "", order: "newest"), at: XCTUnwrap(store.checkpoint()))
+        try store.rebuild(EntryPage(items: entries, continuation: "", order: "newest"), at: XCTUnwrap(store.checkpoint()))
+        try store.rebuild(EntryPage(items: entries, continuation: "", order: "newest"), at: XCTUnwrap(store.checkpoint()))
+    }
+
+    private func change(_ entry: Entry) throws -> String {
+        let bytes = try JSONSerialization.data(withJSONObject: [
+            "id": entry.id, "feedId": entry.feedId, "linkNumber": entry.timestamp, "read": entry.read,
+            "starred": entry.starred, "stateRevision": 2, "modifiedAtMs": 101, "labelIds": []
+        ])
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private func page(
@@ -193,18 +316,24 @@ private actor FixtureTransport: OfflineTransport {
     struct Request: Sendable { let cursor: SyncCursor?; let etag: String? }
     private var changes: [ChangeResult]
     private let library: [Entry]
+    private let order: String
     private var states: [String: OfflineState]
     private var writes: [Result<MutationResult, PaperError>]
     private(set) var requests: [Request] = []
     private(set) var expectedRevisions: [Int64?] = []
+    private(set) var listRequests = 0
+    private(set) var articleRequests: [String] = []
 
     init(changes: [ChangeResult], library: [Entry], states: [String: OfflineState] = [:],
-         writes: [Result<MutationResult, PaperError>] = []) {
+         writes: [Result<MutationResult, PaperError>] = [], order: String = "newest") {
         self.changes = changes
         self.library = library
         self.states = states
         self.writes = writes
+        self.order = order
     }
+
+    func navigation(etag: String?) async throws -> PaperAPI.NavigationResult { .notModified }
 
     func changes(after cursor: SyncCursor?, etag: String?) async throws -> ChangeResult {
         requests.append(Request(cursor: cursor, etag: etag))
@@ -212,11 +341,22 @@ private actor FixtureTransport: OfflineTransport {
         return changes.removeFirst()
     }
 
-    func entries(in stream: Paper.Stream, matching search: String, after continuation: String, limit: Int?) async throws -> EntryPage {
-        EntryPage(items: stream == .starred ? library.filter(\.starred) : library, continuation: "", order: "newest")
+    func entries(in stream: Paper.Stream, matching search: String, after continuation: String, limit: Int?,
+                 unread: Bool, reverse: Bool) async throws -> EntryPage {
+        listRequests += 1
+        let newest = (order == "newest") != reverse
+        let entries = library.filter {
+            (stream != .starred || $0.starred) && (!unread || !$0.read) && (search != "is:read" || $0.read)
+        }.sorted { newest ? $0.timestamp > $1.timestamp : $0.timestamp < $1.timestamp }
+        let offset = Int(continuation) ?? 0
+        let items = Array(entries.dropFirst(offset).prefix(limit ?? 250))
+        let next = offset + items.count < entries.count ? String(offset + items.count) : ""
+        return EntryPage(items: reverse ? Array(items.reversed()) : items, continuation: reverse ? "" : next,
+                         order: order, previousContinuation: reverse ? next : nil)
     }
 
     func article(_ id: String) async throws -> Article {
+        articleRequests.append(id)
         guard let entry = library.first(where: { $0.id == id }) else { throw PaperError.server(404, nil) }
         return Article(summary: entry, author: "", url: "https://notes.example.org", contentHtml: "<p>Example article</p>",
                        fullText: false, labels: [])

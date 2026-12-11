@@ -3,8 +3,10 @@ import Network
 import Observation
 
 protocol OfflineTransport: Sendable {
+    func navigation(etag: String?) async throws -> PaperAPI.NavigationResult
     func changes(after cursor: SyncCursor?, etag: String?) async throws -> ChangeResult
-    func entries(in stream: Stream, matching search: String, after continuation: String, limit: Int?) async throws -> EntryPage
+    func entries(in stream: Stream, matching search: String, after continuation: String, limit: Int?,
+                 unread: Bool, reverse: Bool) async throws -> EntryPage
     func article(_ id: String) async throws -> Article
     func offlineState(_ id: String) async throws -> OfflineState?
     func update(_ id: String, operation: ArticleOperation, expecting base: OfflineState) async throws -> MutationResult
@@ -29,6 +31,7 @@ final class OfflineLibrary {
 
     @ObservationIgnored private var store: OfflineStore?
     @ObservationIgnored private let directory: URL
+    @ObservationIgnored private let window: OfflineWindow
     @ObservationIgnored private var savedNavigation: NavigationSnapshot?
     @ObservationIgnored private var pathAvailable = true
     @ObservationIgnored private var activeWork: Task<Bool, Never>?
@@ -44,8 +47,9 @@ final class OfflineLibrary {
         self.init(directory: OfflineStore.directory(for: api))
     }
 
-    init(directory: URL) {
+    init(directory: URL, window: OfflineWindow = OfflineWindow()) {
         self.directory = directory
+        self.window = window
         #if DEBUG && targetEnvironment(simulator)
         if PaperAPI.simulatorFixtures != nil, ProcessInfo.processInfo.arguments.contains("--simulate-offline") {
             pathAvailable = false
@@ -66,7 +70,8 @@ final class OfflineLibrary {
     private func open() {
         guard store == nil else { return }
         do {
-            let store = try OfflineStore(directory: directory)
+            let store = try OfflineStore(directory: directory, window: window)
+            try store.boundWindow()
             savedNavigation = try store.navigation()
             supported = try store.checkpoint() == nil ? nil : true
             self.store = store
@@ -276,14 +281,21 @@ final class OfflineLibrary {
         defer { syncing = false }
         do {
             if cleared {
-                try await replay(api, store: store, expedite: expedite)
+                _ = try await replay(api, store: store, expedite: expedite)
                 return true
             }
             if let savedNavigation { try store.saveNavigation(savedNavigation) }
             try await pull(api, store: store)
             isOnline = true
             guard supported == true else { return true }
-            try await replay(api, store: store, expedite: expedite)
+            if try await replay(api, store: store, expedite: expedite),
+               case let .updated(navigation, _) = try await api.navigation(etag: nil) {
+                try Task.checkCancellation()
+                updateNavigation(navigation)
+            }
+            if try store.checkpoint()?.recentReadDirty == true {
+                try await refreshRecentRead(api, store: store)
+            }
             try await hydrateAndDownload(api, store: store)
             isOnline = true
             return true
@@ -323,10 +335,13 @@ final class OfflineLibrary {
         while let current = checkpoint {
             try Task.checkCancellation()
             if let stage = current.rebuild {
-                let stream: Stream = stage == .all ? .all : .starred
-                let page = try await api.entries(in: stream, matching: "", after: current.continuation, limit: 250)
-                try Task.checkCancellation()
-                try store.rebuild(page, at: current)
+                if stage == .all {
+                    try store.restartLegacyRebuild(current)
+                } else {
+                    let result = try await windowPage(api, stage: stage, after: current.continuation,
+                                                      count: current.rebuildCount ?? 0, reverse: current.reverse ?? false)
+                    try store.rebuild(result.page, at: current, reversed: result.reverse)
+                }
                 try publish(contentChanged: true)
             } else {
                 let result = try await api.changes(after: current.cursor, etag: current.etag)
@@ -358,8 +373,50 @@ final class OfflineLibrary {
         }
     }
 
-    private func replay(_ api: any OfflineTransport, store: OfflineStore, expedite: Bool) async throws {
+    private func windowPage(_ api: any OfflineTransport, stage: OfflineCheckpoint.Rebuild,
+                            after continuation: String, count: Int, reverse: Bool) async throws
+        -> (page: EntryPage, reverse: Bool) {
+        let stream: Stream = stage == .starred ? .starred : .all
+        let unread = stage == .unread
+        let limit = min(250, max(1, window.limit(for: stage) - count))
+        func fetch(reverse: Bool) async throws -> EntryPage {
+            // The server can't page backward through a search. On an oldest-first
+            // server, read entries come from a bounded scan of the newest mixed pages.
+            let query = stage == .recentRead && !reverse ? "is:read" : ""
+            let page = try await api.entries(in: stream, matching: query, after: continuation,
+                                             limit: limit, unread: unread, reverse: reverse)
+            try Task.checkCancellation()
+            return page
+        }
+        let page = try await fetch(reverse: reverse)
+        if !reverse, continuation.isEmpty, page.order == "oldest" {
+            return (try await fetch(reverse: true), true)
+        }
+        return (page, reverse)
+    }
+
+    private func refreshRecentRead(_ api: any OfflineTransport, store: OfflineStore) async throws {
+        var items: [Entry] = []
+        var continuation = ""
+        var reverse = false
+        var pages = 0
+        repeat {
+            let result = try await windowPage(api, stage: .recentRead, after: continuation,
+                                              count: items.count, reverse: reverse)
+            reverse = result.reverse
+            items += result.page.items.filter(\.read).prefix(window.recentRead - items.count)
+            let next = reverse ? result.page.previousContinuation ?? "" : result.page.continuation
+            guard next.isEmpty || next != continuation else { throw PaperError.invalidResponse }
+            continuation = next
+            pages += 1
+        } while !continuation.isEmpty && items.count < window.recentRead && pages < (reverse ? 4 : (window.recentRead + 249) / 250)
+        try store.refreshRecentRead(items)
+        try publish(contentChanged: true)
+    }
+
+    private func replay(_ api: any OfflineTransport, store: OfflineStore, expedite: Bool) async throws -> Bool {
         var attempted: Set<String> = []
+        var resolved = false
         while let edit = try store.queueHeads().first(where: {
             guard !attempted.contains($0.entryID) else { return false }
             guard let retry = $0.retry else { return true }
@@ -371,6 +428,7 @@ final class OfflineLibrary {
                 let result = try await send(edit, api: api)
                 try Task.checkCancellation()
                 try store.resolve(edit, with: result)
+                resolved = true
                 try publish(contentChanged: true)
             } catch PaperError.expiredSignIn {
                 throw PaperError.expiredSignIn
@@ -385,6 +443,7 @@ final class OfflineLibrary {
                 if case PaperError.unreachable = error { throw error }
             }
         }
+        return resolved
     }
 
     private func send(_ edit: OfflineEdit, api: any OfflineTransport) async throws -> MutationResult {
@@ -397,18 +456,23 @@ final class OfflineLibrary {
     }
 
     private func hydrateAndDownload(_ api: any OfflineTransport, store: OfflineStore) async throws {
-        let missing = try store.missingSummaries()
+        var remaining = window.articleRequests
+        let missing = try store.missingSummaries(limit: remaining)
         for start in stride(from: 0, to: missing.count, by: 3) {
             let group = missing[start..<min(start + 3, missing.count)]
-            for article in try await Self.fetch(group, api: api) {
+            remaining -= group.count
+            let articles = try await Self.fetch(group, api: api)
+            let found = Set(articles.map(\.summary.id))
+            for id in group where !found.contains(id) { try store.discardMissingSummary(id) }
+            for article in articles {
                 try store.hydrate(article, visible: activeFeedIDs.contains(article.summary.feedId))
                 if !article.summary.read || article.summary.starred { try store.saveArticle(article, cap: cap) }
             }
-            try publish(contentChanged: true)
         }
 
+        try store.boundWindow()
         try store.prune(cap: cap)
-        let candidates = try store.downloadCandidates(cap: cap).filter { try !store.downloaded($0) }
+        let candidates = try store.downloadCandidates(cap: cap).filter { try !store.downloaded($0) }.prefix(remaining)
         for start in stride(from: 0, to: candidates.count, by: 3) {
             let group = candidates[start..<min(start + 3, candidates.count)]
             var capReached = false
@@ -419,7 +483,7 @@ final class OfflineLibrary {
             try publish()
             if capReached, usage.bytes > 0 { break }
         }
-        try publish()
+        try publish(contentChanged: true)
     }
 
     private nonisolated static func fetch(_ ids: ArraySlice<String>, api: any OfflineTransport) async throws -> [Article] {
