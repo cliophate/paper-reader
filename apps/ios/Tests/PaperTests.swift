@@ -154,7 +154,7 @@ final class PaperTests: XCTestCase {
         for (theme, paper, ink) in [
             (PaperTheme.light, "#ffffff", "#191918"),
             (.dark, "#232321", "#f1f0eb"),
-            (.black, "#111110", "#f1f0eb")
+            (.black, "#000000", "#f1f0eb")
         ] {
             let html = ReaderTemplate.render(article.entry, theme: theme)
             XCTAssertTrue(html.contains("http-equiv=\"Content-Security-Policy\""))
@@ -234,7 +234,7 @@ final class PaperTests: XCTestCase {
         let style = ReaderTemplate.Style(theme: .black, fontSize: 20, font: .newsreader, lineSpacing: 18, column: .small)
         context.objectForKeyedSubscript("paperAppearance")?.invokeMethod("apply", withArguments: [style.root, style.main])
         let applied = context.evaluateScript("""
-        root.get("--paper") === "#111110" && root.get("--reader-size") === "21.0px" &&
+        root.get("--paper") === "#000000" && root.get("--reader-size") === "21.0px" &&
         main.get("--reader-line") === "1.8" && main.get("--reader-width") === "600px" &&
         main.get("--reader-font").includes("Newsreader") && paragraph.getBoundingClientRect().top === -20;
         """)
