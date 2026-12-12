@@ -4,6 +4,29 @@ import XCTest
 
 final class OfflineTests: XCTestCase {
     @MainActor
+    func testReadingPositionSurvivesReopeningTheStoreAndClearingDownloads() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        var story = entry("progress", time: 20)
+        story.readingPosition = 0.2
+        story.lastReadAt = "2026-01-02T00:00:00.000Z"
+        let original = try await store.readingPosition(story, article: story)
+        XCTAssertEqual(original, 0.2)
+        try await store.savePosition(0.7, for: story.id)
+        let reopened = OfflineStore(directory: directory)
+        let local = try await reopened.readingPosition(story, article: story)
+        XCTAssertEqual(local, 0.7)
+        try await reopened.clear()
+        let pending = try await reopened.readingPosition(story, article: story)
+        XCTAssertEqual(pending, 0.7)
+        story.readingPosition = 0.4
+        story.lastReadAt = "2026-01-03T00:00:00.000Z"
+        let newer = try await reopened.readingPosition(story, article: story)
+        XCTAssertEqual(newer, 0.4)
+    }
+
+    @MainActor
     func testLivePageKeepsASelectionFromTheCachedPreview() {
         let open = entry("open", time: 20)
         let other = entry("other", time: 10)

@@ -171,6 +171,8 @@ struct Entry: Codable, Identifiable, Equatable {
     var labels: [Article.Label]? = nil
     var url: String? = nil
     var searchSnapshot: String? = nil
+    var readingPosition: Double? = nil
+    var lastReadAt: String? = nil
 
     var originalURL: URL? { url.flatMap { URL(string: $0, encodingInvalidCharacters: false)?.readerLink } }
 
@@ -466,6 +468,14 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             // A retry can follow a delete whose response was lost.
             return
         }
+    }
+
+    func saveReading(_ items: [ReadingEdit]) async throws -> [ReadingReceipt] {
+        struct Batch: Encodable { let items: [ReadingEdit] }
+        struct Response: Decodable { let results: [ReadingReceipt] }
+        let response: Response = try await post("/api/reading/batch", body: Batch(items: items))
+        guard response.results.map(\.id) == items.map(\.id) else { throw PaperError.invalidResponse }
+        return response.results
     }
 
     func article(_ id: String) async throws -> Article {

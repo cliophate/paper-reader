@@ -55,6 +55,7 @@ struct ChangePage: Decodable {
 
     let entries: [Entry]
     let deletedEntryIds: [String]
+    var readingProgress: [ReadingPosition]? = nil
     let labels: [SyncLabel]
     let reset: Bool
     let serverTimeMs: Int64
@@ -162,6 +163,9 @@ actor OfflineStore {
     private var snapshotSequence = 0
     private var navigationRequest = UUID()
     private var navigationGeneration = 0
+    // Keep the revision the reader actually opened, even if a background
+    // sync receives a newer position before the visit is flushed.
+    private var readingBases: [String: String] = [:]
 
     @MainActor static func directory(for api: PaperAPI) -> URL {
         #if DEBUG && targetEnvironment(simulator)
@@ -340,6 +344,7 @@ actor OfflineStore {
         try database.transaction {
             try database.run("DELETE FROM entries")
             try database.run("DELETE FROM settings WHERE key IN ('order-all', 'order-starred')")
+            try mergeReading(page)
             try set("labels", page.labels)
             try set("checkpoint", OfflineCheckpoint(cursor: .init(time: page.serverTimeMs), rebuild: .unread))
             try markNavigationDirty()
@@ -404,6 +409,7 @@ actor OfflineStore {
     func apply(_ page: ChangePage, etag: String?, after checkpoint: OfflineCheckpoint) throws {
         let cursor = try page.next(after: checkpoint.cursor)
         try database.transaction {
+            try mergeReading(page)
             var recentReadDirty = checkpoint.recentReadDirty == true
             let deleted = page.deletedEntryIds.map(OfflineDatabase.Value.text)
             if !deleted.isEmpty {
@@ -799,11 +805,58 @@ actor OfflineStore {
         }
     }
 
+    private func readingPositions() throws -> ReadingPositions {
+        try setting("reading") ?? ReadingPositions()
+    }
+
+    private func mergeReading(_ page: ChangePage) throws {
+        guard let updates = page.readingProgress, !updates.isEmpty else { return }
+        var positions = try readingPositions()
+        positions.merge(updates)
+        try set("reading", positions)
+    }
+
+    func readingPosition(_ entry: Entry, article: Entry) throws -> Double {
+        var positions = try readingPositions()
+        let value = positions.open(entry, article: article)
+        readingBases[entry.id] = positions.base(for: entry.id)
+        try set("reading", positions)
+        return value
+    }
+
+    func savePosition(_ position: Double, for id: String) throws {
+        var positions = try readingPositions()
+        positions.save(position, for: id, base: readingBases[id])
+        try set("reading", positions)
+    }
+
+    func replayPositions(_ api: PaperAPI) async throws {
+        while true {
+            try Task.checkCancellation()
+            var positions = try readingPositions()
+            let edits = Array(positions.pending.values.prefix(200))
+            guard !edits.isEmpty else { return }
+            let receipts = try await api.saveReading(edits)
+            positions = try readingPositions()
+            for (edit, receipt) in zip(edits, receipts) {
+                positions.reconcile(receipt, sent: edit)
+                if receipt.status == .saved, readingBases[edit.id] == edit.base {
+                    readingBases[edit.id] = receipt.updatedAt
+                }
+            }
+            try set("reading", positions)
+        }
+    }
+
     func clear() throws {
         navigationRequest = UUID()
         try database.transaction {
             try database.run("DELETE FROM entries")
+            var positions = try readingPositions()
             try database.run("DELETE FROM settings WHERE key NOT IN ('notice', 'notices')")
+            positions.clearCache()
+            readingBases.removeAll()
+            if !positions.pending.isEmpty { try set("reading", positions) }
         }
     }
 

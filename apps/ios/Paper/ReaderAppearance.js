@@ -2,6 +2,40 @@
     const main = document.querySelector("main");
     const blocks = main.querySelectorAll("article :is(p, h1, h2, h3, h4, h5, h6, li, pre, figure, table)");
     let revision = 0;
+    const bridge = window.webkit.messageHandlers.readerHighlights;
+    const saved = Math.max(0, Math.min(1, Number(main.dataset.position) || 0));
+    const maximum = () => Math.max(0, document.documentElement.scrollHeight - innerHeight);
+    let restoredTop = 0;
+    let restoring = true;
+
+    function restoreFraction() {
+        if (!restoring) return;
+        scrollTo({ top: maximum() * saved, behavior: "instant" });
+        restoredTop = scrollY;
+    }
+
+    const layout = new ResizeObserver(restoreFraction);
+    layout.observe(main);
+    function release() {
+        restoring = false;
+        layout.disconnect();
+    }
+    for (const type of ["pointerdown", "touchstart", "wheel", "keydown"]) {
+        addEventListener(type, release, { capture: true, passive: true, once: true });
+    }
+    addEventListener("scroll", () => {
+        if (restoring && Math.abs(scrollY - restoredTop) <= 1) return;
+        release();
+        const height = maximum();
+        if (height > 0) {
+            bridge.postMessage({ kind: "position", value: Math.max(0, Math.min(1, scrollY / height)) });
+        }
+    }, { passive: true });
+    restoreFraction();
+    document.fonts.ready.then(() => {
+        restoreFraction();
+        requestAnimationFrame(() => bridge.postMessage({ kind: "ready" }));
+    });
 
     function readingPosition() {
         if (scrollY <= 0) return null;
@@ -22,6 +56,7 @@
 
     globalThis.paperAppearance = {
         async apply(root, article) {
+            release();
             const update = ++revision;
             const position = readingPosition();
             // The app sets individual CSSOM properties. The page's nonce-only

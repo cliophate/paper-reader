@@ -56,7 +56,8 @@ enum ReaderTemplate {
         render(article, style: Style(theme: theme, fontSize: fontSize, font: font, lineSpacing: lineSpacing, column: column))
     }
 
-    static func render(_ article: Article, style: Style, offline: Bool = false) -> String {
+    static func render(_ article: Article, style: Style, offline: Bool = false,
+                       position: Double = 0, next: String? = nil) -> String {
         let entry = article.summary
         let nonce = UUID().uuidString
         let base = article.originalURL.map { "<base href=\"\(escape($0.absoluteString))\">" } ?? ""
@@ -69,6 +70,7 @@ enum ReaderTemplate {
             .joined()
         let chips = article.labels.map { "<li>\(escape($0.title))</li>" }.joined()
         let labels = chips.isEmpty ? "" : "<ul class=\"labels\" aria-label=\"Article labels\">\(chips)</ul>"
+        let footer = next.map { "Next: \(escape($0))" } ?? ""
         let body = article.contentHtml.isEmpty ? "<p>\(escape(entry.excerpt))</p>" : article.contentHtml
 
         let passageBody = article.contentHtml.isEmpty ? "" : " data-passage-body=\"\(article.fullText ? "full" : "feed")\""
@@ -116,6 +118,14 @@ enum ReaderTemplate {
             .labels { list-style: none; padding: 0; margin-top: 12px; gap: 6px; }
             .labels li { background: var(--soft); border: 1px solid var(--rule); border-radius: 1em; padding: 2px 9px; }
             article { color: var(--body-ink); }
+            main > footer {
+              margin-top: 2rem;
+              padding-top: 1rem;
+              border-top: 1px solid var(--rule);
+              font: .8rem/1.5 'Inter Variable', system-ui, sans-serif;
+              color: var(--muted);
+            }
+            main > footer:empty { display: none; }
             ::highlight(paper-passages) {
               background-color: var(--highlight-fill);
               color: var(--highlight-ink);
@@ -146,7 +156,7 @@ enum ReaderTemplate {
           </style>
         </head>
         <body>
-          <main>
+          <main data-position="\(position)">
             <header>
               <p class="feed">\(escape(entry.feedTitle))</p>
               <h1>\(escape(entry.headline))</h1>
@@ -154,6 +164,7 @@ enum ReaderTemplate {
               \(labels)
             </header>
             <article\(passageBody)>\(body)</article>
+            <footer>\(footer)</footer>
           </main>
         </body>
         </html>

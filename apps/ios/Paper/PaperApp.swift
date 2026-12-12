@@ -10,6 +10,7 @@ struct PaperApp: App {
         WindowGroup {
             PaperRoot(library: $library)
         }
+        .commands { ReaderCommands() }
         .backgroundTask(.appRefresh(PaperBackground.identifier)) {
             await refreshInBackground()
         }
@@ -207,6 +208,8 @@ private struct PaperRoot: View {
             if PaperAPI.simulatorFixtures != nil,
                ProcessInfo.processInfo.arguments.contains("--clear-test-session") {
                 try SessionKeychain.remove()
+                UserDefaults.standard.removeObject(forKey: "readerPortraitLevel")
+                UserDefaults.standard.removeObject(forKey: "readerLandscapeLevel")
                 UserDefaults.standard.removeObject(forKey: "readerTextSize")
                 UserDefaults.standard.removeObject(forKey: "offlineArticleCap")
                 if let directory = HighlightStore.simulatorQueueDirectory,
@@ -361,6 +364,7 @@ private struct PaperRoot: View {
                 signOut(message: PaperError.expiredSignIn.localizedDescription)
             }
         }.id(ObjectIdentifier(model))
+            .environment(\.readerSettingsOpen, showingSettings)
     }
 }
 

@@ -9,6 +9,7 @@ struct ReaderPresentation {
     var readerWidth: CGFloat = 0
     var appearanceAnchor = UnitPoint.top
     let appearanceViews = AppearanceViews()
+    let controls = ReaderControls()
 }
 
 // The navigation bar and detail column have separate SwiftUI coordinate spaces.
@@ -58,6 +59,10 @@ struct ArticleReader: View {
     @State private var removedHighlight: RemovedHighlight?
     @Binding var presentation: ReaderPresentation
     @State private var article: Article?
+    @State private var buffer = ReaderBuffer()
+    @State private var position = 0.0
+    @State private var pull = ReaderPull.idle
+    @State private var thresholdFeedback = 0
     @State private var issue: String?
     @State private var retry = 0
     @State private var link: BrowserLink?
@@ -73,6 +78,12 @@ struct ArticleReader: View {
     let toggleFocus: () -> Void
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
+
+    private var neighbors: ReaderNeighbors {
+        ReaderNeighbors(current: entry.id, previous: stories.neighbor(-1)?.id, next: stories.neighbor(1)?.id)
+    }
+
+    private var originalURL: URL? { article?.summary.id == entry.id ? article?.originalURL : nil }
 
     private var updating: Bool { stories.updating.contains(entry.id) }
 
@@ -96,13 +107,33 @@ struct ArticleReader: View {
                 ReaderWebView(
                     article: article, offline: !offline.isOnline, textSize: textSize, font: settings.font,
                     lineSpacing: settings.lineSpacing, column: settings.column,
-                    highlights: highlights.highlights(for: entry.id),
+                    controls: presentation.controls, position: position, store: offline,
+                    next: article.summary.id == entry.id ? stories.neighbor(1) : nil,
+                    onPull: { state in
+                        if state == .ready, pull != .ready { thresholdFeedback += 1 }
+                        pull = state
+                    },
+                    advance: { if stories.selection == article.summary.id { move(by: 1) } },
+                    highlights: highlights.highlights(for: article.summary.id),
                     addHighlight: addHighlight, removeHighlight: requestRemoval,
                     highlightError: { highlightingIssue = $0 }, onTestState: { readerTestState = $0 },
                     openLink: { link = BrowserLink(url: $0) },
                     onError: { issue = "Paper could not display this article." }
                 )
-                .id(retry)
+                .allowsHitTesting(article.summary.id == entry.id)
+                .overlay(alignment: .bottom) {
+                    if pull != .idle, let next = stories.neighbor(1) {
+                        Label(pull == .ready ? "Release for \(next.headline)" : "Pull up for \(next.headline)",
+                              systemImage: pull == .ready ? "arrow.up.circle.fill" : "arrow.up")
+                            .font(.inter(13, .semibold))
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(2)
+                            .padding(12)
+                            .background(theme.readerBackground)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .sensoryFeedback(.impact(weight: .light), trigger: thresholdFeedback)
             } else {
                 ProgressView("Loading article")
                     .foregroundStyle(theme.muted)
@@ -113,17 +144,14 @@ struct ArticleReader: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
-                    .keyboardShortcut(shortcut("k"))
                     .disabled(!stories.hasPrevious)
                 Button("Next article", systemImage: "chevron.down") { move(by: 1) }
-                    .keyboardShortcut(shortcut("j"))
                     .disabled(!stories.hasNext || stories.loading)
                 appearanceButton
                 Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.fill" : "star") {
                     change(entry.starred ? .unstar : .star)
                 }
                 .tint(entry.starred ? theme.signal : theme.ink)
-                .keyboardShortcut(shortcut("s"))
                 .disabled(updating)
                 markRead
                 if !compactActions { focusButton }
@@ -175,7 +203,7 @@ struct ArticleReader: View {
             }
             #endif
         }
-        .task(id: scenePhase) {
+        .task(id: scenePhase == .active ? entry.id : nil) {
             if scenePhase == .active { await highlights.refresh(entryId: entry.id, api: api, onExpired: onExpired) }
         }
         .alert("Highlight", isPresented: Binding(
@@ -201,44 +229,55 @@ struct ArticleReader: View {
             }
             Button("Keep change", role: .cancel) {}
         }
-        .task(id: retry) {
+        .onChange(of: entry.id) {
+            link = nil
+            removedHighlight = nil
+            removeWithNotes = nil
+            highlightingIssue = nil
+            confirmingCancel = false
+            readerTestState = ""
+            pull = .idle
+        }
+        .onDisappear { buffer.retain([]) }
+        .task(id: neighbors) {
+            let ids = neighbors
+            buffer.retain(Set(ids.adjacent + [ids.current]))
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            if ids.next == nil, stories.hasMore, !stories.loading {
+                await stories.load(api: api, offline: offline, filter: filter, replacing: false, onExpired: onExpired)
+            }
+            for id in ids.adjacent {
+                guard !Task.isCancelled else { return }
+                _ = try? await buffer.load(id, api: api, offline: offline, prefetch: true)
+            }
+        }
+        .task(id: Load(id: entry.id, retry: retry)) {
             issue = nil
-            article = nil
             do {
-                let loaded = try await loadArticle()
+                let loaded = try await buffer.load(entry.id, api: api, offline: offline)
                 try Task.checkCancellation()
+                let saved = await offline.readingPosition(entry, article: loaded.summary)
+                try Task.checkCancellation()
+                position = saved
                 article = loaded
                 if stories.selected?.id == entry.id, stories.selected?.read == false {
-                    change(.read)
+                    change(.read, automatic: true)
                 }
             } catch PaperError.expiredSignIn {
                 if !Task.isCancelled { onExpired() }
             } catch is CancellationError {
                 return
             } catch {
-                if !Task.isCancelled { issue = error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                if case PaperError.unreachable = error { offline.disconnected() }
+                issue = error.localizedDescription
             }
         }
     }
 
-    private func loadArticle() async throws -> Article {
-        if let article = try? await offline.article(entry.id) { return article }
-        if offline.canRequestServer {
-            do {
-                let article = try await api.article(entry.id)
-                try Task.checkCancellation()
-                offline.reachedServer()
-                Task { await offline.recordOpened(article) }
-                return article
-            } catch PaperError.unreachable {
-                offline.disconnected()
-            }
-        }
-        throw ReaderOfflineError()
-    }
-
-    private struct ReaderOfflineError: LocalizedError {
-        var errorDescription: String? { "This article hasn't been downloaded. Connect to your server to open it." }
+    private struct Load: Equatable {
+        let id: String
+        let retry: Int
     }
 
     private func highlightStatus(_ message: String) -> some View {
@@ -262,10 +301,12 @@ struct ArticleReader: View {
     }
 
     private func addHighlight(_ anchor: PassageAnchor) {
+        guard article?.summary.id == entry.id, stories.selection == entry.id else { return }
         highlights.add(anchor, to: entry.id)
     }
 
     private func requestRemoval(_ id: String) {
+        guard article?.summary.id == entry.id, stories.selection == entry.id else { return }
         if highlights.hasNotes(highlight: id, in: entry.id) { removeWithNotes = id }
         else { removeHighlight(id, offerUndo: true) }
     }
@@ -304,23 +345,21 @@ struct ArticleReader: View {
                systemImage: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
             toggleFocus()
         }
-        .keyboardShortcut(shortcut("f"))
         .accessibilityIdentifier("reader-focus")
     }
 
     private var shareButton: some View {
         Button("Share article", systemImage: "square.and.arrow.up") {
-            if let original = article?.originalURL { presentation.share = BrowserLink(url: original) }
+            if let original = originalURL { presentation.share = BrowserLink(url: original) }
         }
-        .disabled(article?.originalURL == nil)
+        .disabled(originalURL == nil)
     }
 
     private var safariButton: some View {
         Button("Open original in Safari", systemImage: "safari") {
-            if let original = article?.originalURL { openURL(original) }
+            if let original = originalURL { openURL(original) }
         }
-        .keyboardShortcut(shortcut("o"))
-        .disabled(article?.originalURL == nil)
+        .disabled(originalURL == nil)
     }
 
     private var appearanceButton: some View {
@@ -342,25 +381,20 @@ struct ArticleReader: View {
             change(current.read ? .unread : .read)
         }
         .id(current.read)
-        .keyboardShortcut(shortcut("m"))
         .disabled(updating)
-    }
-
-    private func shortcut(_ key: KeyEquivalent) -> KeyboardShortcut? {
-        stories.searchPresented ? nil : KeyboardShortcut(key, modifiers: [])
     }
 
     private func move(by step: Int) {
         Task { await stories.move(by: step, api: api, offline: offline, filter: filter, onExpired: onExpired) }
     }
 
-    private func change(_ operation: ArticleOperation) {
+    private func change(_ operation: ArticleOperation, automatic: Bool = false) {
         guard let entry = stories.selected, entry.id == self.entry.id else { return }
         Task {
-            if await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired),
-               offline.supported != true {
-                await onUpdate()
-            }
+            guard await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired)
+            else { return }
+            if !automatic { stories.readerFeedback += 1 }
+            if offline.supported != true { await onUpdate() }
         }
     }
 }

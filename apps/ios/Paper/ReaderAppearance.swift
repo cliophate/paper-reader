@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ReaderAppearance: View {
     @Environment(\.paperTheme) private var theme
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var contentHeight: CGFloat?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("appearance") private var appearance: Appearance = .system
@@ -15,21 +17,27 @@ struct ReaderAppearance: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Appearance")
-                    .font(.inter(17, .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Done") { dismiss() }
-                    .frame(minHeight: 44)
-                    .tint(theme.signal)
+            if sizeClass == .compact {
+                HStack {
+                    Text("Appearance")
+                        .font(.inter(17, .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .frame(minHeight: 44)
+                        .tint(theme.signal)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 6)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 6)
-            ScrollView { controls }
-                .scrollBounceBehavior(.basedOnSize)
+            ScrollView {
+                controls
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .frame(idealHeight: contentHeight)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(idealWidth: 400, maxWidth: 400, idealHeight: 680, maxHeight: 680)
+        .frame(idealWidth: 400, maxWidth: 400)
         .background(theme.panel)
         .foregroundStyle(theme.ink)
         .font(.inter(15))
@@ -51,7 +59,7 @@ struct ReaderAppearance: View {
         VStack(alignment: .leading, spacing: 20) {
             segmented("Theme") {
                 PaperSegments(selection: $appearance, values: [.light, .dark, .black, .system],
-                              title: \.rawValue, label: "Theme")
+                              title: \.rawValue, label: "Theme", identifier: "reader-theme")
             }
 
             segmented("Column") {

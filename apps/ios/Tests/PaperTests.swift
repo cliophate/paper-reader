@@ -177,6 +177,41 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(entry.starred)
     }
 
+    func testReadingEditsUseLastServerDateAndHandleRacingScroll() throws {
+        let page: EntryPage = try fixture("entries")
+        let story = try XCTUnwrap(page.items.first)
+        var positions = ReadingPositions()
+        positions.save(0.25, for: story.id)
+        let first = try XCTUnwrap(positions.pending[story.id])
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(first)) as? [String: Any]
+        XCTAssertTrue(json?["base"] is NSNull)
+        positions.save(0.4, for: story.id)
+        positions.reconcile(.init(id: story.id, status: .saved, position: 0.25, updatedAt: "2026-01-02"), sent: first)
+        let second = try XCTUnwrap(positions.pending[story.id])
+        XCTAssertEqual(second.base, "2026-01-02")
+        XCTAssertEqual(positions.open(story, article: story), 0.4)
+        positions.reconcile(.init(id: story.id, status: .conflict, position: 0.8, updatedAt: "2026-01-03"), sent: second)
+        XCTAssertNil(positions.pending[story.id])
+        XCTAssertEqual(positions.open(story, article: story), 0.8)
+        XCTAssertEqual(positions.open(page.items[1], article: page.items[1]), 0)
+    }
+
+    @MainActor
+    func testLevelsAndEndOfArticle() throws {
+        XCTAssertEqual(ReaderLevel.article.visible(hasSelection: false), .doubleColumn)
+        XCTAssertEqual(ReaderLevel.article.visible(hasSelection: true), .detailOnly)
+        XCTAssertEqual(ReaderLevel(visibility: .all), .sidebar)
+        XCTAssertEqual(ReaderPull(overscroll: -100), .idle)
+        XCTAssertEqual(ReaderPull(overscroll: 40), .pulling)
+        XCTAssertEqual(ReaderPull(overscroll: 64), .ready)
+        struct Item: Decodable { let entry: Article }
+        let item: Item = try fixture("article-harbor")
+        let style = ReaderTemplate.Style(theme: .black, fontSize: 19, font: .literata, lineSpacing: 17, column: .large)
+        let html = ReaderTemplate.render(item.entry, style: style, position: 0.25, next: "<River> & sea")
+        XCTAssertTrue(html.contains("<footer>Next: &lt;River&gt; &amp; sea</footer>"))
+        XCTAssertTrue(html.contains(#"data-position="0.25""#))
+    }
+
     @MainActor
     func testReaderEscapesMetadataAndKeepsArticleMarkup() throws {
         let data = Data("""
@@ -297,9 +332,20 @@ final class PaperTests: XCTestCase {
                 return { top, bottom: top + 120, height: 120 };
             }
         };
+        const window = { webkit: { messageHandlers: { readerHighlights: { postMessage() {} } } } };
+        const handlers = {};
+        function addEventListener(name, callback) { handlers[name] = callback; }
+        function requestAnimationFrame(callback) { callback(); }
+        let resize;
+        class ResizeObserver {
+            constructor(callback) { resize = callback; }
+            observe() {}
+            disconnect() {}
+        }
+        function scrollTo({ top }) { scrollY = top; }
         const document = {
-            documentElement: { style: root },
-            querySelector() { return { style: main, querySelectorAll: () => [paragraph] }; },
+            documentElement: { style: root, scrollHeight: 1600 },
+            querySelector() { return { dataset: { position: "0.25" }, style: main, querySelectorAll: () => [paragraph] }; },
             fonts: { ready: Promise.resolve() }
         };
         root.setProperty = root.set.bind(root);
@@ -307,6 +353,9 @@ final class PaperTests: XCTestCase {
         function scrollBy({ top }) { scrollY += top; }
         """)
         context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        XCTAssertEqual(context.evaluateScript("scrollY")?.toDouble(), 250)
+        XCTAssertEqual(context.evaluateScript("document.documentElement.scrollHeight = 2600; resize(); scrollY")?.toDouble(), 500)
+        XCTAssertEqual(context.evaluateScript("handlers.pointerdown(); scrollY = 250; resize(); scrollY")?.toDouble(), 250)
         let style = ReaderTemplate.Style(theme: .black, fontSize: 20, font: .newsreader, lineSpacing: 18, column: .small)
         context.objectForKeyedSubscript("paperAppearance")?.invokeMethod("apply", withArguments: [style.root, style.main])
         let applied = context.evaluateScript("""

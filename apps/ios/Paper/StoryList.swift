@@ -346,6 +346,8 @@ struct StoryFilter: Hashable {
 final class StoryListModel {
     var search = ""
     var searchPresented = false
+    var requestMarkAll = false
+    var readerFeedback = 0
     var selection: String? {
         didSet {
             guard oldValue != selection, filter?.readFilter == .read else { return }
@@ -429,6 +431,11 @@ final class StoryListModel {
     var hasMore: Bool { !continuation.isEmpty }
     var hasPrevious: Bool { selectedIndex.map { $0 > 0 } ?? false }
     var hasNext: Bool { selectedIndex.map { $0 + 1 < entries.count || hasMore } ?? false }
+
+    func neighbor(_ distance: Int) -> Entry? {
+        guard let index = selectedIndex, entries.indices.contains(index + distance) else { return nil }
+        return entries[index + distance]
+    }
 
     private var selectedIndex: Int? { entries.firstIndex { $0.id == selection } }
 
@@ -626,7 +633,10 @@ final class StoryListModel {
     func move(
         by step: Int, api: any OfflineTransport, offline: OfflineLibrary, filter: StoryFilter, onExpired: @MainActor () -> Void
     ) async {
-        guard let selection, let index = selectedIndex else { return }
+        guard let selection, let index = selectedIndex else {
+            self.selection = step > 0 ? entries.first?.id : entries.last?.id
+            return
+        }
         if step > 0, index + step == entries.count, hasMore {
             await load(api: api, offline: offline, filter: filter, replacing: false, onExpired: onExpired)
         }

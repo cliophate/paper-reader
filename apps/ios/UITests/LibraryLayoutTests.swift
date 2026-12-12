@@ -127,9 +127,10 @@ final class LibraryLayoutTests: XCTestCase {
         try await verifyRemoveAndUndo(in: app)
         openAppearance(in: app)
         attachScreenshot(in: app, name: "iPad mini Landscape Light Appearance")
-        app.buttons["Done"].tap()
+        closeAppearance(in: app)
         attachScreenshot(in: app, name: "iPad mini Landscape Light highlights")
         try await verifyWidths(in: app)
+        try await verifyContinueReading(in: app)
         verifyUnreadFilter(in: app)
         verifySearchTyping(in: app)
     }
@@ -147,12 +148,10 @@ final class LibraryLayoutTests: XCTestCase {
         let more = app.buttons["reader-more"]
         XCTAssertEqual(more.exists, narrow)
         if narrow { XCTAssertFalse(app.buttons["Share article"].exists) }
-        let done = app.buttons["Done"]
         for pass in 0..<2 {
             openAppearance(in: app)
             if pass == 0 { attachScreenshot(in: app, name: screenshot) }
-            done.tap()
-            XCTAssertTrue(done.waitForNonExistence(timeout: 10))
+            closeAppearance(in: app)
             if pass == 1 { break }
             if narrow {
                 more.tap()
@@ -182,8 +181,7 @@ final class LibraryLayoutTests: XCTestCase {
             let segment = app.segmentedControls.buttons[title]
             XCTAssertTrue(segment.waitForExistence(timeout: 10))
             segment.tap()
-            app.buttons["Done"].tap()
-            XCTAssertTrue(app.buttons["Done"].waitForNonExistence(timeout: 10))
+            closeAppearance(in: app)
             for _ in 0..<40 where !diagnostic.label.hasSuffix(" | " + percent) {
                 try await Task.sleep(for: .milliseconds(250))
             }
@@ -195,6 +193,23 @@ final class LibraryLayoutTests: XCTestCase {
             previous = width
             attachScreenshot(in: app, name: "iPad mini Landscape Light column \(title)")
         }
+    }
+
+    @MainActor
+    private func verifyContinueReading(in app: XCUIApplication) async throws {
+        let web = app.webViews.firstMatch
+        let footer = web.staticTexts["Next: Tide tables for the harbor"]
+        for _ in 0..<10 {
+            if footer.isHittable { break }
+            app.typeKey(" ", modifierFlags: [])
+            try await Task.sleep(for: .milliseconds(600))
+        }
+        XCTAssertTrue(footer.isHittable)
+        attachScreenshot(in: app, name: "iPad mini Landscape Light next article")
+        let start = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        let end = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 20))
     }
 
     @MainActor
@@ -307,13 +322,33 @@ final class LibraryLayoutTests: XCTestCase {
     @MainActor
     private func verifyReader(in app: XCUIApplication, orientation: String, appearance: String) async throws {
         let story = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
-        story.tap()
+        if orientation == "Landscape" { app.typeKey("j", modifierFlags: []) }
+        else { story.tap() }
 
         let web = app.webViews.firstMatch
         let headline = web.staticTexts["A map of the harbor"]
         verifyArticleLoaded(in: app, headline: headline)
         XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
         XCTAssertTrue(app.buttons["Unstar"].isHittable)
+        if orientation == "Portrait" {
+            for _ in 0..<20 where story.exists && story.isHittable {
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertFalse(story.exists && story.isHittable)
+            attachScreenshot(in: app, name: "iPad mini Portrait Black opening in Focus")
+            app.typeKey(" ", modifierFlags: [])
+            _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
+            app.typeKey("j", modifierFlags: [])
+            XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 30))
+            XCTAssertFalse(story.exists && story.isHittable)
+            app.typeKey("k", modifierFlags: [])
+            XCTAssertTrue(headline.waitForExistence(timeout: 30))
+            _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
+            web.swipeDown(velocity: .fast)
+            _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: false)
+            app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+            XCTAssertTrue(story.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        }
         XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 10))
         verifyReadButton(in: app)
         let name = "iPad mini \(orientation) \(appearance)"
@@ -343,14 +378,14 @@ final class LibraryLayoutTests: XCTestCase {
 
         openAppearance(in: app)
         app.typeKey("j", modifierFlags: [])
-        XCTAssertTrue(app.buttons["Done"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.segmentedControls["reader-theme"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 60))
         openAppearance(in: app)
         app.typeKey("k", modifierFlags: [])
-        XCTAssertTrue(app.buttons["Done"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.segmentedControls["reader-theme"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(headline.waitForExistence(timeout: 60))
         openAppearance(in: app)
-        app.buttons["Done"].tap()
+        closeAppearance(in: app)
     }
 
     @MainActor
@@ -386,7 +421,7 @@ final class LibraryLayoutTests: XCTestCase {
         app.buttons["reader-font-newsreader"].tap()
         increment("reader-text-size", in: app)
         increment("reader-line-spacing", in: app)
-        app.buttons["Done"].tap()
+        closeAppearance(in: app)
 
         let after = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
                                             line: "1.8", scrolled: true)
@@ -456,14 +491,21 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let anchor = button.frame
         button.tap()
-        let title = app.staticTexts["Appearance"]
-        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
-        // The header has equal padding on both sides. Aa has room on each side
-        // for the full width of the popover, so the arrow should be centered.
-        let center = (title.frame.minX + app.buttons["Done"].frame.maxX) / 2
-        XCTAssertEqual(center, anchor.midX, accuracy: 4, "Expected Appearance to point at Aa")
-        XCTAssertLessThan(abs(title.frame.midY - anchor.maxY), 85, "Expected a popover anchored in the toolbar")
-        XCTAssertTrue(app.buttons["reader-font-opendyslexic"].isHittable, "The last font should fit without scrolling")
+        let theme = app.segmentedControls["reader-theme"]
+        XCTAssertTrue(theme.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["Done"].exists)
+        XCTAssertEqual(theme.frame.midX, anchor.midX, accuracy: 4, "Expected Appearance to point at Aa")
+        XCTAssertLessThan(abs(theme.frame.midY - anchor.maxY), 110, "Expected a popover anchored in the toolbar")
+        let last = app.buttons["reader-font-opendyslexic"]
+        if !last.isHittable { app.buttons["reader-font-newsreader"].swipeUp() }
+        XCTAssertTrue(last.isHittable, "The last font should be reachable")
+        if !theme.isHittable { last.swipeDown() }
+    }
+
+    @MainActor
+    private func closeAppearance(in app: XCUIApplication) {
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.8)).tap()
+        XCTAssertTrue(app.segmentedControls["reader-theme"].waitForNonExistence(timeout: 10))
     }
 
     @MainActor

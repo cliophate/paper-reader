@@ -57,6 +57,11 @@ struct StoryFilters: View {
             confirming = false
             preview = nil
         }
+        .onChange(of: stories.requestMarkAll, initial: true) {
+            guard stories.requestMarkAll else { return }
+            stories.requestMarkAll = false
+            Task { await askToMarkRead() }
+        }
         .task(id: stories.receipt?.id) {
             guard let receipt = stories.receipt else { return }
             do { try await Task.sleep(for: .seconds(15)) } catch { return }
@@ -90,7 +95,7 @@ struct StoryFilters: View {
     }
 
     private func askToMarkRead() async {
-        guard !stories.markingRead, disabledReason == nil, readFilter != .read else { return }
+        guard !stories.markingRead, disabledReason == nil, readFilter != .read, unreadCount != 0 else { return }
         stories.markingRead = true
         defer { stories.markingRead = false }
         do {
