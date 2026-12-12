@@ -4,10 +4,12 @@ struct StoryList: View {
     @Environment(\.paperTheme) private var theme
     @State private var showingOfflineStatus = false
     @Bindable var stories: StoryListModel
+    @Binding var readFilter: ReadFilter
 
     let api: PaperAPI
     let offline: OfflineLibrary
     let filter: StoryFilter
+    let icons: [String: String]
     let title: String
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
@@ -16,7 +18,7 @@ struct StoryList: View {
         List(selection: $stories.selection) {
             ForEach(stories.entries) { entry in
                 NavigationLink(value: entry.id) {
-                    StoryRow(entry: entry)
+                    StoryRow(entry: entry, icon: api.server.iconURL(icons[entry.feedId]))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
                 }
@@ -25,7 +27,7 @@ struct StoryList: View {
                 .listRowSeparatorTint(theme.line)
                 .listRowBackground(rowBackground(selected: stories.selection == entry.id))
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                    Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "envelope.badge" : "envelope.open") {
+                    Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "circle.fill" : "circle") {
                         Task { await update(entry, operation: entry.read ? .unread : .read) }
                     }
                     .tint(PaperTheme.readAction)
@@ -40,7 +42,7 @@ struct StoryList: View {
                 }
             }
 
-            if !stories.entries.isEmpty && stories.hasMore {
+            if stories.hasMore {
                 Group {
                     if stories.loading && !stories.replacing {
                         ProgressView("Loading more articles")
@@ -63,7 +65,7 @@ struct StoryList: View {
             }
         }
         .overlay {
-            if stories.entries.isEmpty {
+            if stories.entries.isEmpty && !stories.hasMore {
                 if stories.loading {
                     ProgressView("Loading articles")
                         .foregroundStyle(theme.muted)
@@ -114,6 +116,10 @@ struct StoryList: View {
                 }
                 .disabled(stories.loading)
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            StoryFilters(readFilter: $readFilter, stories: stories, api: api, offline: offline,
+                         filter: filter, title: title, onExpired: onExpired, onUpdate: onUpdate)
         }
         .searchable(
             text: $stories.search, isPresented: $stories.searchPresented,
@@ -193,6 +199,9 @@ struct StoryList: View {
     }
 
     private func load(replacing: Bool) async {
+        if replacing, let selected = stories.selected, !filter.readFilter.includes(selected) {
+            stories.selection = nil
+        }
         await stories.load(api: api, offline: offline, filter: filter, replacing: replacing, onExpired: onExpired)
         if replacing { await onUpdate() }
     }
@@ -200,14 +209,37 @@ struct StoryList: View {
     private func update(_ entry: Entry, operation: ArticleOperation) async {
         if await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired),
            offline.supported != true {
-            await load(replacing: true)
+            await onUpdate()
         }
     }
 }
 
-struct StoryFilter: Equatable {
+enum ReadFilter: String, CaseIterable {
+    case unread = "Unread", all = "All", read = "Read"
+
+    func includes(_ entry: Entry) -> Bool {
+        self == .all || entry.read == (self == .read)
+    }
+}
+
+struct StoryFilter: Hashable {
     let stream: Stream
     let query: String
+    var readFilter: ReadFilter = .all
+
+    var searchQuery: String {
+        switch readFilter {
+        case .read: query.isEmpty ? "is:read" : "is:read (\(query))"
+        // The server returns every starred entry unless a search is active.
+        case .unread where stream == .starred && query.isEmpty: "is:unread"
+        default: query
+        }
+    }
+
+    var requiresPreview: Bool {
+        if case .view = stream { return true }
+        return !query.isEmpty
+    }
 
     var supportsOffline: Bool {
         guard query.isEmpty else { return false }
@@ -220,7 +252,15 @@ struct StoryFilter: Equatable {
 final class StoryListModel {
     var search = ""
     var searchPresented = false
-    var selection: String?
+    var selection: String? {
+        didSet {
+            guard oldValue != selection, let filter, filter.readFilter != .all else { return }
+            // Keep the open story and any swiped rows in place until navigation.
+            let current = selection
+            entries.removeAll { $0.id != current && !filter.readFilter.includes($0) }
+            mutationVersion += 1
+        }
+    }
     var actionIssue: String?
     private(set) var entries: [Entry] = []
     private(set) var loading = true
@@ -229,6 +269,7 @@ final class StoryListModel {
     private(set) var updating: Set<String> = []
     private var continuation = ""
     private let localPageSize = 50
+    private var localCursor: OfflineStore.ListCursor?
     private(set) var showingLocal = false
     private var filter: StoryFilter?
     private var loadID = UUID()
@@ -242,10 +283,18 @@ final class StoryListModel {
 
     private var selectedIndex: Int? { entries.firstIndex { $0.id == selection } }
 
+    func isCurrent(_ value: StoryFilter) -> Bool { filter == value }
+
+    func reloadCurrent(api: PaperAPI, offline: OfflineLibrary, onExpired: @MainActor () -> Void) async {
+        guard let filter else { return }
+        await load(api: api, offline: offline, filter: filter, replacing: true, onExpired: onExpired)
+    }
+
     func dismissIssue() { issue = nil }
 
     func reset(to filter: StoryFilter, api: PaperAPI, offline: OfflineLibrary, onExpired: @MainActor () -> Void) async {
         self.filter = filter
+        localCursor = nil
         entries = []
         continuation = ""
         showingLocal = false
@@ -283,20 +332,22 @@ final class StoryListModel {
         do {
             if debounce { try await Task.sleep(for: .milliseconds(250)) }
             guard offline.canRequestServer else { throw PaperError.unreachable }
-            let page = try await api.entries(in: filter.stream, matching: filter.query, after: replacing ? "" : continuation)
+            let page = try await api.entries(in: filter.stream, matching: filter.searchQuery,
+                                             after: replacing ? "" : continuation, unread: filter.readFilter == .unread)
             let projected = await offline.projected(page.items)
             try Task.checkCancellation()
             guard loadID == id else { return }
             offline.reachedServer()
-            if replacing { entries = [] }
-            var known = Set(entries.map(\.id))
+            var result: [Entry] = replacing ? [] : entries
+            var known = Set(result.map(\.id))
             for var entry in projected where known.insert(entry.id).inserted {
                 for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
-                entries.append(entry)
+                if entry.id == selection || filter.readFilter.includes(entry) { result.append(entry) }
             }
+            entries = Self.preservingSelection(selection, from: entries, in: result)
+            localCursor = nil
             continuation = page.continuation
             showingLocal = false
-            if selection != nil && selected == nil { selection = nil }
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch is CancellationError {
@@ -315,19 +366,31 @@ final class StoryListModel {
         }
     }
 
+    // A replacement page may omit the open article even when it still matches the filter.
+    static func preservingSelection(_ selection: String?, from previous: [Entry], in page: [Entry]) -> [Entry] {
+        guard let selection, !page.contains(where: { $0.id == selection }),
+              let index = previous.firstIndex(where: { $0.id == selection }) else { return page }
+        var result = page
+        result.insert(previous[index], at: min(index, page.count))
+        return result
+    }
+
+    private func localPage(_ page: [Entry]) -> [Entry] {
+        let rows = Array(page.prefix(localPageSize))
+        localCursor = rows.last.map(OfflineStore.ListCursor.init)
+        continuation = page.count > localPageSize ? "local" : ""
+        return rows
+    }
+
     func reloadLocal(_ offline: OfflineLibrary, filter: StoryFilter) async {
         guard self.filter == filter, !loading else { return }
         let id = loadID
         let mutationVersion = self.mutationVersion
-        if showingLocal, entries.count <= localPageSize, offline.canList(filter) {
+        if showingLocal, filter.readFilter == .all, entries.count <= localPageSize, offline.canList(filter) {
             guard let page = try? await offline.entries(in: filter.stream, limit: localPageSize + 1),
                   loadID == id, self.mutationVersion == mutationVersion, !Task.isCancelled else { return }
-            continuation = page.count > localPageSize ? "local" : ""
-            let refreshed = Array(page.prefix(localPageSize))
-            if refreshed != entries {
-                entries = refreshed
-                if selection != nil && selected == nil { selection = nil }
-            }
+            let refreshed = Self.preservingSelection(selection, from: entries, in: localPage(page))
+            if refreshed != entries { entries = refreshed }
         } else {
             let changes = await offline.entryChanges(entries)
             guard !changes.isEmpty, loadID == id, self.mutationVersion == mutationVersion, !Task.isCancelled else { return }
@@ -346,14 +409,16 @@ final class StoryListModel {
         showingLocal = true
         defer { if loadID == id { loading = false } }
         do {
-            let offset = replacing ? 0 : entries.count
-            let page = try await offline.entries(in: filter.stream, limit: localPageSize + 1, offset: offset)
+            let page = try await offline.entries(in: filter.stream, limit: localPageSize + 1,
+                                                 after: replacing ? nil : localCursor, readFilter: filter.readFilter)
             guard loadID == id, !Task.isCancelled else { return }
-            if replacing { entries = [] }
-            var known = Set(entries.map(\.id))
-            entries += page.prefix(localPageSize).filter { known.insert($0.id).inserted }
-            continuation = page.count > localPageSize ? "local" : ""
-            if selection != nil && selected == nil { selection = nil }
+            let rows = localPage(page)
+            if replacing {
+                entries = Self.preservingSelection(selection, from: entries, in: rows)
+            } else {
+                var known = Set(entries.map(\.id))
+                entries += rows.filter { known.insert($0.id).inserted }
+            }
         } catch {
             if loadID == id { issue = error.localizedDescription }
         }
@@ -375,6 +440,7 @@ final class StoryListModel {
         onExpired: @MainActor () -> Void
     ) async -> Bool {
         let id = entry.id
+        let wasSelected = selection == id
         guard updating.insert(id).inserted else { return false }
         defer { updating.remove(id) }
         do {
@@ -385,6 +451,10 @@ final class StoryListModel {
             }
             if let index = entries.firstIndex(where: { $0.id == id }) {
                 entries[index].apply(operation)
+                // A fast Next can win the race with the automatic read write.
+                if wasSelected, selection != id, let filter, !filter.readFilter.includes(entries[index]) {
+                    entries.remove(at: index)
+                }
                 mutationVersion += 1
             }
             if loading { changesDuringLoad[id, default: []].append(operation) }
@@ -415,6 +485,7 @@ private struct StoryRow: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
     let entry: Entry
+    let icon: URL?
 
     private var age: String {
         let minutes = Int(max(0, Date.now.timeIntervalSince(entry.date)) / 60)
@@ -441,11 +512,12 @@ private struct StoryRow: View {
             layout {
                 HStack(spacing: 6) {
                     if !entry.read {
-                        Circle()
-                            .fill(theme.signal)
+                        Image(systemName: "circle.fill")
+                            .resizable()
+                            .foregroundStyle(theme.signal)
                             .frame(width: 7, height: 7)
                     }
-                    FeedMark(title: entry.feedTitle, url: entry.feedUrl)
+                    FeedMark(title: entry.feedTitle, url: entry.feedUrl, icon: icon)
                     Text(entry.feedTitle)
                         .font(.inter(11, .semibold, relativeTo: .caption))
                         .textCase(.uppercase)
@@ -456,7 +528,7 @@ private struct StoryRow: View {
                 Text(age)
                     .font(.inter(11, relativeTo: .caption))
             }
-            .foregroundStyle(theme.faint)
+            .foregroundStyle(theme.muted)
 
             Text(entry.headline)
                 .font(.inter(15, entry.read ? .regular : .bold, relativeTo: .headline))

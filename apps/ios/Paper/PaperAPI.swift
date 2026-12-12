@@ -68,6 +68,10 @@ enum PaperError: LocalizedError {
 enum Stream: Hashable {
     case all, starred, category(String), feed(String), view(String)
 
+    var requestBody: [String: String] {
+        Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
+    }
+
     var query: [URLQueryItem] {
         switch self {
         case .all: [URLQueryItem(name: "kind", value: "all")]
@@ -85,6 +89,14 @@ struct NavigationSnapshot: Codable, Equatable {
     let folders: [Folder]
     let uncategorized: [Feed]
     let savedViews: [SavedView]
+
+    var iconsByFeed: [String: String] {
+        var icons = [String: String]()
+        for feed in folders.flatMap(\.feeds) + uncategorized {
+            if let icon = feed.iconUrl, !icon.isEmpty { icons[feed.id] = icon }
+        }
+        return icons
+    }
 
     func title(for stream: Stream) -> String {
         switch stream {
@@ -111,6 +123,7 @@ struct Feed: Codable, Equatable, Identifiable {
     let title: String
     let url: String
     let unread: Int
+    var iconUrl: String? = nil
 }
 
 struct SavedView: Codable, Equatable, Identifiable {
@@ -295,6 +308,40 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
         let (data, _) = try await request("/api/entries", query: query)
         return try decode(data)
+    }
+
+    struct ReadPreview: Decodable {
+        let count: Int
+        let token: String
+    }
+
+    struct ReadReceipt: Decodable, Identifiable {
+        private enum CodingKeys: String, CodingKey { case count, undoToken }
+        let id = UUID()
+        let count: Int
+        let undoToken: String?
+    }
+
+    func previewRead(_ stream: Stream, matching query: String) async throws -> ReadPreview {
+        struct Body: Encodable {
+            let stream: [String: String]
+            let query: String
+        }
+        return try await post("/api/streams/preview-read", body: Body(stream: stream.requestBody, query: query))
+    }
+
+    func markStreamRead(_ stream: Stream) async throws -> ReadReceipt {
+        try await post("/api/streams/mark-read", body: stream.requestBody)
+    }
+
+    func confirmRead(_ preview: ReadPreview) async throws -> ReadReceipt {
+        try await post("/api/streams/confirm-read", body: ["token": preview.token])
+    }
+
+    func undoRead(_ undoToken: String) async throws {
+        struct Receipt: Decodable { let ok: Bool }
+        let receipt: Receipt = try await post("/api/undo", body: ["token": undoToken])
+        guard receipt.ok else { throw PaperError.invalidResponse }
     }
 
     func readingPreferences() async throws -> ReadingPreferences {
@@ -484,8 +531,12 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             } else if path == "/api/settings/reading", method == "PATCH", let body,
                       let write = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
                       let values = write["values"] as? [String: String], values.count == 1, let setting = values.keys.first,
-                      fixtures["PATCH \(path):\(setting)"] != nil {
-                suffix = ":\(setting)"
+                      setting == "columnWidth" || fixtures["PATCH \(path):\(setting)"] != nil {
+                if setting == "columnWidth", let value = values[setting] {
+                    suffix = ":\(setting):\(value)"
+                } else {
+                    suffix = ":\(setting)"
+                }
             } else if path == "/api/annotations", method == "GET",
                       let entryId = query.first(where: { $0.name == "entryId" })?.value {
                 suffix = ":\(entryId)"
@@ -496,6 +547,9 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             } else if path == "/api/entries", query.contains(where: { $0.name == "limit" }),
                       fixtures["\(path):bootstrap"] != nil {
                 suffix = ":bootstrap"
+            } else if path == "/api/entries", query.contains(where: { $0.name == "unread" && $0.value == "1" }),
+                      fixtures["\(path):unread"] != nil {
+                suffix = ":unread"
             } else {
                 suffix = ""
             }
@@ -561,13 +615,58 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     }
     #endif
 
-    private static let session: URLSession = {
+    // Icons can point to another host. Never send the Paper token or cookies.
+    static func iconData(at url: URL) async throws -> Data {
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixtures = simulatorFixtures {
+            guard !ProcessInfo.processInfo.arguments.contains("--simulate-offline"),
+                  let encoded = fixtures[url.path], let data = Data(base64Encoded: encoded) else {
+                throw PaperError.unreachable
+            }
+            return data
+        }
+        #endif
+        return try await iconData(at: url, remainingRedirects: 3)
+    }
+
+    private static func iconData(at url: URL, remainingRedirects: Int) async throws -> Data {
+        guard url.readerLink != nil, url.scheme?.lowercased() == "https" else { throw PaperError.invalidResponse }
+        // The session rejects redirects. Build a fresh, credential-free request for each icon hop.
+        let (bytes, raw) = try await iconSession.bytes(for: URLRequest(url: url, timeoutInterval: 12))
+        guard let response = raw as? HTTPURLResponse else { throw PaperError.invalidResponse }
+        if [301, 302, 303, 307, 308].contains(response.statusCode) {
+            bytes.task.cancel()
+            guard remainingRedirects > 0, let location = response.value(forHTTPHeaderField: "Location"),
+                  let next = URL(string: location, relativeTo: url)?.absoluteURL else { throw PaperError.redirect }
+            return try await iconData(at: next, remainingRedirects: remainingRedirects - 1)
+        }
+        let limit = 512 * 1024
+        guard response.statusCode == 200, response.expectedContentLength <= Int64(limit) else {
+            bytes.task.cancel()
+            throw PaperError.invalidResponse
+        }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else {
+                bytes.task.cancel()
+                throw PaperError.invalidResponse
+            }
+            data.append(byte)
+        }
+        return data
+    }
+
+    private static let session = makeSession()
+    private static let iconSession = makeSession(allowStoredCredentials: false)
+
+    private static func makeSession(allowStoredCredentials: Bool = true) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
+        if !allowStoredCredentials { config.urlCredentialStorage = nil }
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
-    }()
+    }
 
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(

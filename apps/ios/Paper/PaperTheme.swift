@@ -25,6 +25,7 @@ enum Appearance: String, CaseIterable, Identifiable {
 struct PaperTheme {
     let bg, panel, panelStrong, soft, hover, selected, ink, muted, faint, line, signal, accentInk: Color
     let isDark: Bool
+    // Black keeps the article on true black so OLED pixels stay off.
     let readerBackground: Color
     var starAction: Color { isDark ? Color(hex: 0xa8443b) : signal }
 
@@ -33,21 +34,21 @@ struct PaperTheme {
     static let light = PaperTheme(
         bg: 0xf4f3ef, panel: 0xfbfaf7, panelStrong: 0xffffff,
         soft: 0xefeee9, hover: 0xe9e8e3, selected: 0xe3e2dd,
-        ink: 0x191918, muted: 0x66655e, faint: 0x66655e, line: 0xdeddd7,
+        ink: 0x191918, muted: 0x74736d, faint: 0x9a9992, line: 0xdeddd7,
         signal: 0x9c4037, accentInk: 0xffffff, isDark: false
     )
 
     static let dark = PaperTheme(
         bg: 0x151514, panel: 0x1c1c1a, panelStrong: 0x232321,
         soft: 0x252522, hover: 0x2b2b28, selected: 0x32322e,
-        ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0x9b9a92, line: 0x353530,
+        ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0x7d7c75, line: 0x353530,
         signal: 0xe69a90, accentInk: 0x171716, isDark: true
     )
 
     static let black = PaperTheme(
         bg: 0x000000, panel: 0x0a0a0a, panelStrong: 0x111110,
         soft: 0x151514, hover: 0x1c1c1a, selected: 0x232321,
-        ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0x9b9a92, line: 0x262624,
+        ink: 0xf1f0eb, muted: 0xaaa9a1, faint: 0x8f8e86, line: 0x262624,
         signal: 0xe69a90, accentInk: 0x171716, isDark: true, readerBackground: 0x000000
     )
 
@@ -104,11 +105,14 @@ extension Font {
 }
 
 struct FeedMark: View {
+    @Environment(OfflineLibrary.self) private var offline
     @Environment(\.paperTheme) private var theme
     @ScaledMetric(relativeTo: .body) private var scaledSize = 21.0
 
     let title: String
     let url: String
+    let icon: URL?
+    @State private var loaded: (url: URL, image: UIImage)?
 
     private var initial: String {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -124,6 +128,36 @@ struct FeedMark: View {
 
     var body: some View {
         let size = min(scaledSize, 21)
+        Group {
+            if let loaded, loaded.url == icon {
+                Image(uiImage: loaded.image)
+                    .renderingMode(.original)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(size * 0.14)
+                    .background(theme.panelStrong)
+                    .clipShape(.rect(cornerRadius: size * 0.28))
+                    .overlay { RoundedRectangle(cornerRadius: size * 0.28).strokeBorder(theme.line) }
+            } else {
+                fallback(size: size)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+        .task(id: IconRequest(url: icon, online: offline.isOnline)) {
+            guard let icon,
+                  let image = await FeedIconCache.shared.image(at: icon, online: { offline.isOnline }),
+                  !Task.isCancelled else { return }
+            loaded = (icon, image)
+        }
+    }
+
+    private struct IconRequest: Equatable {
+        let url: URL?
+        let online: Bool
+    }
+
+    private func fallback(size: CGFloat) -> some View {
         Text(initial)
             .font(.inter(10, .bold, relativeTo: .caption))
             .lineLimit(1)

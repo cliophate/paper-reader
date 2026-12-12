@@ -321,7 +321,8 @@ struct ReaderWebView: UIViewRepresentable {
                 return [font.fontSize, font.fontFamily, CSS.highlights.get("paper-passages")?.size ?? 0,
                         rect.x + rect.width / 2, rect.y + rect.height / 2, loaded, location.pathname,
                         font.getPropertyValue("--reader-line").trim(), visible, top, scrollY,
-                        mark.x + mark.width / 2, mark.y + mark.height / 2].join(" | ");
+                        mark.x + mark.width / 2, mark.y + mark.height / 2, font.width,
+                        font.getPropertyValue("--reader-percent").trim()].join(" | ");
                 """,
                 arguments: [:], in: nil, in: Self.world
             ) { [weak self] result in

@@ -4,6 +4,63 @@ import XCTest
 
 final class OfflineTests: XCTestCase {
     @MainActor
+    func testLivePageKeepsASelectionFromTheCachedPreview() {
+        let open = entry("open", time: 20)
+        let other = entry("other", time: 10)
+        for story in [open, entry("open", time: 20, read: true)] {
+            let result = StoryListModel.preservingSelection(story.id, from: [other, story], in: [other])
+            XCTAssertEqual(result, [other, story])
+            XCTAssertEqual(StoryListModel.preservingSelection(story.id, from: result, in: []), [story])
+            XCTAssertEqual(StoryListModel.preservingSelection(story.id, from: result, in: [open]), [open])
+            XCTAssertEqual(StoryListModel.preservingSelection(nil, from: result, in: [other]), [other])
+        }
+    }
+
+    @MainActor
+    func testUnreadCursorSurvivesEditsAtPageBoundary() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let rows = ["d", "c", "b", "a"].map { entry($0, time: 10) }
+        try await rebuild(store, entries: rows)
+        let first = try await store.entries(in: .feed("feed"), limit: 2, readFilter: .unread)
+        XCTAssertEqual(first.map(\.id), ["d", "c"])
+        let cursor = OfflineStore.ListCursor(try XCTUnwrap(first.last))
+        try await store.enqueue(rows[0], operation: .read)
+        try await store.enqueue(rows[1], operation: .read)
+        let next = try await store.entries(in: .feed("feed"), limit: 2, after: cursor, readFilter: .unread)
+        XCTAssertEqual(next.map(\.id), ["b", "a"])
+    }
+
+    @MainActor
+    func testReadFiltersApplyQueuedChangesBeforePagination() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let first = entry("first", time: 30)
+        let second = entry("second", time: 20)
+        let third = entry("third", time: 10, read: true)
+        try await rebuild(store, entries: [first, second, third])
+        try await store.enqueue(first, operation: .read)
+        try await store.enqueue(third, operation: .unread)
+        let feed = Feed(id: "feed", title: "Test", url: "", unread: 2, iconUrl: "/feed-icons/test.png")
+        let folder = Folder(id: "folder", title: "Test", unread: 2, feeds: [feed])
+        let snapshot = NavigationSnapshot(unread: 2, starred: 0, folders: [folder], uncategorized: [], savedViews: [])
+        try await store.saveNavigation(snapshot)
+        assertValue(try await store.entries(in: .all, limit: 1, readFilter: .unread).map(\.id), ["second"])
+        assertValue(try await store.entries(in: .category("folder"), limit: 1, after: .init(second), readFilter: .unread).map(\.id), ["third"])
+        assertValue(try await store.entries(in: .feed("feed"), limit: 3, readFilter: .read).map(\.id), ["first"])
+        assertValue(try await store.entries(in: .all, limit: 3).count, 3)
+        assertValue(try await store.counts(for: snapshot), snapshot)
+        try await store.enqueue(second, operation: .read)
+        let counts = try await store.counts(for: snapshot)
+        XCTAssertEqual(counts.unread, 1)
+        XCTAssertEqual(counts.folders.first?.unread, 1)
+        XCTAssertEqual(counts.folders.first?.feeds.first?.unread, 1)
+        XCTAssertEqual(counts.iconsByFeed["feed"], feed.iconUrl)
+    }
+
+    @MainActor
     func testRebuildAppliesDeletionsAndLabelReplacement() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -400,7 +457,8 @@ final class OfflineTests: XCTestCase {
         let downloads = await transport.articleRequests
         XCTAssertEqual(downloads.count, 60)
         let first = try await library.entries(in: .all, limit: 50)
-        let second = try await library.entries(in: .all, limit: 50, offset: 50)
+        let last = try XCTUnwrap(first.last)
+        let second = try await library.entries(in: .all, limit: 50, after: .init(last))
         XCTAssertEqual(first.count, 50)
         XCTAssertEqual(second.count, 50)
         XCTAssertTrue(Set(first.map(\.id)).isDisjoint(with: second.map(\.id)))

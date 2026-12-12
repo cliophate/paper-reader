@@ -156,8 +156,9 @@ final class OfflineLibrary {
         filter.supportsOffline && hasLocalLists
     }
 
-    func entries(in stream: Stream, limit: Int, offset: Int = 0) async throws -> [Entry] {
-        try await store.entries(in: stream, limit: limit, offset: offset)
+    func entries(in stream: Stream, limit: Int, after cursor: OfflineStore.ListCursor? = nil,
+                 readFilter: ReadFilter = .all) async throws -> [Entry] {
+        try await store.entries(in: stream, limit: limit, after: cursor, readFilter: readFilter)
     }
 
     func projected(_ entries: [Entry]) async -> [Entry] {

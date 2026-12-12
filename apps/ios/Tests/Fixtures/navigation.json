@@ -12,7 +12,7 @@
           "title": "Field Notes",
           "url": "https://notes.example.org/feed",
           "siteUrl": "https://notes.example.org",
-          "iconUrl": "",
+          "iconUrl": "https://paper.example.org/feed-icons/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
           "categories": ["local:folder:1"],
           "unread": 5,
           "lastPublishedAt": "2026-09-10T12:00:00.000Z",
