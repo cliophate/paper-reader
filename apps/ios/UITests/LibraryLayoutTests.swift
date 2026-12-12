@@ -293,12 +293,19 @@ final class LibraryLayoutTests: XCTestCase {
     private func verifyLinkInsideHighlight(in app: XCUIApplication) async throws {
         _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
         let link = app.webViews.firstMatch.links["same chart"]
-        XCTAssertTrue(link.waitForExistence(timeout: 15), app.debugDescription)
-        link.tap()
-        let dismiss = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "Close"])).firstMatch
-        XCTAssertTrue(dismiss.waitForExistence(timeout: 15), "Expected the Safari sheet after tapping the highlighted link")
-        dismiss.tap()
-        XCTAssertTrue(app.buttons["reader-appearance"].waitForExistence(timeout: 15))
+        let browserBar = app.otherElements["TopBrowserBar"]
+        let dismiss = browserBar.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "Close"])).firstMatch
+        for pass in 1...5 {
+            XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+            link.tap()
+
+            // On a cold simulator the sheet can appear well before Safari exposes its controls.
+            XCTAssertTrue(dismiss.waitForExistence(timeout: 60),
+                          "Expected the Safari sheet after tapping the highlighted link on pass \(pass)")
+            dismiss.tap()
+            XCTAssertTrue(browserBar.waitForNonExistence(timeout: 15))
+            XCTAssertTrue(app.buttons["reader-appearance"].wait(for: \.isHittable, toEqual: true, timeout: 15))
+        }
     }
 
     @MainActor
