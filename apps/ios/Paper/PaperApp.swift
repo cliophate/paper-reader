@@ -49,7 +49,7 @@ private struct PaperRoot: View {
             if let library {
                 libraryView(model: library, showSettings: { showingSettings = true })
             } else {
-                signIn
+                signIn.tint(theme.signal)
             }
         }
         .task { await restore() }
@@ -118,10 +118,11 @@ private struct PaperRoot: View {
                 }
             }
             .preferredColorScheme(appearance.preferredColorScheme)
+            .tint(theme.signal)
         }
         .environment(\.paperTheme, theme)
         .preferredColorScheme(appearance.preferredColorScheme)
-        .tint(theme.signal)
+        .tint(theme.ink)
     }
 
     private var signIn: some View {

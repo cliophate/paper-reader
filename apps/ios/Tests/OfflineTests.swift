@@ -17,6 +17,57 @@ final class OfflineTests: XCTestCase {
     }
 
     @MainActor
+    func testOpenStoryUpdatesReadStateBeforePersistenceAndAcrossRefresh() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        // The live story hasn't reached the downloaded window yet.
+        try await rebuild(store, entries: [])
+        let feed = Feed(id: "feed", title: "Test", url: "", unread: 2)
+        let folder = Folder(id: "folder", title: "Test", unread: 2, feeds: [feed])
+        let navigation = NavigationSnapshot(unread: 2, starred: 0, folders: [folder], uncategorized: [], savedViews: [])
+        try await store.saveNavigation(navigation)
+        let offline = OfflineLibrary(directory: directory)
+        await offline.open()
+        let story = entry("open", time: 20)
+        let api = FixtureTransport(changes: [], library: [story])
+        let filter = StoryFilter(stream: .all, query: "", readFilter: .unread)
+        let stories = StoryListModel()
+        await stories.reset(to: filter, api: api, offline: offline, onExpired: { XCTFail() })
+        stories.selection = story.id
+
+        @MainActor func check(read: Bool) throws {
+            XCTAssertEqual(stories.selected?.read, read)
+            XCTAssertEqual(stories.selected?.readSymbol, read ? "circle" : "circle.fill")
+            XCTAssertEqual(stories.selected?.readActionTitle, read ? "Mark unread" : "Mark read")
+            let row = try XCTUnwrap(stories.entries.first)
+            XCTAssertEqual(stories.displayed(row).read, read)
+            let sidebar = try XCTUnwrap(stories.sidebar(offline.navigation))
+            XCTAssertEqual(sidebar.unread, read ? 1 : 2)
+            XCTAssertEqual(sidebar.folders.first?.unread, sidebar.unread)
+            XCTAssertEqual(sidebar.folders.first?.feeds.first?.unread, sidebar.unread)
+        }
+
+        try check(read: false)
+        let saved = await stories.update(story, operation: .read, onExpired: { XCTFail() }) {
+            try check(read: true)
+            await stories.load(api: api, offline: offline, filter: filter, replacing: true, onExpired: { XCTFail() })
+            try check(read: true)
+            try await offline.enqueue(story, operation: .read)
+        }
+        XCTAssertTrue(saved)
+        await stories.reloadLocal(offline, filter: filter)
+        try check(read: true)
+        let current = try XCTUnwrap(stories.selected)
+        let failed = await stories.update(current, operation: .unread, onExpired: { XCTFail() }) {
+            try check(read: false)
+            throw PaperError.unreachable
+        }
+        XCTAssertFalse(failed)
+        try check(read: true)
+    }
+
+    @MainActor
     func testUnreadCursorSurvivesEditsAtPageBoundary() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

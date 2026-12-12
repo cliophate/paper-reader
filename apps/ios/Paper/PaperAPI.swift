@@ -90,6 +90,20 @@ struct NavigationSnapshot: Codable, Equatable {
     let uncategorized: [Feed]
     let savedViews: [SavedView]
 
+    func adjustingCounts(unreadByFeed byFeed: [String: Int], starredDelta: Int = 0) -> Self {
+        func count(_ feed: Feed) -> Feed {
+            Feed(id: feed.id, title: feed.title, url: feed.url, unread: max(0, feed.unread + (byFeed[feed.id] ?? 0)),
+                 iconUrl: feed.iconUrl)
+        }
+        let feeds = folders.flatMap(\.feeds) + uncategorized
+        let total = Set(feeds.map(\.id)).reduce(unread) { $0 + (byFeed[$1] ?? 0) }
+        return NavigationSnapshot(unread: max(0, total), starred: max(0, starred + starredDelta),
+                                  folders: folders.map { folder in
+            let feeds = folder.feeds.map(count)
+            return Folder(id: folder.id, title: folder.title, unread: feeds.reduce(0) { $0 + $1.unread }, feeds: feeds)
+        }, uncategorized: uncategorized.map(count), savedViews: savedViews)
+    }
+
     var iconsByFeed: [String: String] {
         var icons = [String: String]()
         for feed in folders.flatMap(\.feeds) + uncategorized {

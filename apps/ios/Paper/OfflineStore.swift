@@ -580,26 +580,16 @@ actor OfflineStore {
         let deltas = try database.query("""
             SELECT feed, sum(read - local_read) FROM local_entries
             WHERE id IN (SELECT entry FROM edits WHERE read_change = 1)
-              AND visible = 1 AND read != local_read GROUP BY feed
+              AND read != local_read GROUP BY feed
             """) { ($0.text(0), Int($0.int(1))) }
         let byFeed = Dictionary(uniqueKeysWithValues: deltas)
-        func count(_ feed: Feed) -> Feed {
-            Feed(id: feed.id, title: feed.title, url: feed.url, unread: max(0, feed.unread + (byFeed[feed.id] ?? 0)),
-                 iconUrl: feed.iconUrl)
-        }
-        let feeds = navigation.folders.flatMap(\.feeds) + navigation.uncategorized
-        let unread = Set(feeds.map(\.id)).reduce(navigation.unread) { $0 + (byFeed[$1] ?? 0) }
         let starredDelta = try database.query("""
             SELECT coalesce(sum(local_starred - starred), 0) FROM local_entries
             WHERE id IN (SELECT entry FROM edits WHERE read_change = 0)
             """) {
             Int($0.int(0))
         }.first ?? 0
-        return NavigationSnapshot(unread: max(0, unread), starred: max(0, navigation.starred + starredDelta),
-                                  folders: navigation.folders.map { folder in
-            let feeds = folder.feeds.map(count)
-            return Folder(id: folder.id, title: folder.title, unread: feeds.reduce(0) { $0 + $1.unread }, feeds: feeds)
-        }, uncategorized: navigation.uncategorized.map(count), savedViews: navigation.savedViews)
+        return navigation.adjustingCounts(unreadByFeed: byFeed, starredDelta: starredDelta)
     }
 
     func missingSummaries(limit: Int) throws -> [String] {

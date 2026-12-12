@@ -4,6 +4,7 @@ import UIKit
 struct LibraryScreen: View {
     @Environment(\.paperTheme) private var theme
     @AppStorage("storyReadFilter") private var readFilter: ReadFilter = .unread
+    @AppStorage("starredReadFilter") private var starredReadFilter: ReadFilter = .all
     @State private var stream: Stream? = .all
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var setInitialColumns = false
@@ -25,14 +26,15 @@ struct LibraryScreen: View {
 
     private func library(width: CGFloat) -> some View {
         let active = stream ?? .all
+        let activeReadFilter = active == .starred ? $starredReadFilter : $readFilter
         let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines),
-                                 readFilter: readFilter)
+                                 readFilter: activeReadFilter.wrappedValue)
         return NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
         } content: {
             StoryList(
-                stories: stories, readFilter: $readFilter, api: model.api, offline: model.offline, filter: filter,
+                stories: stories, readFilter: activeReadFilter, api: model.api, offline: model.offline, filter: filter,
                 icons: model.navigation?.iconsByFeed ?? [:], title: model.navigation?.title(for: active) ?? "All",
                 onExpired: onExpired, onUpdate: refresh
             )
@@ -134,16 +136,17 @@ struct LibraryScreen: View {
     }
 
     private var sidebar: some View {
-        List(selection: $stream) {
+        let navigation = stories.sidebar(model.navigation)
+        return List(selection: $stream) {
             Section {
-                sidebarLink("All", to: .all, count: model.navigation?.unread) {
+                sidebarLink("All", to: .all, count: navigation?.unread) {
                     Image(systemName: "tray")
                 }
-                sidebarLink("Starred", to: .starred, count: model.navigation?.starred) {
+                sidebarLink("Starred", to: .starred, count: navigation?.starred) {
                     Image(systemName: "star")
                 }
             }
-            if let navigation = model.navigation {
+            if let navigation {
                 if !navigation.savedViews.isEmpty {
                     Section {
                         ForEach(navigation.savedViews) { view in
@@ -260,8 +263,9 @@ struct LibraryScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.readerBackground.ignoresSafeArea())
-        // Keep geometry and presenters alive when switching the article's identity.
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reader.readerFrame = $0 }
+        // The presenter outlives the toolbar and the selected article.
+        .background(AppearanceMarker(views: reader.appearanceViews, location: .detail))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { reader.readerWidth = $0 }
         .popover(isPresented: $reader.showingAppearance, attachmentAnchor: .point(reader.appearanceAnchor), arrowEdge: .top) {
             ReaderAppearance(settings: model.readingSettings, api: model.api, onExpired: onExpired) { step in
                 Task {

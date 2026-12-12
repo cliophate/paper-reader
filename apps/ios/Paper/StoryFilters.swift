@@ -47,6 +47,7 @@ struct StoryFilters: View {
                     Spacer()
                     if let token = receipt.undoToken, receipt.count > 0 {
                         Button("Undo") { Task { await undo(token) } }
+                            .tint(theme.signal)
                             .disabled(busy || disabledReason != nil)
                     }
                     Button("Dismiss", systemImage: "xmark") { self.receipt = nil }
@@ -69,6 +70,7 @@ struct StoryFilters: View {
             get: { preview != nil }, set: { if !$0 { preview = nil } }
         ), presenting: preview) { preview in
             Button("Mark \(preview.count) read") { Task { await markRead(confirming: preview) } }
+                .tint(theme.signal)
                 .disabled(preview.count == 0 || disabledReason != nil)
             Button("Cancel", role: .cancel) {}
         } message: { preview in
