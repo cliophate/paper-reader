@@ -15,8 +15,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  # TestFlight uploads run by hand. Keep them in their own group so a later push can't cancel one.
+  group: ios-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'testflight' || 'checks' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   ipa:
