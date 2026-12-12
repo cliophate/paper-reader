@@ -148,6 +148,25 @@ final class PaperTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectedLabelContrast() {
+        func luminance(_ color: Color) -> CGFloat {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, alpha: CGFloat = 0
+            XCTAssertTrue(UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &alpha))
+            func linear(_ channel: CGFloat) -> CGFloat {
+                channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+
+        for theme in [PaperTheme.light, .dark, .black] {
+            let text = luminance(theme.signal)
+            let background = luminance(theme.selected)
+            let ratio = (max(text, background) + 0.05) / (min(text, background) + 0.05)
+            XCTAssertGreaterThanOrEqual(ratio, 4.5)
+        }
+    }
+
+    @MainActor
     func testReaderContentPolicyAndThemeVariables() throws {
         struct Item: Decodable { let entry: Article }
         let article: Item = try fixture("article-harbor")

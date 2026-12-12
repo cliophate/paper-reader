@@ -30,6 +30,7 @@ jobs:
         with:
           name: paper-web-themes
           path: |
+            test-results/**/*-appearance.png
             test-results/**/*-library.png
             test-results/**/*-reader.png
           if-no-files-found: error

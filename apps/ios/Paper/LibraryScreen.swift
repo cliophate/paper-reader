@@ -233,12 +233,12 @@ struct LibraryScreen: View {
                 SidebarCount(count: count)
             }
             .padding(.leading, indent)
-            .foregroundStyle(stream == destination ? theme.accentInk : theme.muted)
+            .foregroundStyle(stream == destination ? theme.signal : theme.muted)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
         .accessibilityValue(countLabel(count, starred: destination == .starred))
-        .listRowBackground(stream == destination ? theme.accent : theme.panel)
+        .listRowBackground(stream == destination ? theme.selected : theme.panel)
     }
 
     private func detailColumn(filter: StoryFilter) -> some View {

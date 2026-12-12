@@ -50,17 +50,14 @@ struct ReaderAppearance: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 20) {
             segmented("Theme") {
-                Picker("Theme", selection: $appearance) {
-                    ForEach([Appearance.light, .dark, .black, .system]) { Text($0.rawValue).tag($0) }
-                }
+                PaperSegments(selection: $appearance, values: [.light, .dark, .black, .system],
+                              title: \.rawValue, label: "Theme")
             }
 
             segmented("Column") {
-                Picker("Column", selection: Binding(
+                PaperSegments(selection: Binding(
                     get: { settings.column }, set: { change(.columnWidth, to: $0.rawValue) }
-                )) {
-                    ForEach(ReaderColumn.allCases) { Text($0.title).tag($0) }
-                }
+                ), values: ReaderColumn.allCases, title: \.title, label: "Column")
             }
 
             VStack(spacing: 0) {
@@ -120,9 +117,6 @@ struct ReaderAppearance: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).accessibilityHidden(true)
             picker()
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .accessibilityLabel(title)
         }
     }
 
@@ -139,6 +133,7 @@ struct ReaderAppearance: View {
                     HStack(spacing: 4) {
                         Text(font.title)
                             .font(.custom(font.previewPostScriptName, size: 15, relativeTo: .body))
+                            .foregroundStyle(settings.font == font ? theme.signal : theme.ink)
                             .multilineTextAlignment(.leading)
                             .lineLimit(font == .opendyslexic ? 1 : nil)
                             .minimumScaleFactor(font == .opendyslexic ? 0.75 : 1)

@@ -103,8 +103,23 @@ for (const theme of ['light', 'dark', 'black'] as const) {
     }
     expect(contrast(colors['accent-ink'], colors.accent)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(colors['highlight-ink'], colors['highlight-fill'])).toBeGreaterThanOrEqual(4.5)
-    await expect(page.locator('.sidebar')).toBeVisible()
+    const selected = { light: '#ebe5df', dark: '#2a2a2a', black: '#1c1c1c' }
+    expect(colors.selected).toBe(selected[theme])
+    const rgb = (hex: string) => 'rgb(' + hex.slice(1).match(/../g)!.map(part => parseInt(part, 16)).join(', ') + ')'
+    const checkSelection = async (selector: string, label = selector) => {
+      await expect(page.locator(selector)).toHaveCSS('background-color', rgb(colors.selected))
+      await expect(page.locator(label)).toHaveCSS('color', rgb(colors.signal))
+      await expect(page.locator(label)).toHaveCSS('font-weight', '600')
+    }
+    await checkSelection('.sidebar .source-row.active')
+    await checkSelection('.story-pane .segmented button.active')
+    await checkSelection('.story-row.active', '.story-row.active h2')
     await page.screenshot({ path: testInfo.outputPath(`${theme}-library.png`) })
+    await page.getByRole('button', { name: 'Appearance' }).click()
+    await checkSelection('.appearance-group:first-of-type .choice-row button.active')
+    await checkSelection('.reading-choice .choice-row button.active')
+    await checkSelection('.font-choice.active')
+    await page.screenshot({ path: testInfo.outputPath(`${theme}-appearance.png`) })
     await page.setViewportSize({ width: 430, height: 932 })
     await page.reload()
     await expect(page.locator('.article-header h1')).toBeInViewport()

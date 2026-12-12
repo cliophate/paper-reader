@@ -1,17 +1,10 @@
 import AuthenticationServices
 import BackgroundTasks
 import SwiftUI
-import UIKit
 
 @main
 struct PaperApp: App {
     @State private var library: LibraryModel?
-
-    init() {
-        let segments = UISegmentedControl.appearance()
-        segments.selectedSegmentTintColor = UIColor(PaperTheme.light.accent)
-        segments.setTitleTextAttributes([.foregroundColor: UIColor(PaperTheme.light.accentInk)], for: .selected)
-    }
 
     var body: some Scene {
         WindowGroup {
