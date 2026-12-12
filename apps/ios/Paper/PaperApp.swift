@@ -1,10 +1,17 @@
 import AuthenticationServices
 import BackgroundTasks
 import SwiftUI
+import UIKit
 
 @main
 struct PaperApp: App {
     @State private var library: LibraryModel?
+
+    init() {
+        let segments = UISegmentedControl.appearance()
+        segments.selectedSegmentTintColor = UIColor(PaperTheme.light.accent)
+        segments.setTitleTextAttributes([.foregroundColor: UIColor(PaperTheme.light.accentInk)], for: .selected)
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -121,7 +128,7 @@ private struct PaperRoot: View {
         }
         .environment(\.paperTheme, theme)
         .preferredColorScheme(appearance.preferredColorScheme)
-        .tint(theme.ink)
+        .tint(theme.signal)
     }
 
     private var signIn: some View {
@@ -164,6 +171,7 @@ private struct PaperRoot: View {
                         Text("Reconnect").foregroundStyle(theme.accentInk)
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(theme.accent)
                     disconnectButton
                         .buttonStyle(.bordered)
                         .tint(theme.signal)
@@ -172,6 +180,7 @@ private struct PaperRoot: View {
                         Text("Connect").foregroundStyle(theme.accentInk)
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(theme.accent)
                 }
             }
             .font(.inter(16, .semibold))

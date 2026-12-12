@@ -152,9 +152,9 @@ final class PaperTests: XCTestCase {
         struct Item: Decodable { let entry: Article }
         let article: Item = try fixture("article-harbor")
         for (theme, paper, ink) in [
-            (PaperTheme.light, "#ffffff", "#191918"),
-            (.dark, "#232321", "#f1f0eb"),
-            (.black, "#000000", "#f1f0eb")
+            (PaperTheme.light, "#fffaf5", "#2d2d2d"),
+            (.dark, "#202020", "#f0f0eb"),
+            (.black, "#000000", "#f0f0eb")
         ] {
             let html = ReaderTemplate.render(article.entry, theme: theme)
             XCTAssertTrue(html.contains("http-equiv=\"Content-Security-Policy\""))
@@ -165,6 +165,9 @@ final class PaperTests: XCTestCase {
             XCTAssertTrue(html.contains("form-action 'none'"))
             XCTAssertTrue(html.contains("--paper: \(paper);"))
             XCTAssertTrue(html.contains("--ink: \(ink);"))
+            XCTAssertTrue(html.contains("--accent: #fe852e;"))
+            XCTAssertTrue(html.contains("--accent-ink: #2d2d2d;"))
+            XCTAssertTrue(html.contains("--signal: \(theme.isDark ? "#fe852e" : "#9e4709");"))
             XCTAssertTrue(html.contains("--highlight-fill: \(theme.isDark ? "#4a3717" : "#edd182");"))
             XCTAssertTrue(html.contains("--highlight-ink: \(theme.isDark ? "#f5ebd1" : "#232019");"))
         }

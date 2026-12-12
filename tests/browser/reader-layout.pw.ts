@@ -9,7 +9,7 @@ const entry = (id: string, paragraphs = 40): Entry => ({
   id, feedId: 'fixture', feedTitle: 'Synthetic feed', feedUrl: 'https://example.test/feed',
   title: `Synthetic article ${id}`, author: 'Fixture writer', url: `https://example.test/${id}`,
   contentHtml: Array.from({ length: paragraphs }, (_, i) => `<p id="paragraph-${i}">Paragraph ${i}. This synthetic article exercises scrolling, controls, and navigation without an account.</p>`).join(''),
-  excerpt: '', publishedAt: '2026-11-11T12:00:00Z', timestamp: 1794398400,
+  excerpt: '', publishedAt: '2026-11-11T12:00:00Z', timestamp: 1794398400000,
   read: true, starred: false, readingMinutes: 5, thumbnailUrl: '', kind: 'article',
 })
 
@@ -61,6 +61,62 @@ async function openReader(page: Page, short = false, crossFeeds = false, episode
   })
   const inset = await page.evaluate(() => matchMedia('(max-width: 1040px)').matches ? 96 : 0)
   await expect.poll(() => page.locator('.article-scroll').evaluate(el => el.scrollTop)).toBe(inset)
+}
+
+function contrast(first: string, second: string) {
+  function luminance(hex: string) {
+    const [r, g, b] = [1, 3, 5].map(offset => {
+      const value = parseInt(hex.slice(offset, offset + 2), 16) / 255
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const a = luminance(first), b = luminance(second)
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
+async function palette(page: Page) {
+  return page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement)
+    const tokens = ['bg', 'panel', 'panel-strong', 'reader-bg', 'soft', 'hover', 'selected', 'ink', 'muted', 'faint',
+      'line', 'accent', 'accent-ink', 'signal', 'danger', 'highlight-fill', 'highlight-ink', 'highlight-target-fill']
+    return Object.fromEntries(tokens.map(key => [key, style.getPropertyValue('--' + key).trim()]))
+  })
+}
+
+for (const theme of ['light', 'dark', 'black'] as const) {
+  test(`${theme} library and reader contrast`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1500, height: 900 })
+    await page.addInitScript(value => localStorage.setItem('paper-theme', value), theme)
+    await page.clock.setFixedTime(new Date('2026-11-11T13:00:00Z'))
+    await openReader(page, false, false, {
+      contentHtml: '<p>Read the <a href="https://example.test/notes">field notes</a> for the full report.</p>' + entry('a').contentHtml,
+    })
+    const colors = await palette(page)
+    expect(colors.accent).toBe('#fe852e')
+    expect(colors['reader-bg']).toBe(theme === 'black' ? '#000000' : colors['panel-strong'])
+    await expect(page.locator('#paper-theme-color')).toHaveAttribute('content', colors.bg)
+    for (const surface of ['bg', 'panel', 'panel-strong', 'reader-bg', 'soft', 'hover', 'selected']) {
+      for (const text of ['ink', 'muted', 'signal', 'faint']) {
+        expect(contrast(colors[text], colors[surface]), `${text} on ${surface}`).toBeGreaterThanOrEqual(text === 'faint' ? 3 : 4.5)
+      }
+    }
+    expect(contrast(colors['accent-ink'], colors.accent)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(colors['highlight-ink'], colors['highlight-fill'])).toBeGreaterThanOrEqual(4.5)
+    await expect(page.locator('.sidebar')).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`${theme}-library.png`) })
+    await page.setViewportSize({ width: 430, height: 932 })
+    await page.reload()
+    await expect(page.locator('.article-header h1')).toBeInViewport()
+    await page.evaluate(() => document.fonts.ready)
+    await page.screenshot({ path: testInfo.outputPath(`${theme}-reader.png`) })
+
+    if (theme !== 'black') {
+      await page.emulateMedia({ colorScheme: theme })
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'system' })
+      expect(await palette(page)).toEqual(colors)
+    }
+  })
 }
 
 test('applies numeric reading controls and keeps the widest column inside the viewport', async ({ page }) => {

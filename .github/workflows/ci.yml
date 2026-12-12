@@ -25,6 +25,15 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:browser -- --trace=retain-on-failure
+      - name: Upload library and reader screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: paper-web-themes
+          path: |
+            test-results/**/*-library.png
+            test-results/**/*-reader.png
+          if-no-files-found: error
+          retention-days: 14
       - run: npm run build:server
       - run: npx playwright test --config playwright.routes.config.ts
       - name: Upload browser failure traces

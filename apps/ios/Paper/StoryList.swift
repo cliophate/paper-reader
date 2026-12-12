@@ -37,7 +37,8 @@ struct StoryList: View {
                     Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.slash" : "star") {
                         Task { await update(entry, operation: entry.starred ? .unstar : .star) }
                     }
-                    .tint(theme.starAction)
+                    .tint(theme.accent)
+                    .foregroundStyle(theme.accentInk)
                     .disabled(stories.updating.contains(entry.id))
                 }
             }
@@ -165,7 +166,7 @@ struct StoryList: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(theme.signal, in: .capsule)
+            .background(theme.accent, in: .capsule)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -194,7 +195,7 @@ struct StoryList: View {
     private func rowBackground(selected: Bool) -> some View {
         (selected ? theme.selected : theme.panel)
             .overlay(alignment: .leading) {
-                if selected { Rectangle().fill(theme.ink).frame(width: 3) }
+                if selected { Rectangle().fill(theme.accent).frame(width: 3) }
             }
     }
 
@@ -514,7 +515,7 @@ private struct StoryRow: View {
                     if !entry.read {
                         Image(systemName: "circle.fill")
                             .resizable()
-                            .foregroundStyle(theme.signal)
+                            .foregroundStyle(theme.accent)
                             .frame(width: 7, height: 7)
                     }
                     FeedMark(title: entry.feedTitle, url: entry.feedUrl, icon: icon)

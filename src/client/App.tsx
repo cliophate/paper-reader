@@ -857,7 +857,11 @@ function Reader() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
-    document.getElementById('black-theme-color')?.setAttribute('media', theme === 'black' ? 'all' : 'not all')
+    const themeColor = document.getElementById('paper-theme-color')
+    if (themeColor) {
+      themeColor.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--bg').trim())
+      themeColor.setAttribute('media', theme === 'system' ? 'not all' : 'all')
+    }
     localStorage.setItem('paper-theme', theme)
   }, [theme])
 
