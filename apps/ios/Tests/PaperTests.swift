@@ -189,16 +189,17 @@ final class PaperTests: XCTestCase {
         marker.actions = actions
         window.addSubview(marker)
         let back = try XCTUnwrap(host.keyCommands?.first { $0.input == UIKeyCommand.inputEscape })
+        let action = try XCTUnwrap(back.action)
         XCTAssertTrue(back.wantsPriorityOverSystemBehavior)
         let other = UIWindow(windowScene: scene)
-        UIApplication.shared.sendAction(back.action, to: other, from: back, for: nil)
+        UIApplication.shared.sendAction(action, to: other, from: back, for: nil)
         XCTAssertTrue(received.isEmpty)
-        UIApplication.shared.sendAction(back.action, to: window, from: back, for: nil)
+        UIApplication.shared.sendAction(action, to: window, from: back, for: nil)
         XCTAssertEqual(received, [.back])
 
         marker.actions = nil
         XCTAssertFalse(host.keyCommands?.contains(back) == true)
-        UIApplication.shared.sendAction(back.action, to: window, from: back, for: nil)
+        UIApplication.shared.sendAction(action, to: window, from: back, for: nil)
         XCTAssertEqual(received, [.back])
         marker.actions = actions
         marker.removeFromSuperview()
