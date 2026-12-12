@@ -479,7 +479,8 @@ actor OfflineStore {
             """)
     }
 
-    func entries(in stream: Stream, feedIDs: Set<String>? = nil, limit: Int, offset: Int = 0) throws -> [Entry] {
+    func entries(in stream: Stream, feedIDs: Set<String>? = nil, limit: Int, offset: Int = 0,
+                 readFilter: ReadFilter = .all) throws -> [Entry] {
         let scope: String
         let arguments: [OfflineDatabase.Value]
         let order: String?
@@ -508,9 +509,14 @@ actor OfflineStore {
         case .view:
             return []
         }
+        let state = switch readFilter {
+        case .unread: " AND local_read = 0"
+        case .read: " AND local_read = 1"
+        case .all: ""
+        }
         let direction = order == "oldest" ? "ASC" : "DESC"
         return try database.query("""
-            SELECT summary, local_read, local_starred FROM local_entries WHERE summary IS NOT NULL AND \(scope)
+            SELECT summary, local_read, local_starred FROM local_entries WHERE summary IS NOT NULL AND \(scope)\(state)
             ORDER BY stamp \(direction), link \(direction), id \(direction) LIMIT ? OFFSET ?
             """, arguments + [.int(Int64(limit)), .int(Int64(offset))], map: decodeEntry)
     }
@@ -558,7 +564,8 @@ actor OfflineStore {
             """) { ($0.text(0), Int($0.int(1))) }
         let byFeed = Dictionary(uniqueKeysWithValues: deltas)
         func count(_ feed: Feed) -> Feed {
-            Feed(id: feed.id, title: feed.title, url: feed.url, unread: max(0, feed.unread + (byFeed[feed.id] ?? 0)))
+            Feed(id: feed.id, title: feed.title, url: feed.url, unread: max(0, feed.unread + (byFeed[feed.id] ?? 0)),
+                 iconUrl: feed.iconUrl)
         }
         let feeds = navigation.folders.flatMap(\.feeds) + navigation.uncategorized
         let unread = Set(feeds.map(\.id)).reduce(navigation.unread) { $0 + (byFeed[$1] ?? 0) }

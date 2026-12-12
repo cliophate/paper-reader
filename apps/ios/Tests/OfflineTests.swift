@@ -4,6 +4,34 @@ import XCTest
 
 final class OfflineTests: XCTestCase {
     @MainActor
+    func testReadFiltersApplyQueuedChangesBeforePagination() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let first = entry("first", time: 30)
+        let second = entry("second", time: 20)
+        let third = entry("third", time: 10, read: true)
+        try await rebuild(store, entries: [first, second, third])
+        try await store.enqueue(first, operation: .read)
+        try await store.enqueue(third, operation: .unread)
+        let feed = Feed(id: "feed", title: "Test", url: "", unread: 2, iconUrl: "/feed-icons/test.png")
+        let folder = Folder(id: "folder", title: "Test", unread: 2, feeds: [feed])
+        let snapshot = NavigationSnapshot(unread: 2, starred: 0, folders: [folder], uncategorized: [], savedViews: [])
+        try await store.saveNavigation(snapshot)
+        assertValue(try await store.entries(in: .all, limit: 1, readFilter: .unread).map(\.id), ["second"])
+        assertValue(try await store.entries(in: .category("folder"), limit: 1, offset: 1, readFilter: .unread).map(\.id), ["third"])
+        assertValue(try await store.entries(in: .feed("feed"), limit: 3, readFilter: .read).map(\.id), ["first"])
+        assertValue(try await store.entries(in: .all, limit: 3).count, 3)
+        assertValue(try await store.counts(for: snapshot), snapshot)
+        try await store.enqueue(second, operation: .read)
+        let counts = try await store.counts(for: snapshot)
+        XCTAssertEqual(counts.unread, 1)
+        XCTAssertEqual(counts.folders.first?.unread, 1)
+        XCTAssertEqual(counts.folders.first?.feeds.first?.unread, 1)
+        XCTAssertEqual(counts.iconsByFeed["feed"], feed.iconUrl)
+    }
+
+    @MainActor
     func testRebuildAppliesDeletionsAndLabelReplacement() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -10,6 +10,8 @@ Open Paper and enter your server's HTTPS address. If your server uses a tailnet 
 
 ## TestFlight
 
+Bump the patch version in `project.yml` for each TestFlight batch.
+
 Register the explicit bundle ID `io.github.cliophate.paper` in Apple Developer, then create an iOS app in App Store Connect with that bundle ID.
 
 In App Store Connect, open **Users and Access → Integrations → App Store Connect API**. Create a team key with the Admin role and download the `.p8` file. Add these repository secrets under **Settings → Secrets and variables → Actions** on GitHub.

@@ -50,6 +50,17 @@ final class PaperTests: XCTestCase {
         XCTAssertThrowsError(try PaperServer("https://owner@paper.example.org"))
     }
 
+    func testStreamReadRequests() {
+        XCTAssertEqual(Stream.category("design").requestBody, ["kind": "category", "id": "design"])
+        XCTAssertEqual(Stream.feed("feed/a+b").requestBody, ["kind": "feed", "id": "feed/a+b"])
+        XCTAssertFalse(StoryFilter(stream: .all, query: "").requiresPreview)
+        XCTAssertTrue(StoryFilter(stream: .view("view"), query: "").requiresPreview)
+        let search = StoryFilter(stream: .all, query: "maps OR tides", readFilter: .read)
+        XCTAssertTrue(search.requiresPreview)
+        XCTAssertEqual(search.searchQuery, "is:read (maps OR tides)")
+        XCTAssertEqual(StoryFilter(stream: .starred, query: "", readFilter: .unread).searchQuery, "is:unread")
+    }
+
     func testEntryQueryPreservesPlusCharacters() throws {
         let server = try PaperServer("https://paper.example.org")
         let url = try server.endpoint("/api/entries", query: Stream.feed("feed/a+b").query)
@@ -69,6 +80,12 @@ final class PaperTests: XCTestCase {
 
     func testDecodeNavigation() throws {
         let navigation: NavigationSnapshot = try fixture("navigation")
+        let server = try PaperServer("https://paper.example.org")
+        let path = "/feed-icons/" + String(repeating: "a", count: 64) + ".png"
+        XCTAssertEqual(server.iconURL(navigation.iconsByFeed["local:feed:7"]), server.iconURL(path))
+        XCTAssertNil(server.iconURL(navigation.iconsByFeed["local:feed:9"]))
+        XCTAssertNil(server.iconURL("http://notes.example.org/favicon.ico"))
+        XCTAssertNil(server.iconURL("https://owner@notes.example.org/favicon.ico"))
         XCTAssertEqual(navigation.unread, 8)
         XCTAssertEqual(navigation.starred, 2)
         XCTAssertEqual(navigation.folders.first?.unread, 5)
@@ -129,7 +146,7 @@ final class PaperTests: XCTestCase {
         for (theme, paper, ink) in [
             (PaperTheme.light, "#ffffff", "#191918"),
             (.dark, "#232321", "#f1f0eb"),
-            (.black, "#000000", "#f1f0eb")
+            (.black, "#111110", "#f1f0eb")
         ] {
             let html = ReaderTemplate.render(article.entry, theme: theme)
             XCTAssertTrue(html.contains("http-equiv=\"Content-Security-Policy\""))
@@ -142,6 +159,17 @@ final class PaperTests: XCTestCase {
             XCTAssertTrue(html.contains("--ink: \(ink);"))
             XCTAssertTrue(html.contains("--highlight-fill: \(theme.isDark ? "#4a3717" : "#edd182");"))
             XCTAssertTrue(html.contains("--highlight-ink: \(theme.isDark ? "#f5ebd1" : "#232019");"))
+        }
+    }
+
+    func testColumnWidthsInSplitAndFocus() {
+        for pane in [320, 388, 540, 744, 777, 1133, 1366] {
+            let widths = ReaderColumn.allCases.map { min($0.pixels, (pane - 40) * $0.percent / 100) }
+            XCTAssertGreaterThanOrEqual(widths[0], min(600, (pane - 40) * 3 / 4))
+            for (left, right) in zip(widths, widths.dropFirst()) {
+                XCTAssertGreaterThanOrEqual(right - left, 20, "Pane width \(pane)")
+            }
+            XCTAssertLessThanOrEqual(widths[3], pane - 40)
         }
     }
 
@@ -198,7 +226,7 @@ final class PaperTests: XCTestCase {
         let style = ReaderTemplate.Style(theme: .black, fontSize: 20, font: .newsreader, lineSpacing: 18, column: .small)
         context.objectForKeyedSubscript("paperAppearance")?.invokeMethod("apply", withArguments: [style.root, style.main])
         let applied = context.evaluateScript("""
-        root.get("--paper") === "#000000" && root.get("--reader-size") === "21.0px" &&
+        root.get("--paper") === "#111110" && root.get("--reader-size") === "21.0px" &&
         main.get("--reader-line") === "1.8" && main.get("--reader-width") === "600px" &&
         main.get("--reader-font").includes("Newsreader") && paragraph.getBoundingClientRect().top === -20;
         """)

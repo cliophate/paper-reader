@@ -30,8 +30,7 @@ enum ReaderTemplate {
                 "--muted": hex(theme.muted),
                 "--soft": hex(theme.soft),
                 "--rule": hex(theme.line),
-                "--signal": hex(theme.signal),
-                "--body-ink": theme.isDark ? "color-mix(in srgb, var(--ink) 92%, var(--muted))" : "var(--ink)",
+                "--body-ink": "color-mix(in srgb, var(--ink) 92%, var(--muted))",
                 "--highlight-fill": theme.isDark ? "#4a3717" : "#edd182",
                 "--highlight-ink": theme.isDark ? "#f5ebd1" : "#232019",
                 "--reader-size": "\(fontSize + CGFloat(font.sizeAdjustment))px",
@@ -39,6 +38,7 @@ enum ReaderTemplate {
             main = [
                 "--reader-font": font.cssFamily,
                 "--reader-line": ReadingPreferences.lineHeightValue(lineSpacing),
+                "--reader-percent": "\(column.percent)",
                 "--reader-width": "\(column.pixels)px",
                 "--reader-numerals": font == .alegreya ? "lining-nums" : "normal",
                 "--reader-heading-scale": "\(fontSize / 19)",
@@ -95,7 +95,7 @@ enum ReaderTemplate {
             main {
               \(declarations(style.main))
               margin-inline: auto;
-              width: min(var(--reader-width), calc(100% - var(--reader-gutters)));
+              width: min(var(--reader-width), calc((100% - var(--reader-gutters)) * var(--reader-percent) / 100));
               padding: clamp(24px, 5vw, 56px) 0 64px;
               overflow-wrap: anywhere;
               font: 1rem/var(--reader-line) var(--reader-font);
@@ -125,7 +125,7 @@ enum ReaderTemplate {
             article :is(h1, h2) { font-size: 1.25em; }
             article h3 { font-size: 1.1em; }
             article :is(h4, h5, h6) { font-size: 1em; }
-            a { color: var(--signal); text-underline-offset: .15em; }
+            a { color: inherit; text-underline-offset: .15em; }
             figure, blockquote { margin-inline: 0; }
             blockquote { border-inline-start: 2px solid var(--rule); padding-inline-start: 1em; color: var(--muted); }
             figcaption { font-size: .82em; color: var(--muted); }

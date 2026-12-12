@@ -3,6 +3,7 @@ import UIKit
 
 struct LibraryScreen: View {
     @Environment(\.paperTheme) private var theme
+    @AppStorage("storyReadFilter") private var readFilter: ReadFilter = .unread
     @State private var stream: Stream? = .all
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var setInitialColumns = false
@@ -23,14 +24,15 @@ struct LibraryScreen: View {
 
     private func library(width: CGFloat) -> some View {
         let active = stream ?? .all
-        let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines))
+        let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines),
+                                 readFilter: readFilter)
         return NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
         } content: {
             StoryList(
-                stories: stories, api: model.api, offline: model.offline, filter: filter,
-                title: model.navigation?.title(for: active) ?? "All",
+                stories: stories, readFilter: $readFilter, api: model.api, offline: model.offline, filter: filter,
+                icons: model.navigation?.iconsByFeed ?? [:], title: model.navigation?.title(for: active) ?? "All",
                 onExpired: onExpired, onUpdate: refresh
             )
             .id(active)
@@ -54,7 +56,7 @@ struct LibraryScreen: View {
                 }
             }
         } detail: {
-            detailColumn(filter: filter, narrowWindow: width < 900)
+            detailColumn(filter: filter)
                 .onGeometryChange(for: Bool.self) { $0.size.width > 0 && width < 900 } action: { hasLayout in
                     guard hasLayout, !setInitialColumns else { return }
                     setInitialColumns = true
@@ -203,12 +205,12 @@ struct LibraryScreen: View {
             .font(.inter(10, .semibold, relativeTo: .caption))
             .textCase(.uppercase)
             .tracking(0.7)
-            .foregroundStyle(theme.faint)
+            .foregroundStyle(theme.muted)
     }
 
     private func feedRow(_ feed: Feed, nested: Bool = false) -> some View {
         sidebarLink(feed.title, to: .feed(feed.id), count: feed.unread, indent: nested ? 48 : 0) {
-            FeedMark(title: feed.title, url: feed.url)
+            FeedMark(title: feed.title, url: feed.url, icon: model.api.server.iconURL(feed.iconUrl))
         }
     }
 
@@ -227,20 +229,20 @@ struct LibraryScreen: View {
                 SidebarCount(count: count)
             }
             .padding(.leading, indent)
-            .foregroundStyle(theme.ink)
+            .foregroundStyle(stream == destination ? theme.accentInk : theme.muted)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
         .accessibilityValue(countLabel(count, starred: destination == .starred))
-        .listRowBackground(stream == destination ? theme.selected : theme.panel)
+        .listRowBackground(stream == destination ? theme.ink : theme.panel)
     }
 
-    private func detailColumn(filter: StoryFilter, narrowWindow: Bool) -> some View {
+    private func detailColumn(filter: StoryFilter) -> some View {
         Group {
             if let entry = stories.selected {
                 ArticleReader(
                     entry: entry, api: model.api, offline: model.offline, stories: stories, filter: filter,
-                    settings: model.readingSettings, highlights: model.highlights, narrowWindow: narrowWindow,
+                    settings: model.readingSettings, highlights: model.highlights,
                     focused: visibilityBeforeFocus != nil, toggleFocus: toggleFocus,
                     onExpired: onExpired, onUpdate: refresh
                 )
@@ -339,7 +341,6 @@ private struct FolderRow<Label: View, Content: View>: View {
 }
 
 private struct SidebarCount: View {
-    @Environment(\.paperTheme) private var theme
     let count: Int?
 
     var body: some View {
@@ -347,7 +348,7 @@ private struct SidebarCount: View {
             Text(count, format: .number)
                 .font(.inter(12, .semibold, relativeTo: .caption))
                 .monospacedDigit()
-                .foregroundStyle(theme.faint)
+                .opacity(0.75)
                 .accessibilityHidden(true)
         }
     }

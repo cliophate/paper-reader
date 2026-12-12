@@ -53,6 +53,16 @@ enum ReaderColumn: String, CaseIterable, Identifiable {
 
     var id: Self { self }
     var title: String { self == .extraLarge ? "Extra large" : rawValue.capitalized }
+    // Scale inside the gutters before applying the web's maximum line lengths.
+    var percent: Int {
+        switch self {
+        case .small: 76
+        case .medium: 84
+        case .large: 92
+        case .extraLarge: 100
+        }
+    }
+
     var pixels: Int {
         switch self {
         case .small: 600
