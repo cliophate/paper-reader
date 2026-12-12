@@ -107,6 +107,7 @@ struct ReaderWebView: UIViewRepresentable {
         view.scrollView.indicatorStyle = theme.isDark ? .white : .black
         let styleChanged = coordinator.style != style
         coordinator.style = style
+        coordinator.requestedArticle = article
         if coordinator.articleID != article.summary.id {
             coordinator.visit?.flush()
             coordinator.visit = ReadingVisit(id: article.summary.id, position: position, store: store)
@@ -115,7 +116,7 @@ struct ReaderWebView: UIViewRepresentable {
         } else {
             if footerChanged { coordinator.updateFooter(in: view) }
             if styleChanged { coordinator.updateStyle(in: view) }
-            if highlightsChanged { coordinator.paintHighlights(in: view) }
+            if !coordinator.updateBody(in: view), highlightsChanged { coordinator.paintHighlights(in: view) }
         }
         if scenePhase != .active { coordinator.visit?.flush() }
     }
@@ -183,6 +184,9 @@ struct ReaderWebView: UIViewRepresentable {
         private var tappedHighlight: String?
         private var paintID = UUID()
         private var renderedStyle: ReaderTemplate.Style?
+        var requestedArticle: Article?
+        private var renderedArticle: Article?
+        private var bodyUpdate = UUID()
         #if DEBUG && targetEnvironment(simulator)
         private var diagnosticID = UUID()
         #endif
@@ -206,6 +210,7 @@ struct ReaderWebView: UIViewRepresentable {
             (view as? SelectionWebView)?.hasPassageSelection = false
             highlightMenu?.dismissMenu()
             renderedStyle = style
+            renderedArticle = requestedArticle
             let url = URL(string: "\(ReaderTemplate.origin)/\(UUID().uuidString)")!
             document = Data(html.utf8)
             documentURL = url
@@ -246,7 +251,7 @@ struct ReaderWebView: UIViewRepresentable {
             finished = true
             visit?.begin()
             updateStyle(in: view)
-            paintHighlights(in: view)
+            if !updateBody(in: view) { paintHighlights(in: view) }
             updateFooter(in: view)
             guard let snapshot = cover else { return }
             cover = nil
@@ -257,6 +262,29 @@ struct ReaderWebView: UIViewRepresentable {
                     snapshot.removeFromSuperview()
                 }
             }
+        }
+
+        // A feed/full switch keeps this document, the scroll view and the reading visit.
+        func updateBody(in view: WKWebView) -> Bool {
+            guard finished, let url = documentURL, let article = requestedArticle,
+                  renderedArticle?.fullText != article.fullText || renderedArticle?.content != article.content
+            else { return false }
+            renderedArticle = article
+            let request = UUID()
+            bodyUpdate = request
+            tappedHighlight = nil
+            highlightMenu?.dismissMenu()
+            view.callAsyncJavaScript(
+                "if (location.href === page) await paperAppearance.replaceBody(html, source, metadata);",
+                arguments: ["page": url.absoluteString, "html": ReaderTemplate.body(article),
+                            "source": ReaderTemplate.passageSource(article), "metadata": ReaderTemplate.metadata(article)],
+                in: nil, in: Self.world
+            ) { [weak self, weak view] result in
+                guard let self, let view, self.documentURL == url, self.bodyUpdate == request else { return }
+                if case .failure = result { self.onError?(); return }
+                self.paintHighlights(in: view)
+            }
+            return true
         }
 
         func updateFooter(in view: WKWebView) {

@@ -140,6 +140,9 @@ struct LibraryScreen: View {
             }
         }
         .onChange(of: model.offline.isOnline) { _, online in
+            if online {
+                Task { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
+            }
             if online, !stories.loading, stories.showingLocal || stories.entries.isEmpty {
                 Task {
                     await stories.load(api: model.api, offline: model.offline, filter: filter,

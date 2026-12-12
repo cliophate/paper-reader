@@ -1,6 +1,6 @@
 (() => {
     const main = document.querySelector("main");
-    const blocks = main.querySelectorAll("article :is(p, h1, h2, h3, h4, h5, h6, li, pre, figure, table)");
+    const blocks = () => main.querySelectorAll("article :is(p, h1, h2, h3, h4, h5, h6, li, pre, figure, table)");
     let revision = 0;
     const bridge = window.webkit.messageHandlers.readerHighlights;
     const saved = Math.max(0, Math.min(1, Number(main.dataset.position) || 0));
@@ -39,7 +39,7 @@
 
     function readingPosition() {
         if (scrollY <= 0) return null;
-        for (const element of blocks) {
+        for (const element of blocks()) {
             const rect = element.getBoundingClientRect();
             if (rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight) {
                 return { element, top: rect.top };
@@ -55,6 +55,25 @@
     }
 
     globalThis.paperAppearance = {
+        async replaceBody(html, source, metadata) {
+            await initialLayout;
+            release();
+            ++revision;
+            const y = Math.max(0, scrollY);
+            const fraction = y / Math.max(1, maximum());
+            const position = readingPosition();
+            const text = node => node.textContent.trim().replace(/\s+/g, " ");
+            const quote = position && text(position.element);
+            const root = main.querySelector(":scope > article");
+            getSelection()?.removeAllRanges();
+            root.innerHTML = html;
+            if (source) root.dataset.passageBody = source;
+            else delete root.dataset.passageBody;
+            main.querySelector("header .metadata").innerHTML = metadata;
+            const match = quote && Array.from(blocks()).find(node => text(node) === quote);
+            if (match) restore({ element: match, top: position.top });
+            else scrollTo({ top: y === 0 ? 0 : fraction * maximum(), behavior: "instant" });
+        },
         async apply(root, article) {
             // The navigation timeout may fire before the fonts finish loading.
             await initialLayout;

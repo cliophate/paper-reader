@@ -4,6 +4,28 @@ import XCTest
 
 final class OfflineTests: XCTestCase {
     @MainActor
+    func testFullTextSurvivesAutoReadAndLateFeedDownloadWithinCacheLimits() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let item = entry("story", time: 20)
+        let feed = article(item)
+        let full = feed.replacingContent(with: FullArticle(contentHtml: "<p>Whole article</p>", byline: "Writer",
+                                                          excerpt: "Whole", readingMinutes: 4))
+        try await rebuild(store, entries: [item])
+        try await store.enqueue(item, operation: .read)
+        assertValue(try await store.cacheOpened(full), true)
+        try await store.saveArticle(feed, cap: 500)
+        let reopened = OfflineStore(directory: directory)
+        let saved = try await reopened.article(item.id)
+        XCTAssertEqual(saved?.content, full.content)
+        XCTAssertEqual(saved?.feedVersion?.content, feed.content)
+        XCTAssertEqual(saved?.fullText, true)
+        try await reopened.prune(cap: 0)
+        assertValue(try await reopened.downloaded(item.id), false)
+    }
+
+    @MainActor
     func testReadingPositionSurvivesReopeningTheStoreAndClearingDownloads() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

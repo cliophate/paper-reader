@@ -208,7 +208,7 @@ actor OfflineStore {
                 id TEXT PRIMARY KEY, feed TEXT NOT NULL, stamp INTEGER NOT NULL DEFAULT 0,
                 link INTEGER NOT NULL DEFAULT 0, visible INTEGER NOT NULL DEFAULT 0,
                 read INTEGER NOT NULL, starred INTEGER NOT NULL, revision INTEGER, modified INTEGER,
-                label_ids BLOB, summary BLOB, body BLOB
+                label_ids BLOB, summary BLOB, body BLOB, full_body INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS entry_order ON entries(stamp, link, id);
             CREATE INDEX IF NOT EXISTS entry_feed ON entries(feed, stamp, link, id);
@@ -229,6 +229,10 @@ actor OfflineStore {
                           ORDER BY sequence DESC LIMIT 1), starred) AS local_starred
             FROM entries;
             """)
+        let columns = try database.query("PRAGMA table_info(entries)") { $0.text(1) }
+        if !columns.contains("full_body") {
+            try database.run("ALTER TABLE entries ADD COLUMN full_body INTEGER NOT NULL DEFAULT 0")
+        }
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
                                                ofItemAtPath: file.path(percentEncoded: false))
         return database
@@ -246,7 +250,21 @@ actor OfflineStore {
         try prune(cap: cap)
     }
 
+    func learnedFullText(for feedID: String) throws -> Bool {
+        let learning: FullTextLearning? = try setting("full-text-learning")
+        return learning?.learned(feedID) == true
+    }
+
+    func recordManualFullText(_ entry: Entry) throws {
+        var learning: FullTextLearning = try setting("full-text-learning") ?? FullTextLearning()
+        learning.record(feedID: entry.feedId, articleID: entry.id)
+        try set("full-text-learning", learning)
+    }
+
     func cacheOpened(_ article: Article) throws -> Bool {
+        // Auto-read may have moved this story into the recent read window.
+        // saveArticle only updates existing rows and enforces both caps.
+        if article.fullText { return try saveArticle(article, cap: articleCap) }
         let candidates = try downloadCandidates(cap: articleCap, limit: Int.max, missingOnly: false)
         guard candidates.contains(article.summary.id) else { return false }
         return try saveArticle(article, cap: articleCap)
@@ -617,12 +635,11 @@ actor OfflineStore {
             SELECT body, label_ids FROM entries WHERE id = ? AND body IS NOT NULL
             """, [.text(id)]) { ($0.data(0), $0.optionalData(1)) }.first
         guard let (body, labelIDs) = row else { return nil }
-        let article = try JSONDecoder().decode(Article.self, from: body)
+        var article = try JSONDecoder().decode(Article.self, from: body)
         guard let labelIDs else { return article }
         let ids = Set(try JSONDecoder().decode([Int].self, from: labelIDs))
-        let titles = try labels().filter { ids.contains($0.id) }.map { Article.Label(title: $0.title) }
-        return Article(summary: article.summary, author: article.author, url: article.url,
-                       contentHtml: article.contentHtml, fullText: article.fullText, labels: titles)
+        article.labels = try labels().filter { ids.contains($0.id) }.map { Article.Label(title: $0.title) }
+        return article
     }
 
     func hydrate(_ articles: [Article], requested: ArraySlice<String>, feedIDs: Set<String>) throws {
@@ -679,9 +696,9 @@ actor OfflineStore {
         let ids = articles.map { OfflineDatabase.Value.text($0.summary.id) }
         return try database.transaction {
             let states = try database.query("""
-                SELECT id, local_starred, length(body) FROM local_entries
+                SELECT id, local_starred, length(body), full_body FROM local_entries
                 WHERE id IN (\(Self.placeholders(ids.count)))
-                """, ids) { ($0.text(0), ($0.int(1) != 0, $0.optionalInt(2))) }
+                """, ids) { ($0.text(0), ($0.int(1) != 0, $0.optionalInt(2), $0.int(3) != 0)) }
             let byID = Dictionary(uniqueKeysWithValues: states)
             var pinned = try database.query("""
                 SELECT count(*), coalesce(sum(length(body)), 0) FROM local_entries
@@ -691,13 +708,16 @@ actor OfflineStore {
             var skipped = false
             for article in articles {
                 let id = article.summary.id
-                guard let (starred, previousSize) = byID[id] else { skipped = true; continue }
+                guard let (starred, previousSize, full) = byID[id] else { skipped = true; continue }
+                // A background feed download may finish after a manual extraction.
+                if full, previousSize != nil, !article.fullText { continue }
                 let body = try encoder.encode(article)
                 let replacingStar = starred && previousSize != nil
                 let otherPinned = pinned.articles - (replacingStar ? 1 : 0)
                 let addedBytes = Int64(body.count) - (replacingStar ? previousSize ?? 0 : 0)
                 guard otherPinned < cap, pinned.bytes + addedBytes <= byteLimit else { skipped = true; continue }
-                try database.run("UPDATE entries SET body = ? WHERE id = ?", [.data(body), .text(id)])
+                try database.run("UPDATE entries SET body = ?, full_body = ? WHERE id = ?",
+                                 [.data(body), .bool(article.fullText), .text(id)])
                 if starred {
                     if !replacingStar { pinned.articles += 1 }
                     pinned.bytes += addedBytes
@@ -718,15 +738,16 @@ actor OfflineStore {
 
     private func trim(cap: Int, byteLimit: Int64) throws {
         try database.run("""
-            UPDATE entries SET body = NULL WHERE id IN (
-                SELECT id FROM local_entries WHERE body IS NOT NULL AND local_starred = 0 AND (local_read = 1 OR visible = 0)
+            UPDATE entries SET body = NULL, full_body = 0 WHERE id IN (
+                SELECT id FROM local_entries WHERE body IS NOT NULL AND local_starred = 0
+                AND (visible = 0 OR (local_read = 1 AND full_body = 0))
             )
             """)
         var usage = try usage()
         guard usage.articles > cap || usage.bytes > byteLimit else { return }
         let removable = try database.query("""
             SELECT id, length(body) FROM local_entries WHERE body IS NOT NULL AND local_starred = 0
-            ORDER BY stamp, link, id
+            ORDER BY local_read DESC, stamp, link, id
             """) { ($0.text(0), $0.int(1)) }
         var evicted: [OfflineDatabase.Value] = []
         for (id, bytes) in removable {
@@ -737,7 +758,7 @@ actor OfflineStore {
         }
         for start in stride(from: 0, to: evicted.count, by: 250) {
             let ids = Array(evicted[start..<min(start + 250, evicted.count)])
-            try database.run("UPDATE entries SET body = NULL WHERE id IN (\(Self.placeholders(ids.count)))", ids)
+            try database.run("UPDATE entries SET body = NULL, full_body = 0 WHERE id IN (\(Self.placeholders(ids.count)))", ids)
         }
     }
 

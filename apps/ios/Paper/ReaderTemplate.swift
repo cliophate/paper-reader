@@ -56,6 +56,22 @@ enum ReaderTemplate {
         render(article, style: Style(theme: theme, fontSize: fontSize, font: font, lineSpacing: lineSpacing, column: column))
     }
 
+    static func metadata(_ article: Article) -> String {
+        let date = article.summary.date.formatted(.dateTime.month(.abbreviated).day().year())
+        return [article.author, date, "\(article.summary.readingMinutes) min read"]
+            .filter { !$0.isEmpty }
+            .map { "<span>\(escape($0))</span>" }
+            .joined()
+    }
+
+    static func body(_ article: Article) -> String {
+        article.contentHtml.isEmpty ? "<p>\(escape(article.summary.excerpt))</p>" : article.contentHtml
+    }
+
+    static func passageSource(_ article: Article) -> String {
+        article.contentHtml.isEmpty ? "" : (article.fullText ? "full" : "feed")
+    }
+
     static func render(_ article: Article, style: Style, offline: Bool = false,
                        position: Double = 0, next: String? = nil) -> String {
         let entry = article.summary
@@ -63,17 +79,11 @@ enum ReaderTemplate {
         let base = article.originalURL.map { "<base href=\"\(escape($0.absoluteString))\">" } ?? ""
         let basePolicy = base.isEmpty ? "'none'" : "https: http:"
         let mediaPolicy = offline ? "'none'" : "https:"
-        let date = entry.date.formatted(.dateTime.month(.abbreviated).day().year())
-        let metadata = [article.author, date, "\(entry.readingMinutes) min read"]
-            .filter { !$0.isEmpty }
-            .map { "<span>\(escape($0))</span>" }
-            .joined()
         let chips = article.labels.map { "<li>\(escape($0.title))</li>" }.joined()
         let labels = chips.isEmpty ? "" : "<ul class=\"labels\" aria-label=\"Article labels\">\(chips)</ul>"
         let footer = next.map { "Next: \(escape($0))" } ?? ""
-        let body = article.contentHtml.isEmpty ? "<p>\(escape(entry.excerpt))</p>" : article.contentHtml
-
-        let passageBody = article.contentHtml.isEmpty ? "" : " data-passage-body=\"\(article.fullText ? "full" : "feed")\""
+        let source = passageSource(article)
+        let passageBody = source.isEmpty ? "" : " data-passage-body=\"\(source)\""
 
         return """
         <!doctype html>
@@ -160,10 +170,10 @@ enum ReaderTemplate {
             <header>
               <p class="feed">\(escape(entry.feedTitle))</p>
               <h1>\(escape(entry.headline))</h1>
-              <p class="metadata">\(metadata)</p>
+              <p class="metadata">\(metadata(article))</p>
               \(labels)
             </header>
-            <article\(passageBody)>\(body)</article>
+            <article\(passageBody)>\(body(article))</article>
             <footer>\(footer)</footer>
           </main>
         </body>

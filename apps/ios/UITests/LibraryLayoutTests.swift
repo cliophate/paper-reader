@@ -18,6 +18,7 @@ final class LibraryLayoutTests: XCTestCase {
             "/api/annotations:synthetic-entry-11": #"{"items":[],"parents":{},"next":null}"#,
             "POST /api/annotations status": "503",
             "POST /api/annotations": #"{"error":"Fixture server unavailable."}"#,
+            "POST /api/fulltext": #"{"contentHtml":"<p>New soundings at West Pier</p><p>The survey covers the inner harbor and both channels.</p>","readingMinutes":2,"byline":"Alex Example","excerpt":"New soundings at West Pier","cached":false}"#,
             "/api/entries": entries,
             "/api/entries:next": entries
                 .replacingOccurrences(of: "newest|fixture-cursor", with: "")
@@ -130,6 +131,7 @@ final class LibraryLayoutTests: XCTestCase {
         closeAppearance(in: app)
         attachScreenshot(in: app, name: "iPad mini Landscape Light highlights")
         try await verifyWidths(in: app)
+        try await verifyFullArticle(in: app)
         try await verifyContinueReading(in: app)
         verifyUnreadFilter(in: app)
         verifySearchTyping(in: app)
@@ -140,13 +142,16 @@ final class LibraryLayoutTests: XCTestCase {
         let button = app.buttons["reader-appearance"]
         let barY = button.frame.midY
         XCTAssertLessThan(barY, 100)
-        for name in ["Previous article", "Next article", "Unstar", "Mark unread", "reader-focus"] {
+        let compact = app.webViews.firstMatch.frame.width < 410
+        let actions = ["Previous article", "Next article", "Unstar", "Mark unread"] + (compact ? [] : ["reader-focus"])
+        for name in actions {
             let action = app.buttons[name]
             XCTAssertTrue(action.exists, "Missing toolbar action: \(name)")
             XCTAssertEqual(action.frame.midY, barY, accuracy: 3, name)
         }
         let more = app.buttons["reader-more"]
-        XCTAssertEqual(more.exists, narrow)
+        XCTAssertTrue(more.exists)
+        XCTAssertEqual(app.buttons["reader-full-article"].exists, !narrow)
         if narrow { XCTAssertFalse(app.buttons["Share article"].exists) }
         for pass in 0..<2 {
             openAppearance(in: app)
@@ -156,6 +161,7 @@ final class LibraryLayoutTests: XCTestCase {
             if narrow {
                 more.tap()
                 XCTAssertTrue(app.descendants(matching: .any)["Open original in Safari"].firstMatch.waitForExistence(timeout: 10))
+                XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Full article")).firstMatch.exists)
             }
             let share = app.descendants(matching: .any)["Share article"].firstMatch
             XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 10))
@@ -193,6 +199,28 @@ final class LibraryLayoutTests: XCTestCase {
             previous = width
             attachScreenshot(in: app, name: "iPad mini Landscape Light column \(title)")
         }
+    }
+
+    @MainActor
+    private func verifyFullArticle(in app: XCUIApplication) async throws {
+        let web = app.webViews.firstMatch
+        let full = app.buttons["reader-full-article"]
+        let original = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+        XCTAssertTrue(full.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        full.tap()
+        let text = web.staticTexts["New soundings at West Pier"]
+        XCTAssertTrue(text.waitForExistence(timeout: 20))
+        XCTAssertTrue(full.wait(for: \.label, toEqual: "Showing full article", timeout: 10))
+        let loaded = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 0)
+        XCTAssertEqual(loaded[6], original[6])
+        attachScreenshot(in: app, name: "iPad mini Landscape Light full article")
+        app.buttons["reader-more"].tap()
+        let feed = app.descendants(matching: .any)["Show feed version"].firstMatch
+        XCTAssertTrue(feed.waitForExistence(timeout: 10))
+        feed.tap()
+        XCTAssertTrue(text.waitForNonExistence(timeout: 10))
+        let restored = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+        XCTAssertEqual(restored[6], original[6])
     }
 
     @MainActor
@@ -356,9 +384,14 @@ final class LibraryLayoutTests: XCTestCase {
 
         attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader beside the list")
 
-        let focus = app.buttons["reader-focus"]
-        XCTAssertTrue(focus.exists)
-        focus.tap()
+        if web.frame.width < 410 {
+            app.buttons["reader-more"].tap()
+            let focus = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Focus")).firstMatch
+            XCTAssertTrue(focus.waitForExistence(timeout: 10))
+            focus.tap()
+        } else {
+            app.buttons["reader-focus"].tap()
+        }
         for _ in 0..<20 {
             if !story.exists || !story.isHittable { break }
             try await Task.sleep(for: .milliseconds(250))
@@ -368,7 +401,7 @@ final class LibraryLayoutTests: XCTestCase {
         verifyPresentations(in: app, narrow: false, screenshot: "\(name) Appearance in Focus")
         attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader in Focus")
 
-        focus.tap()
+        app.buttons["reader-focus"].tap()
         for _ in 0..<20 {
             if story.exists && story.isHittable { break }
             try await Task.sleep(for: .milliseconds(250))

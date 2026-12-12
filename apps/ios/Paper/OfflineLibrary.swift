@@ -186,6 +186,15 @@ final class OfflineLibrary {
         }
     }
 
+    func learnedFullText(for feedID: String) async -> Bool {
+        (try? await store.learnedFullText(for: feedID)) == true
+    }
+
+    func recordManualFullText(_ entry: Entry) async {
+        do { try await store.recordManualFullText(entry) }
+        catch { issue = error.localizedDescription }
+    }
+
     func recordOpened(_ article: Article) async {
         guard supported == true, !paused else { return }
         do {

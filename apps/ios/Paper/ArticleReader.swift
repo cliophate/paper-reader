@@ -60,6 +60,9 @@ struct ArticleReader: View {
     @Binding var presentation: ReaderPresentation
     @State private var article: Article?
     @State private var buffer = ReaderBuffer()
+    @State private var showingFeed = false
+    @State private var extraction: Extraction?
+    @State private var fullTextIssue: String?
     @State private var position = 0.0
     @State private var pull = ReaderPull.idle
     @State private var thresholdFeedback = 0
@@ -83,6 +86,15 @@ struct ArticleReader: View {
         ReaderNeighbors(current: entry.id, previous: stories.neighbor(-1)?.id, next: stories.neighbor(1)?.id)
     }
 
+    private var displayedArticle: Article? {
+        if showingFeed, let feed = article?.feedVersion { return feed }
+        return article
+    }
+
+    private var fullTextAvailable: Bool {
+        article?.summary.id == entry.id && article?.supportsFullText == true
+    }
+
     private var originalURL: URL? { article?.summary.id == entry.id ? article?.originalURL : nil }
 
     private var updating: Bool { stories.updating.contains(entry.id) }
@@ -103,7 +115,7 @@ struct ArticleReader: View {
                     Button("Retry") { retry += 1 }
                         .buttonStyle(.bordered)
                 }
-            } else if let article {
+            } else if let article = displayedArticle {
                 ReaderWebView(
                     article: article, offline: !offline.isOnline, textSize: textSize, font: settings.font,
                     lineSpacing: settings.lineSpacing, column: settings.column,
@@ -159,17 +171,12 @@ struct ArticleReader: View {
                 .disabled(updating)
                 markRead
                 if !compactActions { focusButton }
-                if narrow {
-                    Menu("More", systemImage: "ellipsis") {
-                        if compactActions { focusButton }
-                        shareButton
-                        safariButton
-                    }
-                    .accessibilityIdentifier("reader-more")
-                } else {
+                if !narrow {
+                    if fullTextAvailable { fullArticleButton }
                     shareButton
                     safariButton
                 }
+                if narrow || fullTextAvailable { moreMenu }
             }
         }
         .toolbarBackground(theme.readerBackground, for: .navigationBar)
@@ -180,6 +187,19 @@ struct ArticleReader: View {
                 .ignoresSafeArea()
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let fullTextIssue {
+                HStack {
+                    Text(fullTextIssue).foregroundStyle(theme.muted)
+                    Spacer()
+                    Button("Retry") { requestFullText(refresh: true) }
+                        .disabled(!offline.isOnline || extraction != nil)
+                    Button("Dismiss", systemImage: "xmark") { self.fullTextIssue = nil }
+                        .labelStyle(.iconOnly)
+                }
+                .font(.inter(13))
+                .padding(12)
+                .background(theme.panel)
+            }
             if let message = highlights.issue(for: entry.id) {
                 highlightStatus(message)
             }
@@ -235,6 +255,9 @@ struct ArticleReader: View {
             Button("Keep change", role: .cancel) {}
         }
         .onChange(of: entry.id) {
+            extraction = nil
+            fullTextIssue = nil
+            showingFeed = false
             link = nil
             removedHighlight = nil
             removeWithNotes = nil
@@ -244,6 +267,18 @@ struct ArticleReader: View {
             pull = .idle
         }
         .onDisappear { buffer.retain([]) }
+        .task(id: automaticTarget) {
+            guard let target = automaticTarget else { return }
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            let learned = target.mode == .auto ? await offline.learnedFullText(for: entry.feedId) : false
+            guard !Task.isCancelled, target == automaticTarget, extraction == nil,
+                  target.mode.shouldFetch(learned: learned || settings.learnedFullText(for: entry.feedId)),
+                  settings.beginAutomaticFullText(for: entry.id) else { return }
+            requestFullText(automatic: true)
+        }
+        .task(id: extraction) {
+            if let extraction { await loadFullText(extraction) }
+        }
         .task(id: neighbors) {
             let ids = neighbors
             buffer.retain(Set(ids.adjacent + [ids.current]))
@@ -259,8 +294,10 @@ struct ArticleReader: View {
         .task(id: Load(id: entry.id, retry: retry)) {
             issue = nil
             do {
-                let loaded = try await buffer.load(entry.id, api: api, offline: offline)
+                var loaded = try await buffer.load(entry.id, api: api, offline: offline)
                 try Task.checkCancellation()
+                // Older downloads predate the kind field. Use the live list when available.
+                if loaded.summary.kind == nil { loaded.summary.kind = entry.kind }
                 let saved = await offline.readingPosition(entry, article: loaded.summary)
                 try Task.checkCancellation()
                 position = saved
@@ -279,6 +316,117 @@ struct ArticleReader: View {
                 issue = error.localizedDescription
             }
         }
+    }
+
+    private struct AutomaticTarget: Equatable {
+        let id: String
+        let mode: FullTextMode
+    }
+
+    private var automaticTarget: AutomaticTarget? {
+        guard fullTextAvailable, article?.fullText == false, offline.isOnline, settings.loaded,
+              scenePhase == .active else { return nil }
+        let mode = settings.fullTextMode(for: entry.feedId)
+        return mode == .never ? nil : AutomaticTarget(id: entry.id, mode: mode)
+    }
+
+    private struct Extraction: Equatable {
+        let token = UUID()
+        let id: String
+        let refresh: Bool
+        let automatic: Bool
+    }
+
+    private func requestFullText(refresh: Bool = false, automatic: Bool = false) {
+        guard fullTextAvailable, offline.isOnline, extraction == nil, stories.selection == entry.id else { return }
+        fullTextIssue = nil
+        if article?.fullText == true && !refresh {
+            showingFeed = false
+        } else {
+            extraction = Extraction(id: entry.id, refresh: refresh, automatic: automatic)
+        }
+    }
+
+    private func loadFullText(_ request: Extraction) async {
+        defer { if extraction == request { extraction = nil } }
+        guard let source = article, source.summary.id == request.id, !Task.isCancelled else { return }
+        do {
+            let full = try await api.fullArticle(source, refresh: request.refresh)
+            guard !Task.isCancelled, extraction == request, stories.selection == request.id else { return }
+            buffer.replace(full)
+            article = full
+            showingFeed = false
+            offline.reachedServer()
+            if !request.automatic { await offline.recordManualFullText(full.summary) }
+            await offline.recordOpened(full)
+        } catch PaperError.expiredSignIn {
+            if !Task.isCancelled { onExpired() }
+        } catch {
+            guard !Task.isCancelled, extraction == request, stories.selection == request.id else { return }
+            fullTextIssue = "Couldn't load the full article. \(error.localizedDescription)"
+        }
+    }
+
+    private var fullArticleButton: some View {
+        let active = displayedArticle?.fullText == true
+        let title = extraction != nil ? "Fetching full article" : active ? "Showing full article" : "Full article"
+        return Button {
+            requestFullText()
+        } label: {
+            if extraction != nil && !narrow {
+                ProgressView().accessibilityLabel(title)
+            } else {
+                Label(title, systemImage: extraction != nil ? "hourglass" : active ? "doc.richtext.fill" : "doc.richtext")
+            }
+        }
+        .accessibilityLabel(title)
+        .accessibilityHint(offline.isOnline ? "" : "Connect to load the full article.")
+        .accessibilityIdentifier("reader-full-article")
+        .tint(active ? theme.signal : theme.ink)
+        .disabled(active || !offline.isOnline || extraction != nil)
+    }
+
+    private var moreMenu: some View {
+        let busy = narrow && extraction != nil
+        return Menu(busy ? "Fetching full article" : "More", systemImage: busy ? "hourglass" : "ellipsis") {
+            if compactActions { focusButton }
+            if narrow {
+                if fullTextAvailable { fullArticleButton }
+                shareButton
+                safariButton
+            }
+            if fullTextAvailable {
+                Section {
+                    if displayedArticle?.fullText == true, article?.feedBody != nil {
+                        Button("Show feed version", systemImage: "doc.plaintext") {
+                            fullTextIssue = nil
+                            showingFeed = true
+                        }
+                        .disabled(!offline.isOnline || extraction != nil)
+                    }
+                    Button("Refresh full article", systemImage: "arrow.clockwise") {
+                        requestFullText(refresh: true)
+                    }
+                    .disabled(!offline.isOnline || extraction != nil)
+                    if !offline.isOnline { Text("Connect to load the full article.") }
+                    Picker("Full text for this feed", selection: Binding(
+                        get: { settings.fullTextMode(for: entry.feedId) },
+                        set: { mode in
+                            Task {
+                                await settings.set(.fullText(entry.feedId), to: mode.rawValue,
+                                                   api: api, onExpired: onExpired)
+                            }
+                        }
+                    )) {
+                        ForEach(FullTextMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+        }
+        .accessibilityIdentifier("reader-more")
     }
 
     private struct Load: Equatable {
