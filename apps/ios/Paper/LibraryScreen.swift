@@ -3,6 +3,7 @@ import UIKit
 
 struct LibraryScreen: View {
     @Environment(\.paperTheme) private var theme
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @AppStorage("storyReadFilter") private var readFilter: ReadFilter = .unread
     @AppStorage("starredReadFilter") private var starredReadFilter: ReadFilter = .all
     @State private var stream: Stream? = .all
@@ -306,7 +307,9 @@ struct LibraryScreen: View {
         .background(AppearanceMarker(views: reader.appearanceViews, location: .detail))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { reader.readerWidth = $0 }
         .popover(isPresented: $reader.showingAppearance, attachmentAnchor: .point(reader.appearanceAnchor), arrowEdge: .top) {
-            ReaderAppearance(settings: model.readingSettings, api: model.api, onExpired: onExpired) { step in
+            // The popover itself can be narrow even when the window is regular.
+            ReaderAppearance(compactSheet: sizeClass == .compact, settings: model.readingSettings,
+                             api: model.api, onExpired: onExpired) { step in
                 Task {
                     await stories.move(by: step, api: model.api, offline: model.offline, filter: filter, onExpired: onExpired)
                 }

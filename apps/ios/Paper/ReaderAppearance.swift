@@ -2,13 +2,13 @@ import SwiftUI
 
 struct ReaderAppearance: View {
     @Environment(\.paperTheme) private var theme
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var contentHeight: CGFloat?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("appearance") private var appearance: Appearance = .system
     @AppStorage("readerTextSize") private var textSize = 19
 
+    let compactSheet: Bool
     let settings: ReadingSettings
     let api: PaperAPI
     let onExpired: @MainActor () -> Void
@@ -17,7 +17,7 @@ struct ReaderAppearance: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if sizeClass == .compact {
+            if compactSheet {
                 HStack {
                     Text("Appearance")
                         .font(.inter(17, .semibold))

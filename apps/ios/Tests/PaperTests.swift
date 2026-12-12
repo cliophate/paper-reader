@@ -177,6 +177,19 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(entry.starred)
     }
 
+    func testOpeningAnOlderArticleKeepsItsProgressRevision() throws {
+        let page: EntryPage = try fixture("entries")
+        var story = try XCTUnwrap(page.items.first)
+        story.readingPosition = 0.6
+        story.lastReadAt = "2026-01-01"
+        var positions = ReadingPositions()
+        positions.merge((0..<200).map {
+            ReadingPosition(entryId: String($0), position: 0.1, updatedAt: "2026-02-01")
+        })
+        XCTAssertEqual(positions.open(story, article: story), 0.6)
+        XCTAssertEqual(positions.base(for: story.id), story.lastReadAt)
+    }
+
     func testReadingEditsUseLastServerDateAndHandleRacingScroll() throws {
         let page: EntryPage = try fixture("entries")
         let story = try XCTUnwrap(page.items.first)

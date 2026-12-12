@@ -108,7 +108,7 @@ struct ArticleReader: View {
                     article: article, offline: !offline.isOnline, textSize: textSize, font: settings.font,
                     lineSpacing: settings.lineSpacing, column: settings.column,
                     controls: presentation.controls, position: position, store: offline,
-                    next: article.summary.id == entry.id ? stories.neighbor(1) : nil,
+                    selected: article.summary.id == entry.id, next: stories.neighbor(1),
                     onPull: { state in
                         if state == .ready, pull != .ready { thresholdFeedback += 1 }
                         pull = state

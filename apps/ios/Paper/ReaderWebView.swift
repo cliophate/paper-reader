@@ -15,6 +15,7 @@ struct ReaderWebView: UIViewRepresentable {
     let controls: ReaderControls
     let position: Double
     let store: OfflineLibrary
+    let selected: Bool
     let next: Entry?
     let onPull: (ReaderPull) -> Void
     let advance: () -> Void
@@ -84,9 +85,9 @@ struct ReaderWebView: UIViewRepresentable {
         coordinator.reduceMotion = reduceMotion
         coordinator.pull.onPull = onPull
         coordinator.pull.advance = advance
-        let footerChanged = coordinator.next != next?.headline
-        coordinator.next = next?.headline
-        coordinator.pull.enabled = next != nil && (view as? SelectionWebView)?.hasPassageSelection == false
+        let footerChanged = selected && coordinator.next != next?.headline
+        if selected { coordinator.next = next?.headline }
+        coordinator.pull.enabled = selected && next != nil && (view as? SelectionWebView)?.hasPassageSelection == false
         coordinator.openLink = openLink
         coordinator.onError = onError
         coordinator.addHighlight = addHighlight

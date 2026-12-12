@@ -40,20 +40,22 @@ struct ReadingPositions: Codable {
         recent.removeAll()
     }
 
-    mutating func merge(_ updates: [ReadingPosition]) {
+    mutating func merge(_ updates: [ReadingPosition], keeping id: String? = nil) {
         for update in updates where update.updatedAt > (recent[update.entryId]?.updatedAt ?? "") {
             recent[update.entryId] = update
         }
         if recent.count > 200 {
-            let newest = recent.values.sorted { $0.updatedAt > $1.updatedAt }.prefix(200)
+            let opened = id.flatMap { recent.removeValue(forKey: $0) }
+            let newest = recent.values.sorted { $0.updatedAt > $1.updatedAt }.prefix(opened == nil ? 200 : 199)
             recent = Dictionary(uniqueKeysWithValues: newest.map { ($0.entryId, $0) })
+            if let opened { recent[opened.entryId] = opened }
         }
     }
 
     mutating func open(_ entry: Entry, article: Entry) -> Double {
         for summary in [entry, article] {
             if let value = summary.readingPosition, let date = summary.lastReadAt {
-                merge([ReadingPosition(entryId: entry.id, position: value, updatedAt: date)])
+                merge([ReadingPosition(entryId: entry.id, position: value, updatedAt: date)], keeping: entry.id)
             }
         }
         if let edit = pending[entry.id], (edit.base ?? "") >= (recent[entry.id]?.updatedAt ?? "") {
