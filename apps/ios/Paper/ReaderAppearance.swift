@@ -22,7 +22,7 @@ struct ReaderAppearance: View {
                         .font(.inter(17, .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button("Done") { dismiss() }
+                    doneButton
                         .frame(minHeight: 44)
                         .tint(theme.signal)
                 }
@@ -38,6 +38,16 @@ struct ReaderAppearance: View {
         }
         .frame(idealWidth: 400, maxWidth: 400)
         .background(theme.panel)
+        .background {
+            // The popover has no header. Keep its Done shortcut available
+            // even when a control inside the panel has keyboard focus.
+            if !compactSheet {
+                doneButton
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .foregroundStyle(theme.ink)
         .font(.inter(15))
         .focusable()
@@ -51,6 +61,16 @@ struct ReaderAppearance: View {
             dismiss()
             return .handled
         }
+    }
+
+    private var doneButton: some View {
+        Button("Done") {
+            #if DEBUG && targetEnvironment(simulator)
+            ReaderEscapeTrace.record("Appearance Done dismiss compactSheet=\(compactSheet)")
+            #endif
+            dismiss()
+        }
+        .keyboardShortcut(".", modifiers: .command)
     }
 
     private var controls: some View {

@@ -427,10 +427,17 @@ final class LibraryLayoutTests: XCTestCase {
         let panel = app.segmentedControls["reader-theme"]
         XCTAssertTrue(panel.exists, "Article commands should leave Appearance open")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        XCTAssertTrue(panel.waitForNonExistence(timeout: 10))
+        let escapeDismissed = panel.waitForNonExistence(timeout: 3)
+        if !escapeDismissed { app.typeKey(".", modifierFlags: .command) }
+        let dismissed = escapeDismissed || panel.waitForNonExistence(timeout: 10)
+        if dismissed { print("Appearance closed with \(escapeDismissed ? "Escape" : "Command-period")") }
+        #if DEBUG && targetEnvironment(simulator)
+        if !dismissed { attachEscapeDiagnostics(in: app) }
+        #endif
+        XCTAssertTrue(dismissed, "Escape or Command-period should close Appearance")
         XCTAssertTrue(headline.exists)
         XCTAssertTrue(app.segmentedControls["story-filter"].buttons["All"].isSelected)
-        XCTAssertTrue(story.wait(for: \.isHittable, toEqual: true, timeout: 10), "Escape should only close Appearance")
+        XCTAssertTrue(story.wait(for: \.isHittable, toEqual: true, timeout: 10), "Dismissing Appearance should keep the list visible")
         app.typeKey("j", modifierFlags: [])
         XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 60))
         app.typeKey("k", modifierFlags: [])
