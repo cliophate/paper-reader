@@ -10,23 +10,11 @@ struct ReaderAppearance: View {
     let settings: ReadingSettings
     let api: PaperAPI
     let onExpired: @MainActor () -> Void
+    let move: (Int) -> Void
+    @FocusState private var panelFocused: Bool
 
     var body: some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                ScrollView { controls }
-            } else {
-                controls.fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(idealWidth: 390, maxWidth: 390)
-        .background(theme.panel)
-        .foregroundStyle(theme.ink)
-        .font(.inter(15))
-    }
-
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(spacing: 0) {
             HStack {
                 Text("Appearance")
                     .font(.inter(17, .semibold))
@@ -36,7 +24,31 @@ struct ReaderAppearance: View {
                     .frame(minHeight: 44)
                     .tint(theme.signal)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 6)
+            ScrollView { controls }
+                .scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(idealWidth: 400, maxWidth: 400, idealHeight: 680, maxHeight: 680)
+        .background(theme.panel)
+        .foregroundStyle(theme.ink)
+        .font(.inter(15))
+        .focusable()
+        .focusEffectDisabled()
+        .focused($panelFocused)
+        .onAppear { panelFocused = true }
+        .onKeyPress("j") {
+            move(1)
+            return .handled
+        }
+        .onKeyPress("k") {
+            move(-1)
+            return .handled
+        }
+    }
 
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 20) {
             segmented("Theme") {
                 Picker("Theme", selection: $appearance) {
                     ForEach([Appearance.light, .dark, .black, .system]) { Text($0.rawValue).tag($0) }
@@ -51,25 +63,32 @@ struct ReaderAppearance: View {
                 }
             }
 
-            Stepper(value: $textSize, in: 14...32) {
-                LabeledContent("Size", value: "\(textSize) px")
+            VStack(spacing: 0) {
+                Stepper(value: $textSize, in: 14...32) {
+                    setting("Size", icon: "textformat.size", value: "\(textSize) px")
+                }
+                .accessibilityIdentifier("reader-text-size")
+                Divider()
+                Stepper(value: Binding(
+                    get: { settings.lineSpacing },
+                    set: { change(.lineHeight, to: ReadingPreferences.lineHeightValue($0)) }
+                ), in: 12...22) {
+                    setting("Line spacing", icon: "line.3.horizontal",
+                            value: ReadingPreferences.lineHeightValue(settings.lineSpacing))
+                }
+                .accessibilityIdentifier("reader-line-spacing")
             }
-            .accessibilityIdentifier("reader-text-size")
+            .padding(.horizontal, 14)
+            .background(theme.panelStrong, in: .rect(cornerRadius: 14))
 
-            Stepper(value: Binding(
-                get: { settings.lineSpacing },
-                set: { change(.lineHeight, to: ReadingPreferences.lineHeightValue($0)) }
-            ), in: 12...22) {
-                LabeledContent("Line spacing", value: ReadingPreferences.lineHeightValue(settings.lineSpacing))
-            }
-            .accessibilityIdentifier("reader-line-spacing")
-
-            Divider()
-
-            HStack(alignment: .top, spacing: 12) {
+            let grid = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 16)) :
+                AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            grid {
                 fontChoices("Serif", serif: true)
                 fontChoices("Sans serif", serif: false)
             }
+            .padding(12)
+            .background(theme.panelStrong, in: .rect(cornerRadius: 14))
 
             Text("Theme and text size stay on this device. Font, spacing and column sync.")
                 .font(.inter(12, relativeTo: .footnote))
@@ -83,13 +102,22 @@ struct ReaderAppearance: View {
                 .tint(theme.signal)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 20)
         .padding(.top, 4)
         .padding(.bottom, 16)
     }
 
+    private func setting(_ title: String, icon: String, value: String) -> some View {
+        LabeledContent {
+            Text(value).monospacedDigit().foregroundStyle(theme.muted)
+        } label: {
+            Label(title, systemImage: icon)
+        }
+        .frame(minHeight: 52)
+    }
+
     private func segmented(_ title: String, @ViewBuilder picker: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(title).accessibilityHidden(true)
             picker()
                 .labelsHidden()
@@ -99,7 +127,7 @@ struct ReaderAppearance: View {
     }
 
     private func fontChoices(_ title: String, serif: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.inter(12, .semibold, relativeTo: .footnote))
                 .foregroundStyle(theme.muted)

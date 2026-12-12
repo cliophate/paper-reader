@@ -1,6 +1,18 @@
 import SafariServices
 import SwiftUI
 
+struct ReaderPresentation {
+    var showingAppearance = false
+    var share: BrowserLink?
+    var appearanceX: CGFloat?
+    var readerFrame: CGRect = .zero
+
+    var appearanceAnchor: UnitPoint {
+        guard let appearanceX, readerFrame.width > 0 else { return .top }
+        return UnitPoint(x: min(1, max(0, (appearanceX - readerFrame.minX) / readerFrame.width)), y: 0)
+    }
+}
+
 struct ArticleReader: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
@@ -12,8 +24,7 @@ struct ArticleReader: View {
     @State private var confirmingCancel = false
     @State private var readerTestState = ""
     @State private var removedHighlight: RemovedHighlight?
-    @State private var showingAppearance = false
-    @State private var narrowReader = true
+    @Binding var presentation: ReaderPresentation
     @State private var article: Article?
     @State private var issue: String?
     @State private var retry = 0
@@ -26,7 +37,6 @@ struct ArticleReader: View {
     let filter: StoryFilter
     let settings: ReadingSettings
     let highlights: HighlightStore
-    let narrowWindow: Bool
     let focused: Bool
     let toggleFocus: () -> Void
     let onExpired: @MainActor () -> Void
@@ -34,12 +44,13 @@ struct ArticleReader: View {
 
     private var updating: Bool { stories.updating.contains(entry.id) }
 
-    private var appearanceInMore: Bool {
-        !focused && narrowWindow && narrowReader && horizontalSizeClass != .compact
+    private var usesBottomBar: Bool {
+        let width = presentation.readerFrame.width
+        return (width > 0 && width < 550) || horizontalSizeClass == .compact
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if let issue {
                 ContentUnavailableView {
                     Label("Could not open article", systemImage: "doc.text")
@@ -67,49 +78,48 @@ struct ArticleReader: View {
         }
         .font(.inter(14))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: Bool.self) { $0.size.width < 550 } action: { narrowReader = $0 }
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: usesBottomBar ? .bottomBar : .topBarTrailing) {
                 Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
                     .keyboardShortcut(shortcut("k"))
                     .disabled(!stories.hasPrevious)
                 Button("Next article", systemImage: "chevron.down") { move(by: 1) }
                     .keyboardShortcut(shortcut("j"))
                     .disabled(!stories.hasNext || stories.loading)
-            }
-            ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if !appearanceInMore {
-                    appearanceButton
-                        .popover(isPresented: $showingAppearance, arrowEdge: .top) { appearancePanel }
-                }
-                Button(focused ? "Exit Focus" : "Focus",
-                       systemImage: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                    toggleFocus()
-                }
-                .keyboardShortcut(shortcut("f"))
-                .accessibilityIdentifier("reader-focus")
                 Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.fill" : "star") {
                     change(entry.starred ? .unstar : .star)
                 }
                 .keyboardShortcut(shortcut("s"))
                 .disabled(updating)
                 markRead
-                if narrowReader || horizontalSizeClass == .compact {
-                    Menu("More", systemImage: "ellipsis.circle") {
-                        if appearanceInMore { appearanceButton }
-                        articleActions
-                    }
-                    .popover(isPresented: Binding(
-                        get: { appearanceInMore && showingAppearance }, set: { showingAppearance = $0 }
-                    ), arrowEdge: .top) { appearancePanel }
-                } else {
-                    articleActions
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(focused ? "Exit Focus" : "Focus",
+                       systemImage: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                    toggleFocus()
                 }
+                .keyboardShortcut(shortcut("f"))
+                .accessibilityIdentifier("reader-focus")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                appearanceButton
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Share article", systemImage: "square.and.arrow.up") {
+                    if let original = article?.originalURL { presentation.share = BrowserLink(url: original) }
+                }
+                .disabled(article?.originalURL == nil)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Open original in Safari", systemImage: "safari") {
+                    if let original = article?.originalURL { openURL(original) }
+                }
+                .keyboardShortcut(shortcut("o"))
+                .disabled(article?.originalURL == nil)
             }
         }
-        .toolbarBackground(theme.readerBackground, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .toolbarBackground(theme.readerBackground, for: .navigationBar, .bottomBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar, .bottomBar)
         .sheet(item: $link) { link in
             SafariSheet(url: link.url)
                 .ignoresSafeArea()
@@ -264,35 +274,17 @@ struct ArticleReader: View {
     }
 
     private var appearanceButton: some View {
-        Button("Appearance", systemImage: "textformat.size") { showingAppearance = true }
+        Button("Appearance", systemImage: "textformat.size") { presentation.showingAppearance = true }
             .accessibilityIdentifier("reader-appearance")
-    }
-
-    private var appearancePanel: some View {
-        ReaderAppearance(settings: settings, api: api, onExpired: onExpired)
-            .presentationCompactAdaptation(.sheet)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { presentation.appearanceX = $0 }
     }
 
     private var markRead: some View {
-        Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "envelope.badge" : "envelope.open") {
+        Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "circle.fill" : "circle") {
             change(entry.read ? .unread : .read)
         }
         .keyboardShortcut(shortcut("m"))
         .disabled(updating)
-    }
-
-    @ViewBuilder
-    private var articleActions: some View {
-        let original = article?.originalURL
-        Button("Open original in Safari", systemImage: "safari") {
-            if let original { openURL(original) }
-        }
-        .keyboardShortcut(shortcut("o"))
-        .disabled(original == nil)
-        ShareLink(items: original.map { [$0] } ?? [], subject: Text(entry.headline)) {
-            Label("Share article", systemImage: "square.and.arrow.up")
-        }
-        .disabled(original == nil)
     }
 
     private func shortcut(_ key: KeyEquivalent) -> KeyboardShortcut? {
@@ -319,9 +311,19 @@ private struct RemovedHighlight: Identifiable {
     let anchor: PassageAnchor
 }
 
-private struct BrowserLink: Identifiable {
+struct BrowserLink: Identifiable {
     let url: URL
     var id: URL { url }
+}
+
+struct ActivitySheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 private struct SafariSheet: UIViewControllerRepresentable {
