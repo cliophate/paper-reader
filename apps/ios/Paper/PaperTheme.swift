@@ -102,6 +102,7 @@ extension Font {
 }
 
 struct FeedMark: View {
+    @Environment(OfflineLibrary.self) private var offline
     @Environment(\.paperTheme) private var theme
     @ScaledMetric(relativeTo: .body) private var scaledSize = 21.0
 
@@ -140,10 +141,17 @@ struct FeedMark: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-        .task(id: icon) {
-            guard let icon, let image = await FeedIconCache.shared.image(at: icon), !Task.isCancelled else { return }
+        .task(id: IconRequest(url: icon, online: offline.isOnline)) {
+            guard let icon,
+                  let image = await FeedIconCache.shared.image(at: icon, online: { offline.isOnline }),
+                  !Task.isCancelled else { return }
             loaded = (icon, image)
         }
+    }
+
+    private struct IconRequest: Equatable {
+        let url: URL?
+        let online: Bool
     }
 
     private func fallback(size: CGFloat) -> some View {

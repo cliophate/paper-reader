@@ -50,7 +50,7 @@ struct StoryFilters: View {
                     Spacer()
                     if let token = receipt.undoToken, receipt.count > 0 {
                         Button("Undo") { Task { await undo(token) } }
-                            .disabled(busy || !offline.isOnline)
+                            .disabled(busy || disabledReason != nil)
                     }
                     Button("Dismiss", systemImage: "xmark") { self.receipt = nil }
                         .labelStyle(.iconOnly)
@@ -63,20 +63,30 @@ struct StoryFilters: View {
         }
         .background(theme.panel)
         .onChange(of: filter) { preview = nil }
-        .task(id: receipt?.undoToken) {
+        .task(id: receipt?.id) {
             guard receipt != nil else { return }
             do { try await Task.sleep(for: .seconds(15)) } catch { return }
             receipt = nil
         }
-        .alert("Mark search results read?", isPresented: Binding(
+        .alert(confirmationTitle, isPresented: Binding(
             get: { preview != nil }, set: { if !$0 { preview = nil } }
         ), presenting: preview) { preview in
             Button("Mark \(preview.count) read") { Task { await markRead(confirming: preview) } }
                 .disabled(preview.count == 0 || disabledReason != nil)
             Button("Cancel", role: .cancel) {}
         } message: { preview in
-            Text("\(preview.count) unread articles in \(title) match this search.")
+            if !filter.query.isEmpty {
+                Text("\(preview.count) unread articles in \(title) match this search.")
+            }
         }
+    }
+
+    private var confirmationTitle: String {
+        guard filter.query.isEmpty, case .view = filter.stream, let preview else {
+            return "Mark search results read?"
+        }
+        let articles = preview.count == 1 ? "article" : "articles"
+        return "Mark \(preview.count) \(articles) in \(title) read?"
     }
 
     private func markRead(confirming preview: PaperAPI.ReadPreview? = nil) async {
@@ -103,6 +113,7 @@ struct StoryFilters: View {
     }
 
     private func undo(_ token: String) async {
+        guard !busy, disabledReason == nil, receipt?.undoToken == token else { return }
         busy = true
         defer { busy = false }
         do {
@@ -118,6 +129,6 @@ struct StoryFilters: View {
 
     private func refresh() async {
         await onUpdate()
-        await stories.load(api: api, offline: offline, filter: filter, replacing: true, onExpired: onExpired)
+        await stories.reloadCurrent(api: api, offline: offline, onExpired: onExpired)
     }
 }

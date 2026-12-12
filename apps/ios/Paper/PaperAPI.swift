@@ -315,7 +315,9 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         let token: String
     }
 
-    struct ReadReceipt: Decodable {
+    struct ReadReceipt: Decodable, Identifiable {
+        private enum CodingKeys: String, CodingKey { case count, undoToken }
+        let id = UUID()
         let count: Int
         let undoToken: String?
     }
@@ -624,25 +626,47 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             return data
         }
         #endif
-        let (bytes, response) = try await session.bytes(for: URLRequest(url: url, timeoutInterval: 12))
+        return try await iconData(at: url, remainingRedirects: 3)
+    }
+
+    private static func iconData(at url: URL, remainingRedirects: Int) async throws -> Data {
+        guard url.readerLink != nil, url.scheme?.lowercased() == "https" else { throw PaperError.invalidResponse }
+        // The session rejects redirects. Build a fresh, credential-free request for each icon hop.
+        let (bytes, raw) = try await iconSession.bytes(for: URLRequest(url: url, timeoutInterval: 12))
+        guard let response = raw as? HTTPURLResponse else { throw PaperError.invalidResponse }
+        if [301, 302, 303, 307, 308].contains(response.statusCode) {
+            bytes.task.cancel()
+            guard remainingRedirects > 0, let location = response.value(forHTTPHeaderField: "Location"),
+                  let next = URL(string: location, relativeTo: url)?.absoluteURL else { throw PaperError.redirect }
+            return try await iconData(at: next, remainingRedirects: remainingRedirects - 1)
+        }
         let limit = 512 * 1024
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              response.expectedContentLength <= Int64(limit) else { throw PaperError.invalidResponse }
+        guard response.statusCode == 200, response.expectedContentLength <= Int64(limit) else {
+            bytes.task.cancel()
+            throw PaperError.invalidResponse
+        }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < limit else { throw PaperError.invalidResponse }
+            guard data.count < limit else {
+                bytes.task.cancel()
+                throw PaperError.invalidResponse
+            }
             data.append(byte)
         }
         return data
     }
 
-    private static let session: URLSession = {
+    private static let session = makeSession()
+    private static let iconSession = makeSession(allowStoredCredentials: false)
+
+    private static func makeSession(allowStoredCredentials: Bool = true) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
+        if !allowStoredCredentials { config.urlCredentialStorage = nil }
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
-    }()
+    }
 
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(

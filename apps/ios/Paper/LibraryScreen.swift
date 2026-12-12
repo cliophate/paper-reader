@@ -9,6 +9,7 @@ struct LibraryScreen: View {
     @State private var setInitialColumns = false
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var stories = StoryListModel()
+    @State private var reader = ReaderPresentation()
     @Environment(\.scenePhase) private var scenePhase
     @State private var visibilityBeforeFocus: NavigationSplitViewVisibility?
 
@@ -64,6 +65,7 @@ struct LibraryScreen: View {
                 }
         }
         .navigationSplitViewStyle(.balanced)
+        .environment(model.offline)
         .background(theme.bg.ignoresSafeArea())
         .onChange(of: stream) {
             stories.search = ""
@@ -76,6 +78,8 @@ struct LibraryScreen: View {
             if columnVisibility != .detailOnly { visibilityBeforeFocus = nil }
         }
         .onChange(of: stories.selection) {
+            reader.showingAppearance = false
+            reader.share = nil
             if stories.selection == nil, visibilityBeforeFocus != nil { toggleFocus() }
         }
         .task(id: filter) {
@@ -238,10 +242,11 @@ struct LibraryScreen: View {
     }
 
     private func detailColumn(filter: StoryFilter) -> some View {
-        Group {
+        ZStack {
             if let entry = stories.selected {
                 ArticleReader(
-                    entry: entry, api: model.api, offline: model.offline, stories: stories, filter: filter,
+                    presentation: $reader, entry: entry, api: model.api, offline: model.offline,
+                    stories: stories, filter: filter,
                     settings: model.readingSettings, highlights: model.highlights,
                     focused: visibilityBeforeFocus != nil, toggleFocus: toggleFocus,
                     onExpired: onExpired, onUpdate: refresh
@@ -255,6 +260,20 @@ struct LibraryScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.readerBackground.ignoresSafeArea())
+        // Keep geometry and presenters alive when switching the article's identity.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { reader.readerFrame = $0 }
+        .popover(isPresented: $reader.showingAppearance, attachmentAnchor: .point(reader.appearanceAnchor), arrowEdge: .top) {
+            ReaderAppearance(settings: model.readingSettings, api: model.api, onExpired: onExpired) { step in
+                Task {
+                    await stories.move(by: step, api: model.api, offline: model.offline, filter: filter, onExpired: onExpired)
+                }
+            }
+            .presentationCompactAdaptation(.sheet)
+        }
+        .sheet(item: $reader.share) { item in
+            ActivitySheet(url: item.url)
+                .presentationDragIndicator(.visible)
+        }
         .navigationBarTitleDisplayMode(.inline)
     }
 

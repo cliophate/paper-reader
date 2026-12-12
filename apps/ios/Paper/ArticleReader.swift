@@ -1,6 +1,18 @@
 import SafariServices
 import SwiftUI
 
+struct ReaderPresentation {
+    var showingAppearance = false
+    var share: BrowserLink?
+    var appearanceX: CGFloat?
+    var readerFrame: CGRect = .zero
+
+    var appearanceAnchor: UnitPoint {
+        guard let appearanceX, readerFrame.width > 0 else { return .top }
+        return UnitPoint(x: min(1, max(0, (appearanceX - readerFrame.minX) / readerFrame.width)), y: 0)
+    }
+}
+
 struct ArticleReader: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
@@ -12,10 +24,7 @@ struct ArticleReader: View {
     @State private var confirmingCancel = false
     @State private var readerTestState = ""
     @State private var removedHighlight: RemovedHighlight?
-    @State private var showingAppearance = false
-    @State private var share: BrowserLink?
-    @State private var appearanceX: CGFloat?
-    @State private var readerFrame: CGRect = .zero
+    @Binding var presentation: ReaderPresentation
     @State private var article: Article?
     @State private var issue: String?
     @State private var retry = 0
@@ -35,9 +44,9 @@ struct ArticleReader: View {
 
     private var updating: Bool { stories.updating.contains(entry.id) }
 
-    private var appearanceAnchor: UnitPoint {
-        guard let appearanceX, readerFrame.width > 0 else { return .top }
-        return UnitPoint(x: min(1, max(0, (appearanceX - readerFrame.minX) / readerFrame.width)), y: 0)
+    private var usesBottomBar: Bool {
+        let width = presentation.readerFrame.width
+        return (width > 0 && width < 550) || horizontalSizeClass == .compact
     }
 
     var body: some View {
@@ -69,9 +78,8 @@ struct ArticleReader: View {
         }
         .font(.inter(14))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { readerFrame = $0 }
         .toolbar {
-            ToolbarItemGroup(placement: readerFrame.width < 550 || horizontalSizeClass == .compact ? .bottomBar : .topBarTrailing) {
+            ToolbarItemGroup(placement: usesBottomBar ? .bottomBar : .topBarTrailing) {
                 Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
                     .keyboardShortcut(shortcut("k"))
                     .disabled(!stories.hasPrevious)
@@ -98,7 +106,7 @@ struct ArticleReader: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Share article", systemImage: "square.and.arrow.up") {
-                    if let original = article?.originalURL { share = BrowserLink(url: original) }
+                    if let original = article?.originalURL { presentation.share = BrowserLink(url: original) }
                 }
                 .disabled(article?.originalURL == nil)
             }
@@ -110,17 +118,8 @@ struct ArticleReader: View {
                 .disabled(article?.originalURL == nil)
             }
         }
-        // Split view can rebuild or overflow toolbar items while a presentation is active.
-        // Keep the presenters on the detail view throughout those transitions.
-        .popover(isPresented: $showingAppearance, attachmentAnchor: .point(appearanceAnchor), arrowEdge: .top) {
-            appearancePanel
-        }
-        .sheet(item: $share) { item in
-            ActivitySheet(url: item.url)
-                .presentationDragIndicator(.visible)
-        }
-        .toolbarBackground(theme.readerBackground, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .toolbarBackground(theme.readerBackground, for: .navigationBar, .bottomBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar, .bottomBar)
         .sheet(item: $link) { link in
             SafariSheet(url: link.url)
                 .ignoresSafeArea()
@@ -275,14 +274,9 @@ struct ArticleReader: View {
     }
 
     private var appearanceButton: some View {
-        Button("Appearance", systemImage: "textformat.size") { showingAppearance = true }
+        Button("Appearance", systemImage: "textformat.size") { presentation.showingAppearance = true }
             .accessibilityIdentifier("reader-appearance")
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { appearanceX = $0 }
-    }
-
-    private var appearancePanel: some View {
-        ReaderAppearance(settings: settings, api: api, onExpired: onExpired)
-            .presentationCompactAdaptation(.sheet)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { presentation.appearanceX = $0 }
     }
 
     private var markRead: some View {
@@ -317,12 +311,12 @@ private struct RemovedHighlight: Identifiable {
     let anchor: PassageAnchor
 }
 
-private struct BrowserLink: Identifiable {
+struct BrowserLink: Identifiable {
     let url: URL
     var id: URL { url }
 }
 
-private struct ActivitySheet: UIViewControllerRepresentable {
+struct ActivitySheet: UIViewControllerRepresentable {
     let url: URL
 
     func makeUIViewController(context: Context) -> UIActivityViewController {

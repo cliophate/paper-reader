@@ -479,10 +479,22 @@ actor OfflineStore {
             """)
     }
 
-    func entries(in stream: Stream, feedIDs: Set<String>? = nil, limit: Int, offset: Int = 0,
+    struct ListCursor: Sendable {
+        let stamp: Int64
+        let link: Int64
+        let id: String
+
+        init(_ entry: Entry) {
+            stamp = entry.timestamp
+            link = entry.linkNumber ?? 0
+            id = entry.id
+        }
+    }
+
+    func entries(in stream: Stream, feedIDs: Set<String>? = nil, limit: Int, after cursor: ListCursor? = nil,
                  readFilter: ReadFilter = .all) throws -> [Entry] {
         let scope: String
-        let arguments: [OfflineDatabase.Value]
+        var arguments: [OfflineDatabase.Value]
         let order: String?
         switch stream {
         case .all:
@@ -515,10 +527,18 @@ actor OfflineStore {
         case .all: ""
         }
         let direction = order == "oldest" ? "ASC" : "DESC"
+        // A read edit can remove the boundary row without changing its sort key.
+        var boundary = ""
+        if let cursor {
+            let comparison = order == "oldest" ? ">" : "<"
+            boundary = " AND (stamp, link, id) \(comparison) (?, ?, ?)"
+            arguments += [.int(cursor.stamp), .int(cursor.link), .text(cursor.id)]
+        }
         return try database.query("""
-            SELECT summary, local_read, local_starred FROM local_entries WHERE summary IS NOT NULL AND \(scope)\(state)
-            ORDER BY stamp \(direction), link \(direction), id \(direction) LIMIT ? OFFSET ?
-            """, arguments + [.int(Int64(limit)), .int(Int64(offset))], map: decodeEntry)
+            SELECT summary, local_read, local_starred, link FROM local_entries
+            WHERE summary IS NOT NULL AND \(scope)\(state)\(boundary)
+            ORDER BY stamp \(direction), link \(direction), id \(direction) LIMIT ?
+            """, arguments + [.int(Int64(limit))], map: decodeEntry)
     }
 
     func projected(_ entry: Entry) throws -> Entry {
@@ -854,6 +874,7 @@ actor OfflineStore {
         var entry = try JSONDecoder().decode(Entry.self, from: row.data(0))
         entry.read = row.int(1) != 0
         entry.starred = row.int(2) != 0
+        entry.linkNumber = row.int(3)
         return entry
     }
 

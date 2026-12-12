@@ -50,6 +50,14 @@ final class PaperTests: XCTestCase {
         XCTAssertThrowsError(try PaperServer("https://owner@paper.example.org"))
     }
 
+    func testEmptyMarkReadReceiptsRestartTheDismissalTimer() throws {
+        let response = Data(#"{"count":0}"#.utf8)
+        let first = try JSONDecoder().decode(PaperAPI.ReadReceipt.self, from: response)
+        let second = try JSONDecoder().decode(PaperAPI.ReadReceipt.self, from: response)
+        XCTAssertNil(first.undoToken)
+        XCTAssertNotEqual(first.id, second.id)
+    }
+
     func testStreamReadRequests() {
         XCTAssertEqual(Stream.category("design").requestBody, ["kind": "category", "id": "design"])
         XCTAssertEqual(Stream.feed("feed/a+b").requestBody, ["kind": "feed", "id": "feed/a+b"])

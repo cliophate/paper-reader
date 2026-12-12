@@ -269,6 +269,7 @@ final class StoryListModel {
     private(set) var updating: Set<String> = []
     private var continuation = ""
     private let localPageSize = 50
+    private var localCursor: OfflineStore.ListCursor?
     private(set) var showingLocal = false
     private var filter: StoryFilter?
     private var loadID = UUID()
@@ -284,10 +285,16 @@ final class StoryListModel {
 
     func isCurrent(_ value: StoryFilter) -> Bool { filter == value }
 
+    func reloadCurrent(api: PaperAPI, offline: OfflineLibrary, onExpired: @MainActor () -> Void) async {
+        guard let filter else { return }
+        await load(api: api, offline: offline, filter: filter, replacing: true, onExpired: onExpired)
+    }
+
     func dismissIssue() { issue = nil }
 
     func reset(to filter: StoryFilter, api: PaperAPI, offline: OfflineLibrary, onExpired: @MainActor () -> Void) async {
         self.filter = filter
+        localCursor = nil
         entries = []
         continuation = ""
         showingLocal = false
@@ -331,21 +338,16 @@ final class StoryListModel {
             try Task.checkCancellation()
             guard loadID == id else { return }
             offline.reachedServer()
-            let pinned = selected
-            let previousIndex = selectedIndex
-            if replacing { entries = [] }
-            var known = Set(entries.map(\.id))
+            var result: [Entry] = replacing ? [] : entries
+            var known = Set(result.map(\.id))
             for var entry in projected where known.insert(entry.id).inserted {
                 for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
-                if filter.readFilter.includes(entry) { entries.append(entry) }
+                if entry.id == selection || filter.readFilter.includes(entry) { result.append(entry) }
             }
-            // A live page can replace the cached preview after the user opened a story.
-            if let pinned, let previousIndex, selected == nil, !filter.readFilter.includes(pinned) {
-                entries.insert(pinned, at: min(previousIndex, entries.count))
-            }
+            entries = Self.preservingSelection(selection, from: entries, in: result)
+            localCursor = nil
             continuation = page.continuation
             showingLocal = false
-            if selection != nil && selected == nil { selection = nil }
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch is CancellationError {
@@ -364,6 +366,22 @@ final class StoryListModel {
         }
     }
 
+    // A replacement page may omit the open article even when it still matches the filter.
+    static func preservingSelection(_ selection: String?, from previous: [Entry], in page: [Entry]) -> [Entry] {
+        guard let selection, !page.contains(where: { $0.id == selection }),
+              let index = previous.firstIndex(where: { $0.id == selection }) else { return page }
+        var result = page
+        result.insert(previous[index], at: min(index, page.count))
+        return result
+    }
+
+    private func localPage(_ page: [Entry]) -> [Entry] {
+        let rows = Array(page.prefix(localPageSize))
+        localCursor = rows.last.map(OfflineStore.ListCursor.init)
+        continuation = page.count > localPageSize ? "local" : ""
+        return rows
+    }
+
     func reloadLocal(_ offline: OfflineLibrary, filter: StoryFilter) async {
         guard self.filter == filter, !loading else { return }
         let id = loadID
@@ -371,12 +389,8 @@ final class StoryListModel {
         if showingLocal, filter.readFilter == .all, entries.count <= localPageSize, offline.canList(filter) {
             guard let page = try? await offline.entries(in: filter.stream, limit: localPageSize + 1),
                   loadID == id, self.mutationVersion == mutationVersion, !Task.isCancelled else { return }
-            continuation = page.count > localPageSize ? "local" : ""
-            let refreshed = Array(page.prefix(localPageSize))
-            if refreshed != entries {
-                entries = refreshed
-                if selection != nil && selected == nil { selection = nil }
-            }
+            let refreshed = Self.preservingSelection(selection, from: entries, in: localPage(page))
+            if refreshed != entries { entries = refreshed }
         } else {
             let changes = await offline.entryChanges(entries)
             guard !changes.isEmpty, loadID == id, self.mutationVersion == mutationVersion, !Task.isCancelled else { return }
@@ -395,15 +409,16 @@ final class StoryListModel {
         showingLocal = true
         defer { if loadID == id { loading = false } }
         do {
-            let offset = replacing ? 0 : entries.filter(filter.readFilter.includes).count
-            let page = try await offline.entries(in: filter.stream, limit: localPageSize + 1, offset: offset,
-                                                 readFilter: filter.readFilter)
+            let page = try await offline.entries(in: filter.stream, limit: localPageSize + 1,
+                                                 after: replacing ? nil : localCursor, readFilter: filter.readFilter)
             guard loadID == id, !Task.isCancelled else { return }
-            if replacing { entries = [] }
-            var known = Set(entries.map(\.id))
-            entries += page.prefix(localPageSize).filter { known.insert($0.id).inserted }
-            continuation = page.count > localPageSize ? "local" : ""
-            if selection != nil && selected == nil { selection = nil }
+            let rows = localPage(page)
+            if replacing {
+                entries = Self.preservingSelection(selection, from: entries, in: rows)
+            } else {
+                var known = Set(entries.map(\.id))
+                entries += rows.filter { known.insert($0.id).inserted }
+            }
         } catch {
             if loadID == id { issue = error.localizedDescription }
         }

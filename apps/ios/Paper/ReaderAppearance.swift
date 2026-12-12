@@ -10,6 +10,8 @@ struct ReaderAppearance: View {
     let settings: ReadingSettings
     let api: PaperAPI
     let onExpired: @MainActor () -> Void
+    let move: (Int) -> Void
+    @FocusState private var panelFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,6 +33,18 @@ struct ReaderAppearance: View {
         .background(theme.panel)
         .foregroundStyle(theme.ink)
         .font(.inter(15))
+        .focusable()
+        .focusEffectDisabled()
+        .focused($panelFocused)
+        .onAppear { panelFocused = true }
+        .onKeyPress("j") {
+            move(1)
+            return .handled
+        }
+        .onKeyPress("k") {
+            move(-1)
+            return .handled
+        }
     }
 
     private var controls: some View {

@@ -276,8 +276,15 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(story.exists && story.isHittable, "Exiting Focus should restore the article list")
         XCTAssertTrue(headline.waitForExistence(timeout: 60))
 
-        app.buttons["Next article"].tap()
+        let button = app.buttons["reader-appearance"]
+        button.tap()
+        verifyPopover(in: app, below: button)
+        app.typeKey("j", modifierFlags: [])
+        XCTAssertTrue(app.buttons["Done"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 60))
+        button.tap()
+        verifyPopover(in: app, below: button)
+        app.buttons["Done"].tap()
         app.buttons["Previous article"].tap()
         XCTAssertTrue(headline.waitForExistence(timeout: 60))
     }
