@@ -68,6 +68,14 @@ struct LibraryScreen: View {
                                  readFilter: activeReadFilter.wrappedValue)
         let shortcuts = actions(filter: filter, readFilter: activeReadFilter)
         let visibility = Binding(get: { columnVisibility }, set: { value in
+            // During restoration the split view can report an empty detail
+            // column as fullscreen. Preserve the user's saved layout.
+            if value == .detailOnly, stories.selection == nil {
+                #if DEBUG && targetEnvironment(simulator)
+                ReaderEscapeTrace.record("visibility binding ignored detailOnly without a selection")
+                #endif
+                return
+            }
             #if DEBUG && targetEnvironment(simulator)
             let route = value == columnVisibility ? "unchanged" :
                 setInitialColumns && sizeClass != .compact && ReaderLevel(visibility: value) != nil ? "choose" : "assign"

@@ -307,6 +307,8 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(harborStory(in: app, containing: ", Unread,").waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Mark read"].wait(for: \.isEnabled, toEqual: true, timeout: 10))
 
+        // The earlier toolbar check saved list + article. Relaunch with Focus pinned.
+        enterFocus(in: app)
         app.terminate()
         app.launchArguments = ["-appearance", "Black", "--simulate-offline"]
         app.launch()
@@ -316,8 +318,12 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(unread.waitForExistence(timeout: 15))
         unread.tap()
         verifyArticleLoaded(in: app, headline: app.webViews.firstMatch.staticTexts["A map of the harbor"])
-        XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 10))
         verifyReadButton(in: app)
+        let exitFocus = app.buttons["reader-focus"]
+        XCTAssertTrue(exitFocus.wait(for: \.label, toEqual: "Exit Focus", timeout: 10))
+        exitFocus.tap()
+        let read = harborStory(in: app, containing: ", Read,")
+        XCTAssertTrue(read.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let queued = app.buttons.matching(NSPredicate(
             format: "identifier == %@ AND value == %@", "offline-indicator", "1 article change pending"
         )).firstMatch
@@ -345,6 +351,19 @@ final class LibraryLayoutTests: XCTestCase {
         // A cold simulator can take over a minute to start WebKit and load the bundled fonts.
         XCTAssertTrue(ready.waitForExistence(timeout: 90), "Expected WebKit to finish loading the article")
         XCTAssertTrue(headline.exists, "Expected the article headline in WebKit")
+    }
+
+    @MainActor
+    private func enterFocus(in app: XCUIApplication) {
+        if app.webViews.firstMatch.frame.width < 410 {
+            app.buttons["reader-more"].tap()
+            let focus = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Focus")).firstMatch
+            XCTAssertTrue(focus.waitForExistence(timeout: 10))
+            focus.tap()
+        } else {
+            app.buttons["reader-focus"].tap()
+        }
+        XCTAssertTrue(app.buttons["reader-focus"].wait(for: \.label, toEqual: "Exit Focus", timeout: 10))
     }
 
     @MainActor
@@ -396,14 +415,7 @@ final class LibraryLayoutTests: XCTestCase {
 
         attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) reader beside the list")
 
-        if web.frame.width < 410 {
-            app.buttons["reader-more"].tap()
-            let focus = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Focus")).firstMatch
-            XCTAssertTrue(focus.waitForExistence(timeout: 10))
-            focus.tap()
-        } else {
-            app.buttons["reader-focus"].tap()
-        }
+        enterFocus(in: app)
         for _ in 0..<20 {
             if !story.exists || !story.isHittable { break }
             try await Task.sleep(for: .milliseconds(250))
