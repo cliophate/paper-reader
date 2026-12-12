@@ -380,7 +380,11 @@ final class LibraryLayoutTests: XCTestCase {
             app.typeKey(" ", modifierFlags: .shift)
             _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: false)
             app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-            XCTAssertTrue(story.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            let listReturned = story.wait(for: \.isHittable, toEqual: true, timeout: 10)
+            #if DEBUG && targetEnvironment(simulator)
+            if !listReturned { attachEscapeDiagnostics(in: app) }
+            #endif
+            XCTAssertTrue(listReturned, "Escape should return to the selected story beside the reader")
         }
         XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 10))
         verifyReadButton(in: app)
@@ -429,6 +433,22 @@ final class LibraryLayoutTests: XCTestCase {
         app.typeKey("k", modifierFlags: [])
         XCTAssertTrue(headline.waitForExistence(timeout: 60))
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor
+    private func attachEscapeDiagnostics(in app: XCUIApplication) {
+        let label = app.descendants(matching: .any)["reader-escape-trace"].firstMatch
+        let trace = label.exists ? label.label : "Escape trace label missing"
+        let hierarchy = app.debugDescription
+        for (name, value) in [("Reader Escape trace", trace), ("Reader Escape hierarchy", hierarchy)] {
+            print("BEGIN \(name)\n\(value)\nEND \(name)")
+            let attachment = XCTAttachment(string: value)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+    #endif
 
     @MainActor
     private func verifyLinkInsideHighlight(in app: XCUIApplication) async throws {

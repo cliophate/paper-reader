@@ -45,6 +45,9 @@ struct ReaderAppearance: View {
         .focused($panelFocused)
         .onAppear { panelFocused = true }
         .onKeyPress(.escape) {
+            #if DEBUG && targetEnvironment(simulator)
+            ReaderEscapeTrace.record("Appearance.onKeyPress Escape dismiss")
+            #endif
             dismiss()
             return .handled
         }

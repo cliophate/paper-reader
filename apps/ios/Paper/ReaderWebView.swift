@@ -48,6 +48,12 @@ struct ReaderWebView: UIViewRepresentable {
         if PaperAPI.simulatorFixtures != nil {
             controller.addUserScript(WKUserScript(source: """
                 (() => {
+                    for (const type of ["keydown", "keyup"]) {
+                        addEventListener(type, event => {
+                            if (!event.isTrusted || event.key !== "Escape") return;
+                            webkit.messageHandlers.readerHighlights.postMessage({kind: "escape", type});
+                        }, true);
+                    }
                     let timer;
                     addEventListener("scroll", () => {
                         clearTimeout(timer);
@@ -140,11 +146,24 @@ struct ReaderWebView: UIViewRepresentable {
         private var handledPress: UIPress?
 
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            #if DEBUG && targetEnvironment(simulator)
+            for press in presses {
+                ReaderEscapeTrace.record("SelectionWebView.pressesBegan key=\(String(describing: press.key?.keyCode)) " +
+                                         "modifiers=\(press.key?.modifierFlags.rawValue ?? 0) count=\(presses.count) " +
+                                         "handler=\(onEscape != nil) firstResponder=\(isFirstResponder)")
+            }
+            #endif
             guard presses.count == 1, let press = presses.first, let key = press.key,
                   onEscape?(key) == true else {
+                #if DEBUG && targetEnvironment(simulator)
+                ReaderEscapeTrace.record("SelectionWebView.pressesBegan forwarded to super")
+                #endif
                 super.pressesBegan(presses, with: event)
                 return
             }
+            #if DEBUG && targetEnvironment(simulator)
+            ReaderEscapeTrace.record("SelectionWebView.pressesBegan handled Escape")
+            #endif
             handledPress = press
         }
 
@@ -158,6 +177,11 @@ struct ReaderWebView: UIViewRepresentable {
 
         override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             let rest = remaining(presses)
+            #if DEBUG && targetEnvironment(simulator)
+            if presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) {
+                ReaderEscapeTrace.record("SelectionWebView.pressesEnded Escape remaining=\(rest.count)")
+            }
+            #endif
             if !rest.isEmpty { super.pressesEnded(rest, with: event) }
         }
 
@@ -418,6 +442,8 @@ struct ReaderWebView: UIViewRepresentable {
                 tappedHighlight = id
                 highlightMenu?.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
             #if DEBUG && targetEnvironment(simulator)
+            case "escape":
+                ReaderEscapeTrace.record("WebKit DOM Escape \(body["type"] as? String ?? "unknown")")
             case "scroll":
                 if finished, let url = documentURL { readTestState(in: view, url: url) }
             #endif

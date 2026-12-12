@@ -29,10 +29,36 @@ struct LibraryScreen: View {
             library(width: geometry.size.width)
                 .onChange(of: geometry.size.height > geometry.size.width, initial: true) {
                     portrait = geometry.size.height > geometry.size.width
+                    #if DEBUG && targetEnvironment(simulator)
+                    ReaderEscapeTrace.record("orientation portrait=\(portrait) initialized=\(setInitialColumns)")
+                    #endif
                     if setInitialColumns { restoreColumns() }
                 }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .overlay(alignment: .bottomTrailing) {
+            if PaperAPI.simulatorFixtures != nil {
+                ReaderEscapeTrace().frame(width: 1, height: 1).allowsHitTesting(false)
+            }
+        }
+        .onChange(of: escapeState, initial: true) { _, state in
+            ReaderEscapeTrace.record("state \(state)")
+        }
+        #endif
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private var escapeState: String {
+        guard PaperAPI.simulatorFixtures != nil else { return "" }
+        let compact = compactColumn == .detail ? "detail" : compactColumn == .content ? "content" : "sidebar"
+        let size = sizeClass == .compact ? "compact" : sizeClass == .regular ? "regular" : "nil"
+        return "columnVisibility=\(ReaderEscapeTrace.visibility(columnVisibility)) compactColumn=\(compact) " +
+            "sizeClass=\(size) portrait=\(portrait) saved=\((portrait ? portraitLevel : landscapeLevel).rawValue) " +
+            "blocked=\(commands.blocked) searchPresented=\(stories.searchPresented) " +
+            "allowsNavigation=\(reader.controls.allowsNavigation) selection=\(reader.controls.hasSelection) " +
+            "editMenu=\(reader.controls.showingEditMenu) readerFocused=\(readerFocused)"
+    }
+    #endif
 
     private func library(width: CGFloat) -> some View {
         let active = stream ?? .all
@@ -41,6 +67,12 @@ struct LibraryScreen: View {
                                  readFilter: activeReadFilter.wrappedValue)
         let shortcuts = actions(filter: filter, readFilter: activeReadFilter)
         let visibility = Binding(get: { columnVisibility }, set: { value in
+            #if DEBUG && targetEnvironment(simulator)
+            let route = value == columnVisibility ? "unchanged" :
+                setInitialColumns && sizeClass != .compact && ReaderLevel(visibility: value) != nil ? "choose" : "assign"
+            ReaderEscapeTrace.record("visibility binding \(ReaderEscapeTrace.visibility(columnVisibility)) -> " +
+                                     "\(ReaderEscapeTrace.visibility(value)) route=\(route)")
+            #endif
             guard value != columnVisibility else { return }
             if setInitialColumns, sizeClass != .compact, let level = ReaderLevel(visibility: value) {
                 choose(level)
@@ -75,6 +107,9 @@ struct LibraryScreen: View {
                     InitialColumnVisibility { splitView in
                         guard !setInitialColumns else { return }
                         setInitialColumns = true
+                        #if DEBUG && targetEnvironment(simulator)
+                        ReaderEscapeTrace.record("initial wide layout")
+                        #endif
                         restoreColumns()
                         if columnVisibility == .doubleColumn {
                             UIView.performWithoutAnimation { splitView?.hide(.primary) }
@@ -95,6 +130,9 @@ struct LibraryScreen: View {
                 .onGeometryChange(for: Bool.self) { $0.size.width > 0 && width < 900 } action: { hasLayout in
                     guard hasLayout, !setInitialColumns else { return }
                     setInitialColumns = true
+                    #if DEBUG && targetEnvironment(simulator)
+                    ReaderEscapeTrace.record("initial narrow layout")
+                    #endif
                     restoreColumns()
                 }
         }
@@ -122,6 +160,9 @@ struct LibraryScreen: View {
         .environment(model.offline)
         .background(theme.bg.ignoresSafeArea())
         .onChange(of: stream) {
+            #if DEBUG && targetEnvironment(simulator)
+            ReaderEscapeTrace.record("stream changed resetToList=\(width < 900)")
+            #endif
             stories.search = ""
             stories.searchPresented = false
             stories.selection = nil
@@ -129,6 +170,9 @@ struct LibraryScreen: View {
             if width < 900 { columnVisibility = .doubleColumn }
         }
         .onChange(of: stories.selection) { old, new in
+            #if DEBUG && targetEnvironment(simulator)
+            ReaderEscapeTrace.record("stories.selection \(old ?? "nil") -> \(new ?? "nil")")
+            #endif
             reader.showingAppearance = false
             reader.share = nil
             if old == nil || new == nil { restoreColumns() }
@@ -332,7 +376,12 @@ struct LibraryScreen: View {
                 readerFocused = true
             }
         }
-        .onKeyPress(.escape) { stepBack() ? .handled : .ignored }
+        .onKeyPress(.escape) {
+            #if DEBUG && targetEnvironment(simulator)
+            ReaderEscapeTrace.record("reader.onKeyPress Escape")
+            #endif
+            return stepBack() ? .handled : .ignored
+        }
         // The presenter outlives the toolbar and the selected article.
         .background(AppearanceMarker(views: reader.appearanceViews, location: .detail))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { reader.readerWidth = $0 }
@@ -351,22 +400,36 @@ struct LibraryScreen: View {
 
     private func restoreColumns() {
         let level = portrait ? portraitLevel : landscapeLevel
+        #if DEBUG && targetEnvironment(simulator)
+        ReaderEscapeTrace.record("restoreColumns saved=\(level.rawValue) hasArticle=\(stories.selection != nil)")
+        #endif
         columnVisibility = level.visible(hasSelection: stories.selection != nil)
     }
 
     private func choose(_ level: ReaderLevel) {
+        #if DEBUG && targetEnvironment(simulator)
+        ReaderEscapeTrace.record("choose \(level.rawValue) portrait=\(portrait) hasArticle=\(stories.selection != nil)")
+        #endif
         if portrait { portraitLevel = level }
         else { landscapeLevel = level }
         columnVisibility = level.visible(hasSelection: stories.selection != nil)
     }
 
     private func toggleFocus() {
+        #if DEBUG && targetEnvironment(simulator)
+        ReaderEscapeTrace.record("toggleFocus")
+        #endif
         choose(columnVisibility == .detailOnly ? .list : .article)
     }
 
     // Escape is temporary. Only explicit layout choices change the stored level.
     @discardableResult
     private func stepBack() -> Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        ReaderEscapeTrace.record("stepBack before \(escapeState)")
+        var handled = false
+        defer { ReaderEscapeTrace.record("stepBack after handled=\(handled) \(escapeState)") }
+        #endif
         guard !commands.blocked, !stories.searchPresented, reader.controls.allowsNavigation else { return false }
         if sizeClass == .compact {
             guard compactColumn != .sidebar else { return false }
@@ -378,12 +441,19 @@ struct LibraryScreen: View {
         } else {
             return false
         }
+        #if DEBUG && targetEnvironment(simulator)
+        handled = true
+        #endif
         return true
     }
 
     private func actions(filter: StoryFilter, readFilter: Binding<ReadFilter>) -> ReaderActions? {
         guard !commands.blocked, !stories.searchPresented else { return nil }
         return ReaderActions { command in
+            #if DEBUG && targetEnvironment(simulator)
+            ReaderEscapeTrace.record("scene command \(command) responder=" +
+                "\(ReaderEscapeTrace.responder(in: reader.controls.webView?.window) ?? "none") \(escapeState)")
+            #endif
             guard !commands.blocked, !stories.searchPresented else { return }
             func move(_ step: Int) {
                 Task {

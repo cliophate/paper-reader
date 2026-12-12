@@ -14,6 +14,11 @@ final class ReaderCommandState {
     func setPresented(_ presented: Bool, id: UUID) {
         if presented { presentations.insert(id) }
         else { presentations.remove(id) }
+        #if DEBUG && targetEnvironment(simulator)
+        if presented || blocked {
+            ReaderEscapeTrace.record("presented=\(presented) presentations=\(presentations.count) editors=\(editors.count)")
+        }
+        #endif
     }
 
     func editing(_ notification: Notification, began: Bool) {
@@ -21,6 +26,9 @@ final class ReaderCommandState {
         let id = ObjectIdentifier(input)
         if began { editors.insert(id) }
         else { editors.remove(id) }
+        #if DEBUG && targetEnvironment(simulator)
+        ReaderEscapeTrace.record("editing=\(began) input=\(type(of: input)) editors=\(editors.count)")
+        #endif
     }
 }
 
@@ -148,6 +156,10 @@ struct ReaderEscapeShortcut: UIViewRepresentable {
         private func updateCommand() {
             let target = actions == nil ? nil : window?.rootViewController
             guard target !== host else { return }
+            #if DEBUG && targetEnvironment(simulator)
+            ReaderEscapeTrace.record("Escape registration actions=\(actions != nil) window=\(window != nil) " +
+                                     "host=\(target.map { String(describing: type(of: $0)) } ?? "none")")
+            #endif
             host?.removeKeyCommand(back)
             NotificationCenter.default.removeObserver(self, name: .paperReaderBack, object: nil)
             host = target
@@ -158,6 +170,9 @@ struct ReaderEscapeShortcut: UIViewRepresentable {
         }
 
         @objc private func stepBack(_ notification: Notification) {
+            #if DEBUG && targetEnvironment(simulator)
+            ReaderEscapeTrace.record("Escape marker received actions=\(actions != nil)")
+            #endif
             actions?.perform(.back)
         }
     }
@@ -169,6 +184,9 @@ private extension Notification.Name {
 
 private extension UIWindow {
     @objc func paperReaderBack(_ sender: UIKeyCommand) {
+        #if DEBUG && targetEnvironment(simulator)
+        ReaderEscapeTrace.record("UIWindow.paperReaderBack keyWindow=\(isKeyWindow)")
+        #endif
         NotificationCenter.default.post(name: .paperReaderBack, object: self)
     }
 }
