@@ -208,6 +208,9 @@ final class PaperTests: XCTestCase {
         let actions = ReaderActions { received.append($0) }
         marker.actions = actions
         window.addSubview(marker)
+        XCTAssertFalse(marker.canBecomeFirstResponder)
+        marker.articleOnly = true
+        XCTAssertTrue(marker.canBecomeFirstResponder)
         let back = try XCTUnwrap(host.keyCommands?.first { $0.input == UIKeyCommand.inputEscape })
         let action = try XCTUnwrap(back.action)
         XCTAssertTrue(back.wantsPriorityOverSystemBehavior)
@@ -218,10 +221,14 @@ final class PaperTests: XCTestCase {
         XCTAssertEqual(received, [.back])
 
         marker.actions = nil
+        XCTAssertFalse(marker.canBecomeFirstResponder)
         XCTAssertFalse(host.keyCommands?.contains(back) == true)
         UIApplication.shared.sendAction(action, to: window, from: back, for: nil)
         XCTAssertEqual(received, [.back])
         marker.actions = actions
+        XCTAssertTrue(marker.canBecomeFirstResponder)
+        marker.articleOnly = false
+        XCTAssertFalse(marker.canBecomeFirstResponder)
         marker.removeFromSuperview()
         XCTAssertFalse(host.keyCommands?.contains(back) == true)
     }

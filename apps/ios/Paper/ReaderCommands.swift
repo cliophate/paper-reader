@@ -123,15 +123,17 @@ extension FocusedValues {
     }
 }
 
-// Escape is also a system focus key. Give Back priority while the library
-// owns shortcuts, without making the reader or the hidden list take focus.
+// The list loses focus when its column disappears. Keep a UIKit responder
+// for reader shortcuts until the list returns or another control needs input.
 struct ReaderEscapeShortcut: UIViewRepresentable {
     let actions: ReaderActions?
+    let articleOnly: Bool
 
     func makeUIView(context: Context) -> Marker { Marker() }
 
     func updateUIView(_ view: Marker, context: Context) {
         view.actions = actions
+        view.articleOnly = articleOnly
     }
 
     static func dismantleUIView(_ view: Marker, coordinator: ()) {
@@ -139,7 +141,16 @@ struct ReaderEscapeShortcut: UIViewRepresentable {
     }
 
     final class Marker: UIView {
-        var actions: ReaderActions? { didSet { updateCommand() } }
+        var actions: ReaderActions? {
+            didSet {
+                updateCommand()
+                if (actions == nil) != (oldValue == nil) { updateFocus() }
+            }
+        }
+        var articleOnly = false {
+            didSet { if articleOnly != oldValue { updateFocus() } }
+        }
+        override var canBecomeFirstResponder: Bool { articleOnly && actions != nil }
         private weak var host: UIViewController?
         private let back: UIKeyCommand = {
             let key = UIKeyCommand(title: "Back", action: #selector(UIWindow.paperReaderBack),
@@ -151,6 +162,32 @@ struct ReaderEscapeShortcut: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             updateCommand()
+            NotificationCenter.default.removeObserver(self, name: UIWindow.didBecomeKeyNotification, object: nil)
+            if let window {
+                NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey),
+                                                       name: UIWindow.didBecomeKeyNotification, object: window)
+            }
+            updateFocus()
+        }
+
+        @objc private func windowBecameKey(_ notification: Notification) {
+            updateFocus()
+        }
+
+        private func updateFocus() {
+            guard canBecomeFirstResponder, window != nil else {
+                if isFirstResponder { resignFirstResponder() }
+                return
+            }
+            // Let SwiftUI finish moving the list out of the responder chain.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.canBecomeFirstResponder, self.window?.isKeyWindow == true,
+                      !self.isFirstResponder else { return }
+                self.becomeFirstResponder()
+                #if DEBUG && targetEnvironment(simulator)
+                ReaderEscapeTrace.record("reader requested focus readerFocused=\(self.isFirstResponder)")
+                #endif
+            }
         }
 
         private func updateCommand() {
@@ -207,6 +244,7 @@ struct ReaderCommands: Commands {
             command("Toggle read", .read, "m")
             command("Open in Safari", .safari, "o")
             command("Toggle Focus", .focus, "f")
+            command("Back", .back, "[", .command)
             command("Toggle sidebar", .sidebar, "[")
             command("Show or hide sidebar", .sidebar, "s", [.command, .control])
         }

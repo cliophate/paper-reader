@@ -24,11 +24,11 @@ struct ReaderEscapeTrace: UIViewRepresentable {
         return "automatic"
     }
 
-    static func responder(in view: UIView?) -> String? {
+    static func firstResponder(in view: UIView?) -> UIView? {
         guard let view else { return nil }
-        if view.isFirstResponder { return String(describing: type(of: view)) }
+        if view.isFirstResponder { return view }
         for child in view.subviews {
-            if let name = responder(in: child) { return name }
+            if let responder = firstResponder(in: child) { return responder }
         }
         return nil
     }

@@ -12,7 +12,6 @@ struct LibraryScreen: View {
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var stories = StoryListModel()
     @State private var reader = ReaderPresentation()
-    @FocusState private var readerFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Environment(ReaderCommandState.self) private var commands
@@ -52,11 +51,13 @@ struct LibraryScreen: View {
         guard PaperAPI.simulatorFixtures != nil else { return "" }
         let compact = compactColumn == .detail ? "detail" : compactColumn == .content ? "content" : "sidebar"
         let size = sizeClass == .compact ? "compact" : sizeClass == .regular ? "regular" : "nil"
+        let responder = ReaderEscapeTrace.firstResponder(in: reader.controls.webView?.window)
         return "columnVisibility=\(ReaderEscapeTrace.visibility(columnVisibility)) compactColumn=\(compact) " +
             "sizeClass=\(size) portrait=\(portrait) saved=\((portrait ? portraitLevel : landscapeLevel).rawValue) " +
             "blocked=\(commands.blocked) searchPresented=\(stories.searchPresented) " +
             "allowsNavigation=\(reader.controls.allowsNavigation) selection=\(reader.controls.hasSelection) " +
-            "editMenu=\(reader.controls.showingEditMenu) readerFocused=\(readerFocused)"
+            "editMenu=\(reader.controls.showingEditMenu) readerFocused=\(responder is ReaderEscapeShortcut.Marker) " +
+            "responder=\(responder.map { String(describing: type(of: $0)) } ?? "none")"
     }
     #endif
 
@@ -139,8 +140,11 @@ struct LibraryScreen: View {
         .navigationSplitViewStyle(.balanced)
         .focusedSceneValue(\.readerActions, shortcuts)
         .background {
-            ReaderEscapeShortcut(actions: reader.controls.allowsNavigation ? shortcuts : nil)
-                .allowsHitTesting(false)
+            let articleOnly = sizeClass == .compact ? compactColumn == .detail : columnVisibility == .detailOnly
+            ReaderEscapeShortcut(actions: reader.controls.allowsNavigation ? shortcuts : nil,
+                                 articleOnly: articleOnly && stories.selection != nil)
+                .frame(width: 1, height: 1)
+                .accessibilityHidden(true)
         }
         .readerPresentation(reader.showingAppearance || reader.share != nil ||
                             stories.actionIssue != nil || model.offline.notice != nil)
@@ -366,16 +370,6 @@ struct LibraryScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.readerBackground.ignoresSafeArea())
-        // The list loses keyboard focus when its column disappears. Paging
-        // changes the scroll offset without making WebKit first responder.
-        .focusable(columnVisibility == .detailOnly)
-        .focusEffectDisabled()
-        .focused($readerFocused)
-        .onChange(of: columnVisibility, initial: true) {
-            if columnVisibility == .detailOnly, !commands.blocked, !stories.searchPresented {
-                readerFocused = true
-            }
-        }
         .onKeyPress(.escape) {
             #if DEBUG && targetEnvironment(simulator)
             ReaderEscapeTrace.record("reader.onKeyPress Escape")
@@ -422,7 +416,7 @@ struct LibraryScreen: View {
         choose(columnVisibility == .detailOnly ? .list : .article)
     }
 
-    // Escape is temporary. Only explicit layout choices change the stored level.
+    // Back is temporary. Only explicit layout choices change the stored level.
     @discardableResult
     private func stepBack() -> Bool {
         #if DEBUG && targetEnvironment(simulator)
@@ -451,8 +445,7 @@ struct LibraryScreen: View {
         guard !commands.blocked, !stories.searchPresented else { return nil }
         return ReaderActions { command in
             #if DEBUG && targetEnvironment(simulator)
-            ReaderEscapeTrace.record("scene command \(command) responder=" +
-                "\(ReaderEscapeTrace.responder(in: reader.controls.webView?.window) ?? "none") \(escapeState)")
+            ReaderEscapeTrace.record("scene command \(command) \(escapeState)")
             #endif
             guard !commands.blocked, !stories.searchPresented else { return }
             func move(_ step: Int) {

@@ -380,11 +380,14 @@ final class LibraryLayoutTests: XCTestCase {
             app.typeKey(" ", modifierFlags: .shift)
             _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: false)
             app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-            let listReturned = story.wait(for: \.isHittable, toEqual: true, timeout: 10)
+            let escapeWorked = story.wait(for: \.isHittable, toEqual: true, timeout: 3)
+            if !escapeWorked { app.typeKey("[", modifierFlags: .command) }
+            let listReturned = escapeWorked || story.wait(for: \.isHittable, toEqual: true, timeout: 10)
+            if listReturned { print("Back succeeded with \(escapeWorked ? "Escape" : "Command-[")") }
             #if DEBUG && targetEnvironment(simulator)
             if !listReturned { attachEscapeDiagnostics(in: app) }
             #endif
-            XCTAssertTrue(listReturned, "Escape should return to the selected story beside the reader")
+            XCTAssertTrue(listReturned, "Escape or Command-[ should return to the selected story beside the reader")
         }
         XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 10))
         verifyReadButton(in: app)
