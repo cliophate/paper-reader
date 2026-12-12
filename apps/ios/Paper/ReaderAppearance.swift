@@ -22,7 +22,7 @@ struct ReaderAppearance: View {
                         .font(.inter(17, .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    doneButton
+                    closeButton("Done")
                         .frame(minHeight: 44)
                         .tint(theme.signal)
                 }
@@ -39,10 +39,10 @@ struct ReaderAppearance: View {
         .frame(idealWidth: 400, maxWidth: 400)
         .background(theme.panel)
         .background {
-            // The popover has no header. Keep its Done shortcut available
-            // even when a control inside the panel has keyboard focus.
+            // SwiftUI can expose a shortcut's title even for a hidden button.
+            // Reserve Done for the compact sheet's header.
             if !compactSheet {
-                doneButton
+                closeButton("Close Appearance")
                     .opacity(0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -63,10 +63,10 @@ struct ReaderAppearance: View {
         }
     }
 
-    private var doneButton: some View {
-        Button("Done") {
+    private func closeButton(_ title: LocalizedStringKey) -> some View {
+        Button(title) {
             #if DEBUG && targetEnvironment(simulator)
-            ReaderEscapeTrace.record("Appearance Done dismiss compactSheet=\(compactSheet)")
+            ReaderEscapeTrace.record("Appearance close compactSheet=\(compactSheet)")
             #endif
             dismiss()
         }
