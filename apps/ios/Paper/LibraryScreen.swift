@@ -38,6 +38,7 @@ struct LibraryScreen: View {
         let activeReadFilter = active == .starred ? $starredReadFilter : $readFilter
         let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines),
                                  readFilter: activeReadFilter.wrappedValue)
+        let shortcuts = actions(filter: filter, readFilter: activeReadFilter)
         let visibility = Binding(get: { columnVisibility }, set: { value in
             guard value != columnVisibility else { return }
             if setInitialColumns, sizeClass != .compact, let level = ReaderLevel(visibility: value) {
@@ -97,7 +98,8 @@ struct LibraryScreen: View {
                 }
         }
         .navigationSplitViewStyle(.balanced)
-        .focusedSceneValue(\.readerActions, actions(filter: filter, readFilter: activeReadFilter))
+        .focusedSceneValue(\.readerActions, shortcuts)
+        .background { ReaderEscapeShortcut(actions: shortcuts).allowsHitTesting(false) }
         .readerPresentation(reader.showingAppearance || reader.share != nil ||
                             stories.actionIssue != nil || model.offline.notice != nil)
         .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) {

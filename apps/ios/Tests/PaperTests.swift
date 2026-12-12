@@ -178,6 +178,34 @@ final class PaperTests: XCTestCase {
     }
 
     @MainActor
+    func testEscapeStaysInItsWindowAndYieldsToPresentations() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        let marker = ReaderEscapeShortcut.Marker()
+        var received: [ReaderCommand] = []
+        let actions = ReaderActions { received.append($0) }
+        marker.actions = actions
+        window.addSubview(marker)
+        let back = try XCTUnwrap(host.keyCommands?.first { $0.input == UIKeyCommand.inputEscape })
+        XCTAssertTrue(back.wantsPriorityOverSystemBehavior)
+        let other = UIWindow(windowScene: scene)
+        UIApplication.shared.sendAction(back.action, to: other, from: back, for: nil)
+        XCTAssertTrue(received.isEmpty)
+        UIApplication.shared.sendAction(back.action, to: window, from: back, for: nil)
+        XCTAssertEqual(received, [.back])
+
+        marker.actions = nil
+        XCTAssertFalse(host.keyCommands?.contains(back) == true)
+        UIApplication.shared.sendAction(back.action, to: window, from: back, for: nil)
+        XCTAssertEqual(received, [.back])
+        marker.actions = actions
+        marker.removeFromSuperview()
+        XCTAssertFalse(host.keyCommands?.contains(back) == true)
+    }
+
+    @MainActor
     func testReaderCommandsStayBlockedUntilAllPresentationsAndEditorsClose() {
         let commands = ReaderCommandState()
         let first = UUID(), second = UUID()

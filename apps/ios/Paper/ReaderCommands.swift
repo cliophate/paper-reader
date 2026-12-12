@@ -105,6 +105,64 @@ extension FocusedValues {
     }
 }
 
+// Escape is also a system focus key. Give Back priority while the library
+// owns shortcuts, without making the reader or the hidden list take focus.
+struct ReaderEscapeShortcut: UIViewRepresentable {
+    let actions: ReaderActions?
+
+    func makeUIView(context: Context) -> Marker { Marker() }
+
+    func updateUIView(_ view: Marker, context: Context) {
+        view.actions = actions
+    }
+
+    static func dismantleUIView(_ view: Marker, coordinator: ()) {
+        view.actions = nil
+    }
+
+    final class Marker: UIView {
+        var actions: ReaderActions? { didSet { updateCommand() } }
+        private weak var host: UIViewController?
+        private let back: UIKeyCommand = {
+            let key = UIKeyCommand(title: "Back", action: #selector(UIWindow.paperReaderBack),
+                                   input: UIKeyCommand.inputEscape, modifierFlags: [])
+            key.wantsPriorityOverSystemBehavior = true
+            return key
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updateCommand()
+        }
+
+        private func updateCommand() {
+            let target = actions == nil ? nil : window?.rootViewController
+            guard target !== host else { return }
+            host?.removeKeyCommand(back)
+            NotificationCenter.default.removeObserver(self, name: .paperReaderBack, object: nil)
+            host = target
+            guard let target, let window else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(stepBack),
+                                                   name: .paperReaderBack, object: window)
+            target.addKeyCommand(back)
+        }
+
+        @objc private func stepBack(_ notification: Notification) {
+            actions?.perform(.back)
+        }
+    }
+}
+
+private extension Notification.Name {
+    static let paperReaderBack = Notification.Name("PaperReaderBack")
+}
+
+private extension UIWindow {
+    @objc func paperReaderBack(_ sender: UIKeyCommand) {
+        NotificationCenter.default.post(name: .paperReaderBack, object: self)
+    }
+}
+
 struct ReaderCommands: Commands {
     @FocusedValue(\.readerActions) private var actions
 
@@ -123,7 +181,6 @@ struct ReaderCommands: Commands {
             command("Toggle Focus", .focus, "f")
             command("Toggle sidebar", .sidebar, "[")
             command("Show or hide sidebar", .sidebar, "s", [.command, .control])
-            command("Back", .back, .escape)
         }
         CommandMenu("Library") {
             command("Refresh articles", .refresh, "r")
