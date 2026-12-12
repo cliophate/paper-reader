@@ -169,6 +169,10 @@ struct Entry: Codable, Identifiable, Equatable {
     var stateRevision: Int64? = nil
     var modifiedAtMs: Int64? = nil
     var labels: [Article.Label]? = nil
+    var url: String? = nil
+    var searchSnapshot: String? = nil
+
+    var originalURL: URL? { url.flatMap { URL(string: $0, encodingInvalidCharacters: false)?.readerLink } }
 
     var headline: String { displayTitle.flatMap { $0.isEmpty ? nil : $0 } ?? title }
     var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
@@ -330,10 +334,56 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     }
 
     struct ReadReceipt: Decodable, Identifiable {
-        private enum CodingKeys: String, CodingKey { case count, undoToken }
+        private enum CodingKeys: String, CodingKey { case count, undoToken, ids }
         let id = UUID()
         let count: Int
         let undoToken: String?
+        let ids: [String]?
+    }
+
+    enum RelativeDirection: String, Encodable { case above, below }
+
+    struct RelativeRead: Encodable {
+        let stream: [String: String]
+        let anchorId: String
+        let direction: RelativeDirection
+        let unreadOnly: Bool
+        let query: String
+        let order: String?
+        let after = ""
+        let before = ""
+        let snapshot: String?
+        let displayedIds: [String]?
+
+        init(filter: StoryFilter, order: String?, entries: [Entry], anchorId: String, direction: RelativeDirection) throws {
+            guard let anchor = entries.first(where: { $0.id == anchorId }) else {
+                throw PaperError.server(409, "The list changed. Choose an article again.")
+            }
+            stream = filter.stream.requestBody
+            self.anchorId = anchorId
+            self.direction = direction
+            unreadOnly = filter.readFilter == .unread
+            query = filter.searchQuery
+            self.order = order
+            if !query.isEmpty {
+                // MAX_DISPLAYED_SEARCH_IDS in the server search parser.
+                guard entries.count <= 4096 else {
+                    throw PaperError.server(400, "Narrow the search before marking above or below.")
+                }
+                guard let token = anchor.searchSnapshot, !token.isEmpty else {
+                    throw PaperError.server(409, "The results changed. Refresh the search.")
+                }
+                snapshot = token
+                displayedIds = entries.map(\.id)
+            } else {
+                snapshot = nil
+                displayedIds = nil
+            }
+        }
+    }
+
+    func markRelativeRead(_ request: RelativeRead) async throws -> ReadReceipt {
+        try await post("/api/streams/mark-relative-read", body: request)
     }
 
     func previewRead(_ stream: Stream, matching query: String) async throws -> ReadPreview {
@@ -561,6 +611,9 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             } else if path == "/api/entries", query.contains(where: { $0.name == "limit" }),
                       fixtures["\(path):bootstrap"] != nil {
                 suffix = ":bootstrap"
+            } else if path == "/api/entries", query.contains(where: { $0.name == "continuation" }),
+                      fixtures["\(path):next"] != nil {
+                suffix = ":next"
             } else if path == "/api/entries", query.contains(where: { $0.name == "unread" && $0.value == "1" }),
                       fixtures["\(path):unread"] != nil {
                 suffix = ":unread"

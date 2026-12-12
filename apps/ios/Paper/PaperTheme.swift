@@ -112,6 +112,7 @@ struct FeedMark: View {
     let title: String
     let url: String
     let icon: URL?
+    var maximumSize: CGFloat = 21
     @State private var loaded: (url: URL, image: UIImage)?
 
     private var initial: String {
@@ -127,7 +128,7 @@ struct FeedMark: View {
     }
 
     var body: some View {
-        let size = min(scaledSize, 21)
+        let size = min(scaledSize, maximumSize)
         Group {
             if let loaded, loaded.url == icon {
                 Image(uiImage: loaded.image)

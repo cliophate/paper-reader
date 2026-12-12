@@ -111,6 +111,56 @@ final class PaperTests: XCTestCase {
         XCTAssertEqual(navigation.title(for: .view("11")), "Long reads")
     }
 
+    func testInboxCountsAndNextUnreadUseAdjustedNavigation() throws {
+        let navigation: NavigationSnapshot = try fixture("navigation")
+        let feed = Stream.feed("local:feed:7")
+        let other = Stream.feed("local:feed:9")
+        let folder = Stream.category("local:folder:1")
+        let adjusted = navigation.adjustingCounts(unreadByFeed: ["local:feed:7": -5])
+        XCTAssertEqual(adjusted.unreadCount(in: .all), 3)
+        XCTAssertEqual(adjusted.unreadCount(in: folder), 0)
+        XCTAssertEqual(adjusted.unreadCount(in: feed), 0)
+        XCTAssertNil(adjusted.unreadCount(in: .starred))
+        XCTAssertNil(adjusted.unreadCount(in: .view("11")))
+        XCTAssertEqual(adjusted.nextUnread(after: folder), other)
+        XCTAssertEqual(adjusted.nextUnread(after: feed), other)
+        XCTAssertNil(adjusted.nextUnread(after: other))
+        XCTAssertNil(adjusted.nextUnread(after: .all))
+        XCTAssertEqual(navigation.nextUnread(after: other), feed)
+    }
+
+    func testRelativeReadUsesStreamOrderAndTheDisplayedSearchSnapshot() throws {
+        let page: EntryPage = try fixture("entries")
+        var rows = page.items
+        let id = rows[0].id
+        let filter = StoryFilter(stream: .category("design"), query: "", readFilter: .unread)
+        let request = try PaperAPI.RelativeRead(filter: filter, order: page.order, entries: rows, anchorId: id,
+                                                direction: .below)
+        XCTAssertEqual(request.stream, ["kind": "category", "id": "design"])
+        XCTAssertTrue(request.unreadOnly)
+        XCTAssertEqual(request.order, "newest")
+        XCTAssertNil(request.snapshot)
+        XCTAssertNil(request.displayedIds)
+
+        let search = StoryFilter(stream: .feed("feed"), query: "tides")
+        func above(_ entries: [Entry]) throws -> PaperAPI.RelativeRead {
+            try PaperAPI.RelativeRead(filter: search, order: "oldest", entries: entries, anchorId: id, direction: .above)
+        }
+        XCTAssertThrowsError(try above(rows))
+        rows[0].searchSnapshot = "page"
+        let results = try above(rows)
+        XCTAssertEqual(results.query, "tides")
+        XCTAssertEqual(results.snapshot, "page")
+        XCTAssertEqual(results.displayedIds, rows.map(\.id))
+        XCTAssertFalse(results.unreadOnly)
+        XCTAssertThrowsError(try above([rows[1]]))
+        XCTAssertThrowsError(try above(Array(repeating: rows[0], count: 4097)))
+        let data = Data(#"{"count":1,"undoToken":"undo","ids":["story"]}"#.utf8)
+        let receipt = try JSONDecoder().decode(PaperAPI.ReadReceipt.self, from: data)
+        XCTAssertEqual(receipt.ids, ["story"])
+        XCTAssertEqual(receipt.undoToken, "undo")
+    }
+
     func testDecodeSlimEntries() throws {
         let page: EntryPage = try fixture("entries")
         let entry = try XCTUnwrap(page.items.first)
@@ -118,6 +168,10 @@ final class PaperTests: XCTestCase {
         XCTAssertEqual(entry.headline, "A map of the harbor")
         XCTAssertEqual(entry.feedTitle, "Field Notes")
         XCTAssertEqual(entry.readingMinutes, 8)
+        XCTAssertEqual(entry.originalURL?.absoluteString, "https://notes.example.org/harbor")
+        var invalid = entry
+        invalid.url = "javascript:alert(1)"
+        XCTAssertNil(invalid.originalURL)
         XCTAssertEqual(entry.date.timeIntervalSince1970, 1_789_041_600)
         XCTAssertFalse(entry.read)
         XCTAssertTrue(entry.starred)

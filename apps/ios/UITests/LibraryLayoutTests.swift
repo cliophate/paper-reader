@@ -19,6 +19,15 @@ final class LibraryLayoutTests: XCTestCase {
             "POST /api/annotations status": "503",
             "POST /api/annotations": #"{"error":"Fixture server unavailable."}"#,
             "/api/entries": entries,
+            "/api/entries:next": entries
+                .replacingOccurrences(of: "newest|fixture-cursor", with: "")
+                .replacingOccurrences(of: "synthetic-entry-12", with: "synthetic-entry-10")
+                .replacingOccurrences(of: "synthetic-entry-11", with: "synthetic-entry-9")
+                .replacingOccurrences(of: "A map of the harbor", with: "A new crossing for the south channel")
+                .replacingOccurrences(of: "Tide tables for the harbor", with: "Soundings along the western shore"),
+            "POST /api/streams/mark-relative-read": #"{"count":1,"ids":["synthetic-entry-13"],"undoToken":"relative"}"#,
+            "POST /api/streams/mark-read": #"{"count":8,"undoToken":"stream"}"#,
+            "POST /api/undo": #"{"ok":true,"count":1}"#,
             "/api/entries:bootstrap": entries.replacingOccurrences(of: "newest|fixture-cursor", with: ""),
             "/api/entries/item:synthetic-entry-12": try fixture("article-harbor"),
             "/api/entries/item:synthetic-entry-11": try fixture("article-tides"),
@@ -191,9 +200,22 @@ final class LibraryLayoutTests: XCTestCase {
     @MainActor
     private func verifyUnreadFilter(in app: XCUIApplication) {
         let filter = app.segmentedControls["story-filter"]
-        filter.buttons["Unread"].tap()
+        filter.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Unread ")).firstMatch.tap()
         let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Mapping the northern inlet")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 15))
+        first.press(forDuration: 1)
+        let below = app.descendants(matching: .any)["Mark below as read"].firstMatch
+        XCTAssertTrue(below.waitForExistence(timeout: 10))
+        attachScreenshot(in: app, name: "iPad mini Landscape Light story menu")
+        below.tap()
+        let marked = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@", "Tides at the inlet", ", Read,"
+        )).firstMatch
+        XCTAssertTrue(marked.waitForExistence(timeout: 10))
+        let undo = app.buttons["Undo"].firstMatch
+        XCTAssertTrue(undo.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        undo.tap()
+        XCTAssertTrue(marked.waitForNonExistence(timeout: 10))
         first.tap()
         let read = app.buttons.matching(NSPredicate(
             format: "label BEGINSWITH %@ AND label CONTAINS %@", "Mapping the northern inlet", ", Read,"
@@ -201,10 +223,32 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(read.waitForExistence(timeout: 15))
         verifyReadButton(in: app)
         app.buttons["Next article"].tap()
-        XCTAssertTrue(first.waitForNonExistence(timeout: 10))
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Tides at the inlet"].waitForExistence(timeout: 30))
-        attachScreenshot(in: app, name: "iPad mini Unread after reading and moving to the next story")
+        XCTAssertTrue(read.exists)
+        XCTAssertTrue(marked.waitForExistence(timeout: 15))
+        attachScreenshot(in: app, name: "iPad mini Landscape Light retained read stories")
+        app.buttons["Previous article"].tap()
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Mapping the northern inlet"].waitForExistence(timeout: 30))
+        app.buttons["Refresh articles"].tap()
+        XCTAssertTrue(marked.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(read.exists)
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Mapping the northern inlet"].exists)
         filter.buttons["All"].tap()
+        XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 15))
+        let markAll = app.buttons["Mark all as read"]
+        XCTAssertTrue(markAll.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        markAll.tap()
+        let confirm = app.buttons["Mark as read"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        attachScreenshot(in: app, name: "iPad mini Landscape Light mark all confirmation")
+        confirm.tap()
+        XCTAssertTrue(app.buttons["Show all"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["All caught up"].exists)
+        attachScreenshot(in: app, name: "iPad mini Landscape Light caught up")
+        XCTAssertTrue(undo.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        undo.tap()
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 10))
+        app.buttons["Show all"].tap()
         XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 15))
     }
 
@@ -484,7 +528,11 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertFalse(sources.exists && sources.isHittable, "Expected the sidebar to start hidden")
         print("Verified \(orientation) with list and reader at \(windowFrame.width) pt")
 
-        attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance)")
+        let nextPage = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A new crossing")).firstMatch
+        XCTAssertTrue(nextPage.waitForExistence(timeout: 15))
+        XCTAssertLessThan(storyFrame.height, 100)
+        XCTAssertFalse(app.buttons["Load more"].exists)
+        attachScreenshot(in: app, name: "iPad mini \(orientation) \(appearance) inbox")
     }
 
     @MainActor
