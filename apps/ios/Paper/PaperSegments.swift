@@ -6,12 +6,13 @@ struct PaperSegments<Value: Equatable>: UIViewRepresentable {
     @Environment(\.paperTheme) private var theme
     @Binding var selection: Value
     let values: [Value]
-    let title: KeyPath<Value, String>
+    let title: (Value) -> String
     let label: String
     var identifier: String?
+    var sizeToContent = false
 
     func makeUIView(context: Context) -> UISegmentedControl {
-        let control = UISegmentedControl(items: values.map { $0[keyPath: title] })
+        let control = UISegmentedControl(items: values.map(title))
         control.accessibilityLabel = label
         control.accessibilityIdentifier = identifier
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -21,6 +22,11 @@ struct PaperSegments<Value: Equatable>: UIViewRepresentable {
 
     func updateUIView(_ control: UISegmentedControl, context: Context) {
         context.coordinator.picker = self
+        for (index, value) in values.enumerated() {
+            let text = title(value)
+            if control.titleForSegment(at: index) != text { control.setTitle(text, forSegmentAt: index) }
+        }
+        control.apportionsSegmentWidthsByContent = sizeToContent
         control.selectedSegmentIndex = values.firstIndex(of: selection) ?? UISegmentedControl.noSegment
         control.selectedSegmentTintColor = UIColor(theme.selected)
         control.setTitleTextAttributes([

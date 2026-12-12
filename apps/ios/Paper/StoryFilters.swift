@@ -4,14 +4,15 @@ struct StoryFilters: View {
     @Environment(\.paperTheme) private var theme
     @Binding var readFilter: ReadFilter
     @State private var preview: PaperAPI.ReadPreview?
-    @State private var receipt: PaperAPI.ReadReceipt?
-    @State private var busy = false
+    @State private var confirming = false
+    @State private var completedMarks = 0
 
     let stories: StoryListModel
     let api: PaperAPI
     let offline: OfflineLibrary
     let filter: StoryFilter
     let title: String
+    let unreadCount: Int?
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
 
@@ -24,33 +25,24 @@ struct StoryFilters: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                PaperSegments(selection: $readFilter, values: ReadFilter.allCases, title: \.rawValue,
-                              label: "Show articles", identifier: "story-filter")
-                Menu {
-                    Button("Mark all as read", systemImage: "checkmark.circle") {
-                        Task { await markRead() }
-                    }
-                    .disabled(busy || disabledReason != nil || readFilter == .read)
-                    if let disabledReason { Text(disabledReason) }
-                } label: {
-                    Image(systemName: "checkmark.circle")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Article actions")
+                PaperSegments(selection: $readFilter, values: ReadFilter.allCases, title: { value in
+                    if value == .unread, let unreadCount { return "Unread \(unreadCount)" }
+                    return value.rawValue
+                }, label: "Show articles", identifier: "story-filter", sizeToContent: true)
+                markAllButton
             }
             .padding(.leading, 14)
             .padding(.trailing, 6)
-            if let receipt {
+            if let receipt = stories.receipt {
                 HStack {
                     Text(receipt.count == 0 ? "Nothing to mark read" : "Marked \(receipt.count) read")
                     Spacer()
                     if let token = receipt.undoToken, receipt.count > 0 {
                         Button("Undo") { Task { await undo(token) } }
                             .tint(theme.signal)
-                            .disabled(busy || disabledReason != nil)
+                            .disabled(stories.markingRead || disabledReason != nil)
                     }
-                    Button("Dismiss", systemImage: "xmark") { self.receipt = nil }
+                    Button("Dismiss", systemImage: "xmark") { stories.receipt = nil }
                         .labelStyle(.iconOnly)
                 }
                 .font(.inter(13))
@@ -60,50 +52,79 @@ struct StoryFilters: View {
             Divider()
         }
         .background(theme.panel)
-        .onChange(of: filter) { preview = nil }
-        .task(id: receipt?.id) {
-            guard receipt != nil else { return }
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            receipt = nil
+        .sensoryFeedback(.impact(weight: .light), trigger: completedMarks)
+        .onChange(of: filter) {
+            confirming = false
+            preview = nil
         }
-        .alert(confirmationTitle, isPresented: Binding(
-            get: { preview != nil }, set: { if !$0 { preview = nil } }
-        ), presenting: preview) { preview in
-            Button("Mark \(preview.count) read") { Task { await markRead(confirming: preview) } }
-                .tint(theme.signal)
-                .disabled(preview.count == 0 || disabledReason != nil)
+        .task(id: stories.receipt?.id) {
+            guard let receipt = stories.receipt else { return }
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            if stories.receipt?.id == receipt.id { stories.receipt = nil }
+        }
+    }
+
+    private var markAllButton: some View {
+        Button {
+            Task { await askToMarkRead() }
+        } label: {
+            Image(systemName: "checkmark.circle")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Mark all as read")
+        .accessibilityHint(disabledReason ?? "")
+        .disabled(stories.markingRead || disabledReason != nil || readFilter == .read || unreadCount == 0)
+        .confirmationDialog(confirmationTitle, isPresented: $confirming, titleVisibility: .visible) {
+            Button("Mark as read") { Task { await markRead() } }
+                .disabled((preview?.count ?? unreadCount) == 0 || disabledReason != nil)
             Button("Cancel", role: .cancel) {}
-        } message: { preview in
-            if !filter.query.isEmpty {
-                Text("\(preview.count) unread articles in \(title) match this search.")
-            }
         }
     }
 
     private var confirmationTitle: String {
-        guard filter.query.isEmpty, case .view = filter.stream, let preview else {
-            return "Mark search results read?"
-        }
-        let articles = preview.count == 1 ? "article" : "articles"
-        return "Mark \(preview.count) \(articles) in \(title) read?"
+        let count = preview?.count ?? unreadCount ?? 0
+        let articles = count == 1 ? "article" : "articles"
+        let scope = filter.query.isEmpty ? title : "\(title) matching \"\(filter.query)\""
+        return "Mark \(count) \(articles) in \(scope) as read?"
     }
 
-    private func markRead(confirming preview: PaperAPI.ReadPreview? = nil) async {
-        guard !busy, disabledReason == nil, readFilter != .read else { return }
-        busy = true
-        defer { busy = false }
+    private func askToMarkRead() async {
+        guard !stories.markingRead, disabledReason == nil, readFilter != .read else { return }
+        stories.markingRead = true
+        defer { stories.markingRead = false }
+        do {
+            let needsPreview = filter.requiresPreview || unreadCount == nil
+            let result = needsPreview ? try await api.previewRead(filter.stream, matching: filter.query) : nil
+            guard stories.isCurrent(filter) else { return }
+            preview = result
+            confirming = true
+        } catch PaperError.expiredSignIn {
+            onExpired()
+        } catch {
+            stories.actionIssue = error.localizedDescription
+        }
+    }
+
+    private func markRead() async {
+        guard stories.isCurrent(filter), !stories.markingRead, disabledReason == nil, readFilter != .read else { return }
+        stories.markingRead = true
+        defer { stories.markingRead = false }
         do {
             if let preview {
-                receipt = try await api.confirmRead(preview)
-            } else if filter.requiresPreview {
-                let result = try await api.previewRead(filter.stream, matching: filter.query)
-                if stories.isCurrent(filter) { self.preview = result }
-                return
+                stories.receipt = try await api.confirmRead(preview)
             } else {
-                receipt = try await api.markStreamRead(filter.stream)
+                stories.receipt = try await api.markStreamRead(filter.stream)
             }
+            completedMarks += 1
             if stories.isCurrent(filter) { stories.selection = nil }
-            await refresh()
+            await onUpdate()
+            guard stories.isCurrent(filter) else { return }
+            if filter.query.isEmpty, readFilter != .unread {
+                readFilter = .unread
+            } else {
+                await stories.reset(to: filter, api: api, offline: offline, onExpired: onExpired)
+            }
         } catch PaperError.expiredSignIn {
             onExpired()
         } catch {
@@ -112,22 +133,50 @@ struct StoryFilters: View {
     }
 
     private func undo(_ token: String) async {
-        guard !busy, disabledReason == nil, receipt?.undoToken == token else { return }
-        busy = true
-        defer { busy = false }
+        guard !stories.markingRead, disabledReason == nil, let receipt = stories.receipt,
+              receipt.undoToken == token else { return }
+        stories.markingRead = true
+        defer { stories.markingRead = false }
         do {
             try await api.undoRead(token)
-            receipt = nil
-            await refresh()
+            stories.receipt = nil
+            if let ids = receipt.ids {
+                stories.applyRead(false, to: ids)
+                await onUpdate()
+            } else {
+                await onUpdate()
+                if stories.isCurrent(filter) {
+                    await stories.reloadCurrent(api: api, offline: offline, onExpired: onExpired)
+                }
+            }
         } catch PaperError.expiredSignIn {
             onExpired()
         } catch {
             stories.actionIssue = error.localizedDescription
         }
     }
+}
 
-    private func refresh() async {
-        await onUpdate()
-        await stories.reloadCurrent(api: api, offline: offline, onExpired: onExpired)
+extension NavigationSnapshot {
+    func unreadCount(in stream: Stream) -> Int? {
+        switch stream {
+        case .all: unread
+        case let .category(id): folders.first { $0.id == id }?.unread
+        case let .feed(id):
+            (folders.lazy.flatMap(\.feeds).first { $0.id == id } ?? uncategorized.first { $0.id == id })?.unread
+        case .starred, .view: nil
+        }
+    }
+
+    func nextUnread(after stream: Stream) -> Stream? {
+        guard stream != .all else { return nil }
+        let sources: [(Stream, Int)]
+        if case .category = stream {
+            sources = folders.map { (.category($0.id), $0.unread) } + uncategorized.map { (.feed($0.id), $0.unread) }
+        } else {
+            sources = (folders.flatMap(\.feeds) + uncategorized).map { (.feed($0.id), $0.unread) }
+        }
+        let start = sources.firstIndex { $0.0 == stream }.map { $0 + 1 } ?? 0
+        return (sources.dropFirst(start) + sources.prefix(start)).first { $0.0 != stream && $0.1 > 0 }?.0
     }
 }

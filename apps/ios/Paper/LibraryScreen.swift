@@ -35,7 +35,10 @@ struct LibraryScreen: View {
         } content: {
             StoryList(
                 stories: stories, readFilter: activeReadFilter, api: model.api, offline: model.offline, filter: filter,
-                icons: model.navigation?.iconsByFeed ?? [:], title: model.navigation?.title(for: active) ?? "All",
+                navigation: stories.sidebar(model.navigation), openStream: { destination in
+                    readFilter = .unread
+                    stream = destination
+                },
                 onExpired: onExpired, onUpdate: refresh
             )
             .id(active)
@@ -101,6 +104,12 @@ struct LibraryScreen: View {
                     await stories.load(api: model.api, offline: model.offline, filter: filter,
                                        replacing: true, onExpired: onExpired)
                 }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { stories.didEnterBackground() }
+            if phase == .active, stories.shouldResetOnReturn() {
+                Task { await stories.reloadCurrent(api: model.api, offline: model.offline, onExpired: onExpired) }
             }
         }
         .task(id: scenePhase) {
