@@ -52,6 +52,7 @@ struct StoryFilters: View {
             Divider()
         }
         .background(theme.panel)
+        .readerPresentation(confirming)
         .sensoryFeedback(.impact(weight: .light), trigger: completedMarks)
         .onChange(of: filter) {
             confirming = false

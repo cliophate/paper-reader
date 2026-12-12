@@ -177,6 +177,37 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(entry.starred)
     }
 
+    @MainActor
+    func testReaderCommandsStayBlockedUntilAllPresentationsAndEditorsClose() {
+        let commands = ReaderCommandState()
+        let first = UUID(), second = UUID()
+        commands.setPresented(true, id: first)
+        commands.setPresented(true, id: second)
+        commands.setPresented(false, id: first)
+        XCTAssertTrue(commands.blocked)
+        let field = UITextField()
+        let text = UITextView()
+        commands.editing(Notification(name: UITextField.textDidBeginEditingNotification, object: field), began: true)
+        commands.editing(Notification(name: UITextView.textDidBeginEditingNotification, object: text), began: true)
+        commands.setPresented(false, id: second)
+        commands.editing(Notification(name: UITextField.textDidEndEditingNotification, object: field), began: false)
+        XCTAssertTrue(commands.blocked)
+        commands.editing(Notification(name: UITextView.textDidEndEditingNotification, object: text), began: false)
+        XCTAssertFalse(commands.blocked)
+    }
+
+    func testPendingReadingPositionsKeepTheLastTwoHundredDistinctArticles() throws {
+        var positions = ReadingPositions()
+        for index in 0..<200 { positions.save(0.1, for: String(index)) }
+        positions.save(0.9, for: "0")
+        positions = try JSONDecoder().decode(ReadingPositions.self, from: JSONEncoder().encode(positions))
+        positions.save(0.5, for: "new")
+        XCTAssertEqual(positions.pending.count, 200)
+        XCTAssertNil(positions.pending["1"])
+        XCTAssertEqual(positions.pending["0"]?.position, 0.9)
+        XCTAssertEqual(positions.pending["new"]?.position, 0.5)
+    }
+
     func testOpeningAnOlderArticleKeepsItsProgressRevision() throws {
         let page: EntryPage = try fixture("entries")
         var story = try XCTUnwrap(page.items.first)

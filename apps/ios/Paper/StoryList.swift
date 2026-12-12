@@ -143,6 +143,7 @@ struct StoryList: View {
                 .background(theme.panel)
             }
         }
+        .readerPresentation(showingOfflineStatus || (stories.replacing && !stories.entries.isEmpty && stories.issue != nil))
         .alert("Could not refresh articles", isPresented: Binding(
             get: { stories.replacing && !stories.entries.isEmpty && stories.issue != nil },
             set: { if !$0 { stories.dismissIssue() } }

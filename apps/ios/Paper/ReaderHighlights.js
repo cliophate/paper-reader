@@ -20,6 +20,7 @@
         const selection = getSelection();
         bridge.postMessage({
             kind: "selection",
+            selected: Boolean(selection?.rangeCount && !selection.isCollapsed),
             available: Boolean(body && selection?.rangeCount && !selection.isCollapsed &&
                 root.contains(selection.getRangeAt(0).commonAncestorContainer))
         });

@@ -12,7 +12,6 @@ struct ReaderAppearance: View {
     let settings: ReadingSettings
     let api: PaperAPI
     let onExpired: @MainActor () -> Void
-    let move: (Int) -> Void
     @FocusState private var panelFocused: Bool
 
     var body: some View {
@@ -45,12 +44,8 @@ struct ReaderAppearance: View {
         .focusEffectDisabled()
         .focused($panelFocused)
         .onAppear { panelFocused = true }
-        .onKeyPress("j") {
-            move(1)
-            return .handled
-        }
-        .onKeyPress("k") {
-            move(-1)
+        .onKeyPress(.escape) {
+            dismiss()
             return .handled
         }
     }

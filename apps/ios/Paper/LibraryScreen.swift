@@ -14,11 +14,10 @@ struct LibraryScreen: View {
     @State private var reader = ReaderPresentation()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
-    @Environment(\.readerSettingsOpen) private var settingsOpen
+    @Environment(ReaderCommandState.self) private var commands
     @AppStorage("readerPortraitLevel") private var portraitLevel: ReaderLevel = .article
     @AppStorage("readerLandscapeLevel") private var landscapeLevel: ReaderLevel = .list
     @State private var portrait = false
-    @State private var editing = false
 
     let model: LibraryModel
     let showSettings: @MainActor () -> Void
@@ -41,7 +40,7 @@ struct LibraryScreen: View {
                                  readFilter: activeReadFilter.wrappedValue)
         let visibility = Binding(get: { columnVisibility }, set: { value in
             guard value != columnVisibility else { return }
-            if setInitialColumns, let level = ReaderLevel(visibility: value) {
+            if setInitialColumns, sizeClass != .compact, let level = ReaderLevel(visibility: value) {
                 choose(level)
             } else {
                 columnVisibility = value
@@ -99,10 +98,20 @@ struct LibraryScreen: View {
         }
         .navigationSplitViewStyle(.balanced)
         .focusedSceneValue(\.readerActions, actions(filter: filter, readFilter: activeReadFilter))
-        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { _ in editing = true }
-        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidEndEditingNotification)) { _ in editing = false }
-        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { _ in editing = true }
-        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)) { _ in editing = false }
+        .readerPresentation(reader.showingAppearance || reader.share != nil ||
+                            stories.actionIssue != nil || model.offline.notice != nil)
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) {
+            commands.editing($0, began: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidEndEditingNotification)) {
+            commands.editing($0, began: false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) {
+            commands.editing($0, began: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)) {
+            commands.editing($0, began: false)
+        }
         .sensoryFeedback(.impact(weight: .light), trigger: stories.readerFeedback)
         .environment(model.offline)
         .background(theme.bg.ignoresSafeArea())
@@ -309,11 +318,7 @@ struct LibraryScreen: View {
         .popover(isPresented: $reader.showingAppearance, attachmentAnchor: .point(reader.appearanceAnchor), arrowEdge: .top) {
             // The popover itself can be narrow even when the window is regular.
             ReaderAppearance(compactSheet: sizeClass == .compact, settings: model.readingSettings,
-                             api: model.api, onExpired: onExpired) { step in
-                Task {
-                    await stories.move(by: step, api: model.api, offline: model.offline, filter: filter, onExpired: onExpired)
-                }
-            }
+                             api: model.api, onExpired: onExpired)
             .presentationCompactAdaptation(.sheet)
         }
         .sheet(item: $reader.share) { item in
@@ -339,8 +344,9 @@ struct LibraryScreen: View {
     }
 
     private func actions(filter: StoryFilter, readFilter: Binding<ReadFilter>) -> ReaderActions? {
-        guard !editing, !stories.searchPresented, !settingsOpen, reader.share == nil else { return nil }
+        guard !commands.blocked, !stories.searchPresented else { return nil }
         return ReaderActions { command in
+            guard !commands.blocked, !stories.searchPresented else { return }
             func move(_ step: Int) {
                 Task {
                     await stories.move(by: step, api: model.api, offline: model.offline, filter: filter, onExpired: onExpired)
@@ -374,9 +380,14 @@ struct LibraryScreen: View {
             case .sidebar:
                 choose(columnVisibility == .all ? .list : .sidebar)
             case .back:
-                if reader.showingAppearance { reader.showingAppearance = false }
-                else if columnVisibility == .detailOnly { choose(.list) }
-                else if columnVisibility == .doubleColumn { choose(.sidebar) }
+                // Escape steps back for this visit without changing the saved layout.
+                if sizeClass == .compact {
+                    compactColumn = compactColumn == .detail ? .content : .sidebar
+                } else if columnVisibility == .detailOnly {
+                    columnVisibility = .doubleColumn
+                } else if columnVisibility == .doubleColumn {
+                    columnVisibility = .all
+                }
             case .refresh:
                 Task {
                     await stories.reloadCurrent(api: model.api, offline: model.offline, onExpired: onExpired)
@@ -385,8 +396,8 @@ struct LibraryScreen: View {
             case .filter(let value):
                 readFilter.wrappedValue = value
             case .markAll, .search:
-                columnVisibility = .doubleColumn
-                compactColumn = .content
+                if columnVisibility == .detailOnly { columnVisibility = .doubleColumn }
+                if sizeClass == .compact { compactColumn = .content }
                 if command == .search { stories.searchPresented = true }
                 else { stories.requestMarkAll = true }
             }

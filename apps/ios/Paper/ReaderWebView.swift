@@ -87,7 +87,7 @@ struct ReaderWebView: UIViewRepresentable {
         coordinator.pull.advance = advance
         let footerChanged = selected && coordinator.next != next?.headline
         if selected { coordinator.next = next?.headline }
-        coordinator.pull.enabled = selected && next != nil && (view as? SelectionWebView)?.hasPassageSelection == false
+        coordinator.pull.enabled = selected && next != nil
         coordinator.openLink = openLink
         coordinator.onError = onError
         coordinator.addHighlight = addHighlight
@@ -122,6 +122,7 @@ struct ReaderWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.visit?.flush()
+        coordinator.readyFallback?.cancel()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "readerHighlights",
                                                                             contentWorld: Coordinator.world)
     }
@@ -177,6 +178,7 @@ struct ReaderWebView: UIViewRepresentable {
         private var cover: UIView?
         var style: ReaderTemplate.Style?
 
+        var readyFallback: Task<Void, Never>?
         private var finished = false
         private var tappedHighlight: String?
         private var paintID = UUID()
@@ -197,7 +199,9 @@ struct ReaderWebView: UIViewRepresentable {
                 view.addSubview(snapshot)
                 cover = snapshot
             }
+            readyFallback?.cancel()
             finished = false
+            pull.hasSelection = false
             tappedHighlight = nil
             (view as? SelectionWebView)?.hasPassageSelection = false
             highlightMenu?.dismissMenu()
@@ -225,12 +229,20 @@ struct ReaderWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard self.navigation === navigation else { return }
-            ready(in: webView)
+            guard self.navigation === navigation, !finished else { return }
+            // WebKit can finish navigation before the reader restores its position.
+            // Only uncover here if the script fails to send its ready message.
+            readyFallback = Task { [weak self, weak webView] in
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                guard let webView else { return }
+                self?.ready(in: webView)
+            }
         }
 
         private func ready(in view: WKWebView) {
             guard !finished else { return }
+            readyFallback?.cancel()
+            readyFallback = nil
             finished = true
             visit?.begin()
             updateStyle(in: view)
@@ -325,7 +337,7 @@ struct ReaderWebView: UIViewRepresentable {
                 }
             case "selection":
                 view.hasPassageSelection = body["available"] as? Bool == true
-                pull.enabled = next != nil && !view.hasPassageSelection
+                pull.hasSelection = body["selected"] as? Bool == true
             case "tap":
                 guard let id = body["id"] as? String, highlights.contains(where: { $0.id == id }),
                       let x = body["x"] as? Double, x.isFinite,

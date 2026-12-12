@@ -118,7 +118,11 @@ struct ArticleReader: View {
                     addHighlight: addHighlight, removeHighlight: requestRemoval,
                     highlightError: { highlightingIssue = $0 }, onTestState: { readerTestState = $0 },
                     openLink: { link = BrowserLink(url: $0) },
-                    onError: { issue = "Paper could not display this article." }
+                    onError: {
+                        guard stories.selection == article.summary.id else { return }
+                        self.article = nil
+                        issue = "Paper could not display this article."
+                    }
                 )
                 .allowsHitTesting(article.summary.id == entry.id)
                 .overlay(alignment: .bottom) {
@@ -170,6 +174,7 @@ struct ArticleReader: View {
         }
         .toolbarBackground(theme.readerBackground, for: .navigationBar)
         .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .readerPresentation(link != nil || highlightingIssue != nil || removeWithNotes != nil || confirmingCancel)
         .sheet(item: $link) { link in
             SafariSheet(url: link.url)
                 .ignoresSafeArea()
@@ -270,6 +275,7 @@ struct ArticleReader: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 if case PaperError.unreachable = error { offline.disconnected() }
+                article = nil
                 issue = error.localizedDescription
             }
         }

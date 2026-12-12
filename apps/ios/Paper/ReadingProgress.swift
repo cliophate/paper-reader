@@ -35,6 +35,8 @@ struct ReadingReceipt: Decodable {
 struct ReadingPositions: Codable {
     private var recent: [String: ReadingPosition] = [:]
     private(set) var pending: [String: ReadingEdit] = [:]
+    // Timestamps can tie during rapid navigation. Preserve edit order across launches.
+    private var pendingOrder: [String]?
 
     mutating func clearCache() {
         recent.removeAll()
@@ -69,6 +71,11 @@ struct ReadingPositions: Codable {
     }
 
     mutating func save(_ position: Double, for id: String, base: String? = nil) {
+        var order = pendingOrder ?? pending.values.sorted { $0.updatedAt < $1.updatedAt }.map(\.id)
+        order.removeAll { $0 == id }
+        order.append(id)
+        for expired in order.dropLast(200) { pending[expired] = nil }
+        pendingOrder = Array(order.suffix(200))
         let date = Date.now.ISO8601Format()
         pending[id] = ReadingEdit(id: id, position: min(1, max(0, position)), updatedAt: date, base: base)
     }
@@ -86,6 +93,7 @@ struct ReadingPositions: Codable {
             pending[sent.id] = current
         } else {
             pending[sent.id] = nil
+            pendingOrder?.removeAll { $0 == sent.id }
         }
     }
 }

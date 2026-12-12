@@ -38,6 +38,7 @@ private struct PaperRoot: View {
     @State private var foregroundCheck: UUID?
     @State private var isWorking = true
     @State private var issue: String?
+    @State private var commands = ReaderCommandState()
     @State private var showingSettings = false
     @State private var showingNoLoginNote = false
 
@@ -364,7 +365,8 @@ private struct PaperRoot: View {
                 signOut(message: PaperError.expiredSignIn.localizedDescription)
             }
         }.id(ObjectIdentifier(model))
-            .environment(\.readerSettingsOpen, showingSettings)
+            .readerPresentation(showingSettings || showingNoLoginNote)
+            .environment(commands)
     }
 }
 

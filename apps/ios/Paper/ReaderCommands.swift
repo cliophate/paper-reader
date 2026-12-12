@@ -2,8 +2,44 @@ import SwiftUI
 import UIKit
 import WebKit
 
-extension EnvironmentValues {
-    @Entry var readerSettingsOpen = false
+// Shared by the library and its presenters in this window. One dismissal
+// must not re-enable commands while another presentation or input is active.
+@Observable @MainActor
+final class ReaderCommandState {
+    private var presentations: Set<UUID> = []
+    private var editors: Set<ObjectIdentifier> = []
+
+    var blocked: Bool { !presentations.isEmpty || !editors.isEmpty }
+
+    func setPresented(_ presented: Bool, id: UUID) {
+        if presented { presentations.insert(id) }
+        else { presentations.remove(id) }
+    }
+
+    func editing(_ notification: Notification, began: Bool) {
+        guard let input = notification.object as? UIView else { return }
+        let id = ObjectIdentifier(input)
+        if began { editors.insert(id) }
+        else { editors.remove(id) }
+    }
+}
+
+private struct ReaderPresentationObserver: ViewModifier {
+    @Environment(ReaderCommandState.self) private var commands
+    @State private var id = UUID()
+    let presented: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: presented, initial: true) { commands.setPresented(presented, id: id) }
+            .onDisappear { commands.setPresented(false, id: id) }
+    }
+}
+
+extension View {
+    func readerPresentation(_ presented: Bool) -> some View {
+        modifier(ReaderPresentationObserver(presented: presented))
+    }
 }
 
 enum ReaderLevel: String {

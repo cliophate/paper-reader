@@ -378,14 +378,18 @@ final class LibraryLayoutTests: XCTestCase {
 
         openAppearance(in: app)
         app.typeKey("j", modifierFlags: [])
-        XCTAssertTrue(app.segmentedControls["reader-theme"].waitForNonExistence(timeout: 10))
+        app.typeKey("1", modifierFlags: [])
+        let panel = app.segmentedControls["reader-theme"]
+        XCTAssertTrue(panel.exists, "Article commands should leave Appearance open")
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(headline.exists)
+        XCTAssertTrue(app.segmentedControls["story-filter"].buttons["All"].isSelected)
+        XCTAssertTrue(story.wait(for: \.isHittable, toEqual: true, timeout: 10), "Escape should only close Appearance")
+        app.typeKey("j", modifierFlags: [])
         XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 60))
-        openAppearance(in: app)
         app.typeKey("k", modifierFlags: [])
-        XCTAssertTrue(app.segmentedControls["reader-theme"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(headline.waitForExistence(timeout: 60))
-        openAppearance(in: app)
-        closeAppearance(in: app)
     }
 
     @MainActor

@@ -32,7 +32,7 @@
         }
     }, { passive: true });
     restoreFraction();
-    document.fonts.ready.then(() => {
+    const initialLayout = document.fonts.ready.then(() => {
         restoreFraction();
         requestAnimationFrame(() => bridge.postMessage({ kind: "ready" }));
     });
@@ -56,6 +56,8 @@
 
     globalThis.paperAppearance = {
         async apply(root, article) {
+            // The navigation timeout may fire before the fonts finish loading.
+            await initialLayout;
             release();
             const update = ++revision;
             const position = readingPosition();
