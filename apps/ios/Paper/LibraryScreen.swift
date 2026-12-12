@@ -61,7 +61,7 @@ struct LibraryScreen: View {
                 )
                 .id(active)
                 .onChange(of: stories.selection, initial: true) {
-                    if let id = stories.selection { proxy.scrollTo(id) }
+                    if columnVisibility != .detailOnly, let id = stories.selection { proxy.scrollTo(id) }
                 }
                 .onChange(of: columnVisibility) {
                     if columnVisibility != .detailOnly, let id = stories.selection { proxy.scrollTo(id) }

@@ -342,8 +342,8 @@ final class LibraryLayoutTests: XCTestCase {
         let ready = app.staticTexts.matching(NSPredicate(
             format: "identifier == %@ AND label CONTAINS %@", "reader-test-state", " | true | "
         )).firstMatch
-        // The native diagnostic is populated after WebKit has loaded the document and its fonts.
-        XCTAssertTrue(ready.waitForExistence(timeout: 45), "Expected WebKit to finish loading the article")
+        // A cold simulator can take over a minute to start WebKit and load the bundled fonts.
+        XCTAssertTrue(ready.waitForExistence(timeout: 90), "Expected WebKit to finish loading the article")
         XCTAssertTrue(headline.exists, "Expected the article headline in WebKit")
     }
 
@@ -359,20 +359,25 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
         XCTAssertTrue(app.buttons["Unstar"].isHittable)
         if orientation == "Portrait" {
-            for _ in 0..<20 where story.exists && story.isHittable {
+            for _ in 0..<20 {
+                if !story.exists || !story.isHittable { break }
                 try await Task.sleep(for: .milliseconds(250))
             }
             XCTAssertFalse(story.exists && story.isHittable)
             attachScreenshot(in: app, name: "iPad mini Portrait Black opening in Focus")
             app.typeKey(" ", modifierFlags: [])
-            _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
+            let before = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
+            app.typeKey("r", modifierFlags: [])
+            let refreshed = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
+            XCTAssertEqual(refreshed[6], before[6], "Refresh should keep the open WebKit document")
+            XCTAssertFalse(story.exists && story.isHittable, "Refresh should keep Focus on")
             app.typeKey("j", modifierFlags: [])
             XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 30))
             XCTAssertFalse(story.exists && story.isHittable)
             app.typeKey("k", modifierFlags: [])
             XCTAssertTrue(headline.waitForExistence(timeout: 30))
             _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
-            web.swipeDown(velocity: .fast)
+            app.typeKey(" ", modifierFlags: .shift)
             _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: false)
             app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
             XCTAssertTrue(story.wait(for: \.isHittable, toEqual: true, timeout: 10))
