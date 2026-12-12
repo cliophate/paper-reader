@@ -1,15 +1,47 @@
 import SafariServices
 import SwiftUI
+import UIKit
 
+@MainActor
 struct ReaderPresentation {
     var showingAppearance = false
     var share: BrowserLink?
-    var appearanceX: CGFloat?
-    var readerFrame: CGRect = .zero
+    var readerWidth: CGFloat = 0
+    var appearanceAnchor = UnitPoint.top
+    let appearanceViews = AppearanceViews()
+}
 
-    var appearanceAnchor: UnitPoint {
-        guard let appearanceX, readerFrame.width > 0 else { return .top }
-        return UnitPoint(x: min(1, max(0, (appearanceX - readerFrame.minX) / readerFrame.width)), y: 0)
+// The navigation bar and detail column have separate SwiftUI coordinate spaces.
+// Convert the current button at tap time, after any toolbar or split view layout.
+@MainActor
+final class AppearanceViews {
+    weak var button: UIView?
+    weak var detail: UIView?
+
+    var anchor: UnitPoint? {
+        guard let button, let detail, detail.bounds.width > 0 else { return nil }
+        let rect = button.convert(button.bounds, to: detail)
+        return UnitPoint(x: rect.midX / detail.bounds.width, y: 0)
+    }
+}
+
+struct AppearanceMarker: UIViewRepresentable {
+    enum Location { case button, detail }
+
+    let views: AppearanceViews
+    let location: Location
+
+    func makeUIView(context: Context) -> UIView {
+        let marker = UIView()
+        marker.isUserInteractionEnabled = false
+        return marker
+    }
+
+    func updateUIView(_ marker: UIView, context: Context) {
+        switch location {
+        case .button: views.button = marker
+        case .detail: views.detail = marker
+        }
     }
 }
 
@@ -44,8 +76,8 @@ struct ArticleReader: View {
 
     private var updating: Bool { stories.updating.contains(entry.id) }
 
-    private var usesBottomBar: Bool {
-        let width = presentation.readerFrame.width
+    private var narrow: Bool {
+        let width = presentation.readerWidth
         return (width > 0 && width < 550) || horizontalSizeClass == .compact
     }
 
@@ -79,47 +111,37 @@ struct ArticleReader: View {
         .font(.inter(14))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .toolbar {
-            ToolbarItemGroup(placement: usesBottomBar ? .bottomBar : .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
                     .keyboardShortcut(shortcut("k"))
                     .disabled(!stories.hasPrevious)
                 Button("Next article", systemImage: "chevron.down") { move(by: 1) }
                     .keyboardShortcut(shortcut("j"))
                     .disabled(!stories.hasNext || stories.loading)
+                appearanceButton
                 Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.fill" : "star") {
                     change(entry.starred ? .unstar : .star)
                 }
+                .tint(entry.starred ? theme.signal : theme.ink)
                 .keyboardShortcut(shortcut("s"))
                 .disabled(updating)
                 markRead
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(focused ? "Exit Focus" : "Focus",
-                       systemImage: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                    toggleFocus()
+                if !compactActions { focusButton }
+                if narrow {
+                    Menu("More", systemImage: "ellipsis") {
+                        if compactActions { focusButton }
+                        shareButton
+                        safariButton
+                    }
+                    .accessibilityIdentifier("reader-more")
+                } else {
+                    shareButton
+                    safariButton
                 }
-                .keyboardShortcut(shortcut("f"))
-                .accessibilityIdentifier("reader-focus")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                appearanceButton
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Share article", systemImage: "square.and.arrow.up") {
-                    if let original = article?.originalURL { presentation.share = BrowserLink(url: original) }
-                }
-                .disabled(article?.originalURL == nil)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Open original in Safari", systemImage: "safari") {
-                    if let original = article?.originalURL { openURL(original) }
-                }
-                .keyboardShortcut(shortcut("o"))
-                .disabled(article?.originalURL == nil)
             }
         }
-        .toolbarBackground(theme.readerBackground, for: .navigationBar, .bottomBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar, .bottomBar)
+        .toolbarBackground(theme.readerBackground, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .sheet(item: $link) { link in
             SafariSheet(url: link.url)
                 .ignoresSafeArea()
@@ -273,16 +295,53 @@ struct ArticleReader: View {
         .padding(.bottom, 12)
     }
 
+    private var compactActions: Bool {
+        presentation.readerWidth > 0 && presentation.readerWidth < 410
+    }
+
+    private var focusButton: some View {
+        Button(focused ? "Exit Focus" : "Focus",
+               systemImage: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+            toggleFocus()
+        }
+        .keyboardShortcut(shortcut("f"))
+        .accessibilityIdentifier("reader-focus")
+    }
+
+    private var shareButton: some View {
+        Button("Share article", systemImage: "square.and.arrow.up") {
+            if let original = article?.originalURL { presentation.share = BrowserLink(url: original) }
+        }
+        .disabled(article?.originalURL == nil)
+    }
+
+    private var safariButton: some View {
+        Button("Open original in Safari", systemImage: "safari") {
+            if let original = article?.originalURL { openURL(original) }
+        }
+        .keyboardShortcut(shortcut("o"))
+        .disabled(article?.originalURL == nil)
+    }
+
     private var appearanceButton: some View {
-        Button("Appearance", systemImage: "textformat.size") { presentation.showingAppearance = true }
-            .accessibilityIdentifier("reader-appearance")
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { presentation.appearanceX = $0 }
+        Button {
+            guard let anchor = presentation.appearanceViews.anchor else { return }
+            presentation.appearanceAnchor = anchor
+            presentation.showingAppearance = true
+        } label: {
+            Image(systemName: "textformat.size")
+                .background(AppearanceMarker(views: presentation.appearanceViews, location: .button))
+        }
+        .accessibilityLabel("Appearance")
+        .accessibilityIdentifier("reader-appearance")
     }
 
     private var markRead: some View {
-        Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "circle.fill" : "circle") {
-            change(entry.read ? .unread : .read)
+        let current = stories.selected ?? entry
+        return Button(current.readActionTitle, systemImage: current.readSymbol) {
+            change(current.read ? .unread : .read)
         }
+        .id(current.read)
         .keyboardShortcut(shortcut("m"))
         .disabled(updating)
     }
@@ -296,6 +355,7 @@ struct ArticleReader: View {
     }
 
     private func change(_ operation: ArticleOperation) {
+        guard let entry = stories.selected, entry.id == self.entry.id else { return }
         Task {
             if await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired),
                offline.supported != true {

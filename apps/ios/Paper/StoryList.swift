@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct StoryList: View {
     @Environment(\.paperTheme) private var theme
@@ -16,19 +17,21 @@ struct StoryList: View {
 
     var body: some View {
         List(selection: $stories.selection) {
-            ForEach(stories.entries) { entry in
+            ForEach(stories.entries) { row in
+                let entry = stories.displayed(row)
                 NavigationLink(value: entry.id) {
                     StoryRow(entry: entry, icon: api.server.iconURL(icons[entry.feedId]),
                              selected: stories.selection == entry.id)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
+                        .background(StoryCellFocus())
                 }
                 .focusEffectDisabled()
                 .listRowInsets(.init())
                 .listRowSeparatorTint(theme.line)
                 .listRowBackground(rowBackground(selected: stories.selection == entry.id))
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                    Button(entry.read ? "Mark unread" : "Mark read", systemImage: entry.read ? "circle.fill" : "circle") {
+                    Button(entry.readActionTitle, systemImage: entry.readSymbol) {
                         Task { await update(entry, operation: entry.read ? .unread : .read) }
                     }
                     .tint(PaperTheme.readAction)
@@ -278,7 +281,25 @@ final class StoryListModel {
     private var mutationVersion = 0
     private var changesDuringLoad: [String: [ArticleOperation]] = [:]
 
-    var selected: Entry? { entries.first { $0.id == selection } }
+    private var pendingReads: [String: (feed: String, read: Bool)] = [:]
+
+    var selected: Entry? { entries.first { $0.id == selection }.map(displayed) }
+
+    // Keep an in-flight read visible even when a page replaces the original row.
+    func displayed(_ entry: Entry) -> Entry {
+        guard let pending = pendingReads[entry.id] else { return entry }
+        var result = entry
+        result.read = pending.read
+        return result
+    }
+
+    func sidebar(_ navigation: NavigationSnapshot?) -> NavigationSnapshot? {
+        guard !pendingReads.isEmpty else { return navigation }
+        var deltas: [String: Int] = [:]
+        for change in pendingReads.values { deltas[change.feed, default: 0] += change.read ? -1 : 1 }
+        return navigation?.adjustingCounts(unreadByFeed: deltas)
+    }
+
     var hasMore: Bool { !continuation.isEmpty }
     var hasPrevious: Bool { selectedIndex.map { $0 > 0 } ?? false }
     var hasNext: Bool { selectedIndex.map { $0 + 1 < entries.count || hasMore } ?? false }
@@ -294,7 +315,8 @@ final class StoryListModel {
 
     func dismissIssue() { issue = nil }
 
-    func reset(to filter: StoryFilter, api: PaperAPI, offline: OfflineLibrary, onExpired: @MainActor () -> Void) async {
+    func reset(to filter: StoryFilter, api: any OfflineTransport, offline: OfflineLibrary,
+               onExpired: @MainActor () -> Void) async {
         self.filter = filter
         localCursor = nil
         entries = []
@@ -306,7 +328,7 @@ final class StoryListModel {
     }
 
     func load(
-        api: PaperAPI, offline: OfflineLibrary, filter: StoryFilter, replacing: Bool, debounce: Bool = false,
+        api: any OfflineTransport, offline: OfflineLibrary, filter: StoryFilter, replacing: Bool, debounce: Bool = false,
         onExpired: @MainActor () -> Void
     ) async {
         guard self.filter == filter, replacing || (!loading && hasMore) else { return }
@@ -335,7 +357,8 @@ final class StoryListModel {
             if debounce { try await Task.sleep(for: .milliseconds(250)) }
             guard offline.canRequestServer else { throw PaperError.unreachable }
             let page = try await api.entries(in: filter.stream, matching: filter.searchQuery,
-                                             after: replacing ? "" : continuation, unread: filter.readFilter == .unread)
+                                             after: replacing ? "" : continuation, limit: nil,
+                                             unread: filter.readFilter == .unread, reverse: false)
             let projected = await offline.projected(page.items)
             try Task.checkCancellation()
             guard loadID == id else { return }
@@ -409,12 +432,21 @@ final class StoryListModel {
         self.replacing = replacing
         issue = nil
         showingLocal = true
-        defer { if loadID == id { loading = false } }
+        changesDuringLoad = [:]
+        defer {
+            if loadID == id {
+                loading = false
+                changesDuringLoad = [:]
+            }
+        }
         do {
             let page = try await offline.entries(in: filter.stream, limit: localPageSize + 1,
                                                  after: replacing ? nil : localCursor, readFilter: filter.readFilter)
             guard loadID == id, !Task.isCancelled else { return }
-            let rows = localPage(page)
+            var rows = localPage(page)
+            for index in rows.indices {
+                for operation in changesDuringLoad[rows[index].id, default: []] { rows[index].apply(operation) }
+            }
             if replacing {
                 entries = Self.preservingSelection(selection, from: entries, in: rows)
             } else {
@@ -441,16 +473,31 @@ final class StoryListModel {
         _ entry: Entry, operation: ArticleOperation, api: PaperAPI, offline: OfflineLibrary,
         onExpired: @MainActor () -> Void
     ) async -> Bool {
-        let id = entry.id
-        let wasSelected = selection == id
-        guard updating.insert(id).inserted else { return false }
-        defer { updating.remove(id) }
-        do {
+        await update(entry, operation: operation, onExpired: onExpired) {
             if offline.supported == true {
                 try await offline.enqueue(entry, operation: operation)
             } else {
-                try await api.update(id, operation: operation)
+                try await api.update(entry.id, operation: operation)
             }
+        }
+    }
+
+    func update(
+        _ entry: Entry, operation: ArticleOperation, onExpired: @MainActor () -> Void,
+        persist: @MainActor () async throws -> Void
+    ) async -> Bool {
+        let id = entry.id
+        let wasSelected = selection == id
+        guard updating.insert(id).inserted else { return false }
+        if operation.isReadChange, entry.read != operation.value {
+            pendingReads[id] = (entry.feedId, operation.value)
+        }
+        defer {
+            pendingReads[id] = nil
+            updating.remove(id)
+        }
+        do {
+            try await persist()
             if let index = entries.firstIndex(where: { $0.id == id }) {
                 entries[index].apply(operation)
                 // A fast Next can win the race with the automatic read write.
@@ -472,13 +519,48 @@ final class StoryListModel {
     }
 }
 
-private extension Entry {
-    mutating func apply(_ operation: ArticleOperation) {
+extension Entry {
+    var readSymbol: String { read ? "circle" : "circle.fill" }
+    var readActionTitle: String { read ? "Mark unread" : "Mark read" }
+
+    fileprivate mutating func apply(_ operation: ArticleOperation) {
         switch operation {
         case .read: read = true
         case .unread: read = false
         case .star: starred = true
         case .unstar: starred = false
+        }
+    }
+}
+
+// A List row gets its keyboard halo from the UIKit cell outside the SwiftUI
+// link. Leave the cell focusable and let the row draw its own selection.
+private struct StoryCellFocus: UIViewRepresentable {
+    func makeUIView(context: Context) -> Marker {
+        let marker = Marker()
+        marker.isUserInteractionEnabled = false
+        return marker
+    }
+
+    func updateUIView(_ marker: Marker, context: Context) {
+        marker.disableHalo()
+    }
+
+    final class Marker: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            disableHalo()
+        }
+
+        func disableHalo() {
+            var ancestor = superview
+            while let view = ancestor {
+                if view is UICollectionViewCell || view is UITableViewCell {
+                    view.focusEffect = nil
+                    return
+                }
+                ancestor = view.superview
+            }
         }
     }
 }
