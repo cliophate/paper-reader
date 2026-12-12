@@ -33,7 +33,7 @@ struct StoryFilters: View {
             }
             .padding(.leading, 14)
             .padding(.trailing, 6)
-            if let receipt = stories.receipt {
+            if stories.isCurrent(filter), let receipt = stories.receipt {
                 HStack {
                     Text(receipt.count == 0 ? "Nothing to mark read" : "Marked \(receipt.count) read")
                     Spacer()
@@ -111,19 +111,23 @@ struct StoryFilters: View {
         stories.markingRead = true
         defer { stories.markingRead = false }
         do {
+            let receipt: PaperAPI.ReadReceipt
             if let preview {
-                stories.receipt = try await api.confirmRead(preview)
+                receipt = try await api.confirmRead(preview)
             } else {
-                stories.receipt = try await api.markStreamRead(filter.stream)
+                receipt = try await api.markStreamRead(filter.stream)
             }
-            completedMarks += 1
-            if stories.isCurrent(filter) { stories.selection = nil }
             await onUpdate()
             guard stories.isCurrent(filter) else { return }
-            if filter.query.isEmpty, readFilter != .unread {
-                readFilter = .unread
+            completedMarks += 1
+            // Only the automatic switch after Mark all carries its Undo to Unread.
+            var destination = filter
+            if filter.query.isEmpty { destination.readFilter = .unread }
+            stories.showReceipt(receipt, in: destination)
+            if destination != filter {
+                readFilter = destination.readFilter
             } else {
-                await stories.reset(to: filter, api: api, offline: offline, onExpired: onExpired)
+                await stories.reloadCurrent(api: api, offline: offline, onExpired: onExpired)
             }
         } catch PaperError.expiredSignIn {
             onExpired()
@@ -139,15 +143,13 @@ struct StoryFilters: View {
         defer { stories.markingRead = false }
         do {
             try await api.undoRead(token)
-            stories.receipt = nil
-            if let ids = receipt.ids {
-                stories.applyRead(false, to: ids)
-                await onUpdate()
-            } else {
-                await onUpdate()
-                if stories.isCurrent(filter) {
-                    await stories.reloadCurrent(api: api, offline: offline, onExpired: onExpired)
-                }
+            if stories.isCurrent(filter) {
+                stories.receipt = nil
+                if let ids = receipt.ids { stories.applyRead(false, to: ids) }
+            }
+            await onUpdate()
+            if receipt.ids == nil, stories.isCurrent(filter) {
+                await stories.reloadCurrent(api: api, offline: offline, onExpired: onExpired)
             }
         } catch PaperError.expiredSignIn {
             onExpired()

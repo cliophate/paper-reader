@@ -224,9 +224,11 @@ struct StoryList: View {
             let request = try PaperAPI.RelativeRead(filter: filter, order: stories.order, entries: stories.entries,
                                                     anchorId: entry.id, direction: direction)
             let receipt = try await api.markRelativeRead(request)
-            guard let ids = receipt.ids else { throw PaperError.invalidResponse }
-            stories.applyRead(true, to: ids)
-            stories.receipt = receipt
+            if stories.isCurrent(filter) {
+                guard let ids = receipt.ids else { throw PaperError.invalidResponse }
+                stories.applyRead(true, to: ids)
+                stories.showReceipt(receipt, in: filter)
+            }
             if receipt.count > 0 { await onUpdate() }
         } catch PaperError.expiredSignIn {
             onExpired()
@@ -354,6 +356,7 @@ final class StoryListModel {
     }
     var actionIssue: String?
     var receipt: PaperAPI.ReadReceipt?
+    private var receiptFilter: StoryFilter?
     var markingRead = false
     private(set) var order: String?
     private var backgroundedAt: Date?
@@ -431,10 +434,14 @@ final class StoryListModel {
 
     func isCurrent(_ value: StoryFilter) -> Bool { filter == value }
 
+    func showReceipt(_ receipt: PaperAPI.ReadReceipt, in filter: StoryFilter) {
+        receiptFilter = filter
+        self.receipt = receipt
+    }
+
     func reloadCurrent(api: any OfflineTransport, offline: OfflineLibrary, onExpired: @MainActor () -> Void) async {
         guard let filter else { return }
-        if let selected, !filter.readFilter.includes(selected) { selection = nil }
-        entries = entries.filter { filter.readFilter.includes(displayed($0)) }
+        entries = entries.filter { $0.id == selection || filter.readFilter.includes(displayed($0)) }
         confirmedPage = false
         await load(api: api, offline: offline, filter: filter, replacing: true, onExpired: onExpired)
     }
@@ -443,6 +450,11 @@ final class StoryListModel {
 
     func reset(to filter: StoryFilter, api: any OfflineTransport, offline: OfflineLibrary,
                onExpired: @MainActor () -> Void) async {
+        if isCurrent(filter) {
+            await reloadCurrent(api: api, offline: offline, onExpired: onExpired)
+            return
+        }
+        if receiptFilter != filter { receipt = nil }
         self.filter = filter
         confirmedPage = false
         order = nil
@@ -550,7 +562,12 @@ final class StoryListModel {
     private func localPage(_ page: [Entry]) -> [Entry] {
         let rows = Array(page.prefix(localPageSize))
         localCursor = rows.last.map(OfflineStore.ListCursor.init)
-        continuation = page.count > localPageSize ? "local" : ""
+        // A new cursor gives the visible pagination row a fresh onAppear.
+        if page.count > localPageSize, let localCursor {
+            continuation = "local:\(localCursor.id)"
+        } else {
+            continuation = ""
+        }
         return rows
     }
 

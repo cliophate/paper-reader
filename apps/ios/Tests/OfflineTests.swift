@@ -91,9 +91,10 @@ final class OfflineTests: XCTestCase {
         XCTAssertEqual(stories.selected?.read, true)
         stories.applyRead(false, to: ["second", "third"])
         XCTAssertEqual(stories.entries.map(\.read), [true, false, false])
+        stories.selection = rows[1].id
         let refreshed = FixtureTransport(changes: [], library: Array(rows.dropFirst()))
         await stories.reloadCurrent(api: refreshed, offline: offline, onExpired: { XCTFail() })
-        XCTAssertNil(stories.selection)
+        XCTAssertEqual(stories.selection, "second")
         XCTAssertEqual(stories.entries.map(\.id), ["second", "third"])
     }
 
@@ -125,7 +126,9 @@ final class OfflineTests: XCTestCase {
         await stories.load(api: live, offline: offline, filter: filter, replacing: true, onExpired: { XCTFail() })
         XCTAssertEqual(stories.entries.map(\.id), ["first", "second"])
         await stories.reloadCurrent(api: unavailable, offline: offline, onExpired: { XCTFail() })
-        XCTAssertTrue(stories.entries.isEmpty)
+        XCTAssertEqual(stories.entries.map(\.id), ["second"])
+        XCTAssertEqual(stories.selected?.id, "second")
+        stories.selection = nil
         XCTAssertFalse(stories.caughtUp(in: filter, online: false))
         await stories.reloadCurrent(api: live, offline: offline, onExpired: { XCTFail() })
         XCTAssertTrue(stories.entries.isEmpty)
@@ -165,6 +168,82 @@ final class OfflineTests: XCTestCase {
         XCTAssertEqual(stories.entries.map(\.id), ["first", "second"])
         XCTAssertEqual(stories.entries.map(\.read), [true, true])
         XCTAssertFalse(stories.hasMore)
+    }
+
+    @MainActor
+    func testForegroundReloadKeepsOpenReadArticleInUnread() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let offline = OfflineLibrary(directory: directory)
+        let rows = [entry("first", time: 30), entry("open", time: 20), entry("last", time: 10)]
+        let api = FixtureTransport(changes: [], library: rows)
+        let filter = StoryFilter(stream: .all, query: "", readFilter: .unread)
+        let stories = StoryListModel()
+        await stories.reset(to: filter, api: api, offline: offline, onExpired: { XCTFail() })
+        stories.selection = "open"
+        let saved = await stories.update(rows[1], operation: .read, onExpired: { XCTFail() }) {}
+        XCTAssertTrue(saved)
+        stories.applyRead(true, to: ["last"])
+
+        let start = Date.now
+        stories.didEnterBackground(at: start)
+        let refreshed = FixtureTransport(changes: [], library: [rows[0]])
+        if stories.shouldResetOnReturn(at: start.addingTimeInterval(601)) {
+            await stories.reloadCurrent(api: refreshed, offline: offline, onExpired: { XCTFail() })
+        }
+        XCTAssertEqual(stories.entries.map(\.id), ["first", "open"])
+        XCTAssertEqual(stories.selection, "open")
+        XCTAssertEqual(stories.selected?.read, true)
+    }
+
+    @MainActor
+    func testConsecutiveOfflinePagesAdvanceThePaginationRow() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let rows = (1...105).reversed().map { entry("story-\($0)", time: Int64($0)) }
+        try await rebuild(store, entries: rows)
+        let offline = OfflineLibrary(directory: directory)
+        await offline.open()
+        let unavailable = FixtureTransport(changes: [], library: [], unreachable: true)
+        let filter = StoryFilter(stream: .feed("feed"), query: "", readFilter: .unread)
+        let stories = StoryListModel()
+        await stories.reset(to: filter, api: unavailable, offline: offline, onExpired: { XCTFail() })
+        XCTAssertTrue(stories.showingLocal)
+        XCTAssertEqual(stories.entries.count, 50)
+        let first = stories.continuation
+        XCTAssertTrue(stories.hasMore)
+        await stories.load(api: unavailable, offline: offline, filter: filter, replacing: false, onExpired: { XCTFail() })
+        XCTAssertEqual(stories.entries.count, 100)
+        XCTAssertTrue(stories.hasMore)
+        XCTAssertNotEqual(stories.continuation, first)
+        await stories.load(api: unavailable, offline: offline, filter: filter, replacing: false, onExpired: { XCTFail() })
+        XCTAssertEqual(stories.entries.map(\.id), rows.map(\.id))
+        XCTAssertFalse(stories.hasMore)
+    }
+
+    @MainActor
+    func testReceiptStaysOnlyInItsDestinationFilter() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let offline = OfflineLibrary(directory: directory)
+        let api = FixtureTransport(changes: [], library: [])
+        let stories = StoryListModel()
+        let all = StoryFilter(stream: .all, query: "")
+        let unread = StoryFilter(stream: .all, query: "", readFilter: .unread)
+        let feed = StoryFilter(stream: .feed("feed"), query: "", readFilter: .unread)
+        let search = StoryFilter(stream: .feed("feed"), query: "maps", readFilter: .unread)
+        let data = Data(#"{"count":1,"undoToken":"undo"}"#.utf8)
+        let receipt = try JSONDecoder().decode(PaperAPI.ReadReceipt.self, from: data)
+        await stories.reset(to: all, api: api, offline: offline, onExpired: { XCTFail() })
+        stories.showReceipt(receipt, in: unread)
+        await stories.reset(to: unread, api: api, offline: offline, onExpired: { XCTFail() })
+        XCTAssertEqual(stories.receipt?.id, receipt.id)
+        for (from, to) in [(unread, all), (all, feed), (feed, search)] {
+            stories.showReceipt(receipt, in: from)
+            await stories.reset(to: to, api: api, offline: offline, onExpired: { XCTFail() })
+            XCTAssertNil(stories.receipt)
+        }
     }
 
     @MainActor
