@@ -12,6 +12,7 @@ struct LibraryScreen: View {
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var stories = StoryListModel()
     @State private var reader = ReaderPresentation()
+    @FocusState private var readerFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Environment(ReaderCommandState.self) private var commands
@@ -99,7 +100,10 @@ struct LibraryScreen: View {
         }
         .navigationSplitViewStyle(.balanced)
         .focusedSceneValue(\.readerActions, shortcuts)
-        .background { ReaderEscapeShortcut(actions: shortcuts).allowsHitTesting(false) }
+        .background {
+            ReaderEscapeShortcut(actions: reader.controls.allowsNavigation ? shortcuts : nil)
+                .allowsHitTesting(false)
+        }
         .readerPresentation(reader.showingAppearance || reader.share != nil ||
                             stories.actionIssue != nil || model.offline.notice != nil)
         .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) {
@@ -307,6 +311,7 @@ struct LibraryScreen: View {
                     stories: stories, filter: filter,
                     settings: model.readingSettings, highlights: model.highlights,
                     focused: columnVisibility == .detailOnly, toggleFocus: toggleFocus,
+                    stepBack: stepBack,
                     onExpired: onExpired, onUpdate: refresh
                 )
             } else {
@@ -317,6 +322,17 @@ struct LibraryScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.readerBackground.ignoresSafeArea())
+        // The list loses keyboard focus when its column disappears. Paging
+        // changes the scroll offset without making WebKit first responder.
+        .focusable(columnVisibility == .detailOnly)
+        .focusEffectDisabled()
+        .focused($readerFocused)
+        .onChange(of: columnVisibility, initial: true) {
+            if columnVisibility == .detailOnly, !commands.blocked, !stories.searchPresented {
+                readerFocused = true
+            }
+        }
+        .onKeyPress(.escape) { stepBack() ? .handled : .ignored }
         // The presenter outlives the toolbar and the selected article.
         .background(AppearanceMarker(views: reader.appearanceViews, location: .detail))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { reader.readerWidth = $0 }
@@ -346,6 +362,23 @@ struct LibraryScreen: View {
 
     private func toggleFocus() {
         choose(columnVisibility == .detailOnly ? .list : .article)
+    }
+
+    // Escape is temporary. Only explicit layout choices change the stored level.
+    @discardableResult
+    private func stepBack() -> Bool {
+        guard !commands.blocked, !stories.searchPresented, reader.controls.allowsNavigation else { return false }
+        if sizeClass == .compact {
+            guard compactColumn != .sidebar else { return false }
+            compactColumn = compactColumn == .detail ? .content : .sidebar
+        } else if columnVisibility == .detailOnly {
+            columnVisibility = .doubleColumn
+        } else if columnVisibility == .doubleColumn {
+            columnVisibility = .all
+        } else {
+            return false
+        }
+        return true
     }
 
     private func actions(filter: StoryFilter, readFilter: Binding<ReadFilter>) -> ReaderActions? {
@@ -385,14 +418,7 @@ struct LibraryScreen: View {
             case .sidebar:
                 choose(columnVisibility == .all ? .list : .sidebar)
             case .back:
-                // Escape steps back for this visit without changing the saved layout.
-                if sizeClass == .compact {
-                    compactColumn = compactColumn == .detail ? .content : .sidebar
-                } else if columnVisibility == .detailOnly {
-                    columnVisibility = .doubleColumn
-                } else if columnVisibility == .doubleColumn {
-                    columnVisibility = .all
-                }
+                stepBack()
             case .refresh:
                 Task {
                     await stories.reloadCurrent(api: model.api, offline: model.offline, onExpired: onExpired)

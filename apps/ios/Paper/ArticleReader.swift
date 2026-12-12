@@ -79,6 +79,7 @@ struct ArticleReader: View {
     let highlights: HighlightStore
     let focused: Bool
     let toggleFocus: () -> Void
+    let stepBack: @MainActor () -> Bool
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
 
@@ -119,7 +120,7 @@ struct ArticleReader: View {
                 ReaderWebView(
                     article: article, offline: !offline.isOnline, textSize: textSize, font: settings.font,
                     lineSpacing: settings.lineSpacing, column: settings.column,
-                    controls: presentation.controls, position: position, store: offline,
+                    controls: presentation.controls, stepBack: stepBack, position: position, store: offline,
                     selected: article.summary.id == entry.id, next: stories.neighbor(1),
                     onPull: { state in
                         if state == .ready, pull != .ready { thresholdFeedback += 1 }

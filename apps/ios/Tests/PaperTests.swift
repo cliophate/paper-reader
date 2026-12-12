@@ -178,6 +178,26 @@ final class PaperTests: XCTestCase {
     }
 
     @MainActor
+    func testReaderForwardsOnlyBareEscapeWhenWebKitIsNotEditing() {
+        let controls = ReaderControls()
+        var calls = 0
+        let back = { calls += 1; return true }
+        XCTAssertFalse(controls.forwardEscape(.keyboardSpacebar, modifiers: [], back: back))
+        XCTAssertFalse(controls.forwardEscape(.keyboardEscape, modifiers: .command, back: back))
+        controls.hasSelection = true
+        XCTAssertFalse(controls.forwardEscape(.keyboardEscape, modifiers: [], back: back))
+        controls.hasSelection = false
+        controls.showingEditMenu = true
+        XCTAssertFalse(controls.forwardEscape(.keyboardEscape, modifiers: [], back: back))
+        controls.showingEditMenu = false
+        XCTAssertEqual(calls, 0)
+        // A presentation can still decline Back after the key reaches the web view.
+        XCTAssertFalse(controls.forwardEscape(.keyboardEscape, modifiers: []) { false })
+        XCTAssertTrue(controls.forwardEscape(.keyboardEscape, modifiers: [], back: back))
+        XCTAssertEqual(calls, 1)
+    }
+
+    @MainActor
     func testEscapeStaysInItsWindowAndYieldsToPresentations() throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)

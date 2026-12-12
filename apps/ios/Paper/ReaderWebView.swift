@@ -13,6 +13,7 @@ struct ReaderWebView: UIViewRepresentable {
     let lineSpacing: Int
     let column: ReaderColumn
     let controls: ReaderControls
+    let stepBack: @MainActor () -> Bool
     let position: Double
     let store: OfflineLibrary
     let selected: Bool
@@ -27,7 +28,7 @@ struct ReaderWebView: UIViewRepresentable {
     let openLink: (URL) -> Void
     let onError: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(controls: controls) }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -82,6 +83,9 @@ struct ReaderWebView: UIViewRepresentable {
         controls.webView = view
         controls.articleID = article.summary.id
         controls.originalURL = article.originalURL
+        (view as? SelectionWebView)?.onEscape = { [controls, stepBack] key in
+            controls.forwardEscape(key.keyCode, modifiers: key.modifierFlags, back: stepBack)
+        }
         coordinator.reduceMotion = reduceMotion
         coordinator.pull.onPull = onPull
         coordinator.pull.advance = advance
@@ -122,6 +126,8 @@ struct ReaderWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        (view as? SelectionWebView)?.onEscape = nil
+        if coordinator.controls.webView === view { coordinator.resetEditing() }
         coordinator.visit?.flush()
         coordinator.readyFallback?.cancel()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "readerHighlights",
@@ -130,6 +136,36 @@ struct ReaderWebView: UIViewRepresentable {
 
     private final class SelectionWebView: WKWebView {
         var highlightSelection: (() -> Void)?
+        var onEscape: ((UIKey) -> Bool)?
+        private var handledPress: UIPress?
+
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            guard presses.count == 1, let press = presses.first, let key = press.key,
+                  onEscape?(key) == true else {
+                super.pressesBegan(presses, with: event)
+                return
+            }
+            handledPress = press
+        }
+
+        // Consume only the release paired with the Escape we handled, even
+        // if the list has already regained focus or a sheet has appeared.
+        private func remaining(_ presses: Set<UIPress>) -> Set<UIPress> {
+            guard let handledPress, presses.contains(handledPress) else { return presses }
+            self.handledPress = nil
+            return presses.subtracting([handledPress])
+        }
+
+        override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            let rest = remaining(presses)
+            if !rest.isEmpty { super.pressesEnded(rest, with: event) }
+        }
+
+        override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            let rest = remaining(presses)
+            if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
+        }
+
         var hasPassageSelection = false {
             didSet {
                 if oldValue != hasPassageSelection { UIMenuSystem.context.setNeedsRebuild() }
@@ -171,7 +207,14 @@ struct ReaderWebView: UIViewRepresentable {
         weak var highlightMenu: UIEditMenuInteraction?
         var openLink: ((URL) -> Void)?
         var onError: (() -> Void)?
-        let pull = ReaderPullObserver()
+        let controls: ReaderControls
+        let pull: ReaderPullObserver
+
+        init(controls: ReaderControls) {
+            self.controls = controls
+            pull = ReaderPullObserver(controls: controls)
+        }
+
         var visit: ReadingVisit?
         var articleID: String? { visit?.id }
         var next: String?
@@ -205,7 +248,7 @@ struct ReaderWebView: UIViewRepresentable {
             }
             readyFallback?.cancel()
             finished = false
-            pull.hasSelection = false
+            resetEditing()
             tappedHighlight = nil
             (view as? SelectionWebView)?.hasPassageSelection = false
             highlightMenu?.dismissMenu()
@@ -365,7 +408,7 @@ struct ReaderWebView: UIViewRepresentable {
                 }
             case "selection":
                 view.hasPassageSelection = body["available"] as? Bool == true
-                pull.hasSelection = body["selected"] as? Bool == true
+                controls.hasSelection = body["selected"] as? Bool == true
             case "tap":
                 guard let id = body["id"] as? String, highlights.contains(where: { $0.id == id }),
                       let x = body["x"] as? Double, x.isFinite,
@@ -381,6 +424,21 @@ struct ReaderWebView: UIViewRepresentable {
             default:
                 break
             }
+        }
+
+        func resetEditing() {
+            if controls.hasSelection { controls.hasSelection = false }
+            if controls.showingEditMenu { controls.showingEditMenu = false }
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, willPresentMenuFor configuration: UIEditMenuConfiguration,
+                                 animator: any UIEditMenuInteractionAnimating) {
+            controls.showingEditMenu = true
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
+                                 animator: any UIEditMenuInteractionAnimating) {
+            controls.showingEditMenu = false
         }
 
         func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,

@@ -67,11 +67,21 @@ enum ReaderLevel: String {
     }
 }
 
-@MainActor
+@Observable @MainActor
 final class ReaderControls {
-    weak var webView: WKWebView?
-    var articleID: String?
-    var originalURL: URL?
+    @ObservationIgnored weak var webView: WKWebView?
+    @ObservationIgnored var articleID: String?
+    @ObservationIgnored var originalURL: URL?
+    var hasSelection = false
+    var showingEditMenu = false
+
+    var allowsNavigation: Bool { !hasSelection && !showingEditMenu }
+
+    func forwardEscape(_ key: UIKeyboardHIDUsage, modifiers: UIKeyModifierFlags, back: () -> Bool) -> Bool {
+        guard key == .keyboardEscape, modifiers.intersection([.command, .control, .alternate, .shift]).isEmpty,
+              allowsNavigation else { return false }
+        return back()
+    }
 
     func page(forward: Bool, next: () -> Void) {
         guard let scroll = webView?.scrollView else { return }
