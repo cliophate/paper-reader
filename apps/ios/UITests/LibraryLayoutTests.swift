@@ -144,7 +144,8 @@ final class LibraryLayoutTests: XCTestCase {
             let copy = app.descendants(matching: .any).matching(NSPredicate(
                 format: "label == %@ OR identifier == %@", "Copy", "com.apple.UIKit.activity.CopyToPasteboard"
             )).firstMatch
-            XCTAssertTrue(copy.waitForExistence(timeout: 15), app.debugDescription)
+            // The share sheet can take well over 15 seconds to expose its actions on a cold simulator.
+            XCTAssertTrue(copy.waitForExistence(timeout: 60), app.debugDescription)
             let close = app.buttons.matching(NSPredicate(format: "label == %@", "Close")).firstMatch
             if close.isHittable { close.tap() } else { copy.tap() }
             XCTAssertTrue(copy.waitForNonExistence(timeout: 15))
