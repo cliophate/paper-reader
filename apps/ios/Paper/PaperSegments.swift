@@ -1,0 +1,45 @@
+import SwiftUI
+import UIKit
+
+// The system appearance proxy can't distinguish Paper's Dark and Black themes.
+struct PaperSegments<Value: Equatable>: UIViewRepresentable {
+    @Environment(\.paperTheme) private var theme
+    @Binding var selection: Value
+    let values: [Value]
+    let title: KeyPath<Value, String>
+    let label: String
+    var identifier: String?
+
+    func makeUIView(context: Context) -> UISegmentedControl {
+        let control = UISegmentedControl(items: values.map { $0[keyPath: title] })
+        control.accessibilityLabel = label
+        control.accessibilityIdentifier = identifier
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        control.addTarget(context.coordinator, action: #selector(Coordinator.selectSegment(_:)), for: .valueChanged)
+        return control
+    }
+
+    func updateUIView(_ control: UISegmentedControl, context: Context) {
+        context.coordinator.picker = self
+        control.selectedSegmentIndex = values.firstIndex(of: selection) ?? UISegmentedControl.noSegment
+        control.selectedSegmentTintColor = UIColor(theme.selected)
+        control.setTitleTextAttributes([
+            .foregroundColor: UIColor(theme.signal),
+            .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+        ], for: .selected)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var picker: PaperSegments
+
+        init(_ picker: PaperSegments) { self.picker = picker }
+
+        @objc func selectSegment(_ control: UISegmentedControl) {
+            let index = control.selectedSegmentIndex
+            if picker.values.indices.contains(index) { picker.selection = picker.values[index] }
+        }
+    }
+}

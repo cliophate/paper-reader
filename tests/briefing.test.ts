@@ -117,7 +117,7 @@ describe('briefing news layout', () => {
     const document = new JSDOM(email.html).window.document
     const section = document.querySelector('section')!
     expect(section.querySelectorAll('td[aria-hidden="true"]')).toHaveLength(2)
-    expect(section.querySelector('td[aria-hidden="true"]')?.outerHTML).toContain('color:#a43b31')
+    expect(section.querySelector('td[aria-hidden="true"]')?.outerHTML).toContain('color:#fe852e')
     expect(section.textContent).toContain('Bring water & sunscreen.')
     expect(section.textContent).not.toContain(story.summary)
     for (const [label, url] of [['Based on 1 source', source.url], ['1 background source', background.url]]) {

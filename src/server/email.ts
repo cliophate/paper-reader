@@ -46,16 +46,16 @@ export function renderBriefing(input: RenderInput): { subject: string; html: str
     const imageHtml = image ? `<img src="${escapeHtml(image)}" alt="" width="680" style="display:block;width:100%;height:auto;max-height:440px;object-fit:cover;border-radius:12px;margin:0 0 18px">` : ''
     return `
       <section style="margin:0 0 ${lead ? '46px' : '34px'}">
-        ${lead ? '<p style="font-size:11px;font-weight:800;letter-spacing:.15em;text-transform:uppercase;margin:0 0 10px;color:#77766f">Lead story</p>' : ''}
+        ${lead ? '<p style="font-size:11px;font-weight:800;letter-spacing:.15em;text-transform:uppercase;margin:0 0 10px;color:#616161">Lead story</p>' : ''}
         ${lead ? imageHtml : ''}
-        <h2 class="${lead ? 'paper-lead-title' : 'paper-brief-title'}" style="font-size:${lead ? '32px' : '23px'};line-height:${lead ? '1.08' : '1.2'};letter-spacing:-0.025em;margin:0 0 12px;color:#171714">${escapeHtml(emailText(topic.headline))}</h2>
+        <h2 class="${lead ? 'paper-lead-title' : 'paper-brief-title'}" style="font-size:${lead ? '32px' : '23px'};line-height:${lead ? '1.08' : '1.2'};letter-spacing:-0.025em;margin:0 0 12px;color:#2d2d2d">${escapeHtml(emailText(topic.headline))}</h2>
         ${lead ? '' : imageHtml}
-        ${bullets.length ? bulletTable(bullets) : `<p style="font-size:${lead ? '18px' : '16px'};line-height:1.58;margin:0 0 18px;color:#4d4c47">${escapeHtml(emailText(topic.summary))}</p>`}
-        <p style="font-size:13px;color:#55544e;margin:0 0 10px">${sources.length ? `<a href="#${sourceId}" style="color:#55544e">${sourceLabel}</a>` : sourceLabel}</p>
-        ${sources.length ? `<div id="${sourceId}" style="border-left:2px solid #deddd7;padding-left:15px">${sources.map(sourceLink).join('')}</div>` : ''}
-        ${backgroundLabel ? `<p style="font-size:13px;color:#55544e;margin:12px 0 10px">${background.length ? `<a href="#${sourceId}-background" style="color:#55544e">${backgroundLabel}</a>` : backgroundLabel}</p>` : ''}
-        ${background.length ? `<div id="${sourceId}-background" style="border-left:2px solid #deddd7;padding-left:15px">${background.map(sourceLink).join('')}</div>` : ''}
-        ${collectionUrl ? `<p><a href="${escapeHtml(collectionUrl)}" style="color:#55544e">Follow this story in Pulse</a></p>` : ''}
+        ${bullets.length ? bulletTable(bullets) : `<p style="font-size:${lead ? '18px' : '16px'};line-height:1.58;margin:0 0 18px;color:#2d2d2d">${escapeHtml(emailText(topic.summary))}</p>`}
+        <p style="font-size:13px;color:#616161;margin:0 0 10px">${sources.length ? `<a href="#${sourceId}" style="color:#9e4709">${sourceLabel}</a>` : sourceLabel}</p>
+        ${sources.length ? `<div id="${sourceId}" style="border-left:2px solid #e1dcd7;padding-left:15px">${sources.map(sourceLink).join('')}</div>` : ''}
+        ${backgroundLabel ? `<p style="font-size:13px;color:#616161;margin:12px 0 10px">${background.length ? `<a href="#${sourceId}-background" style="color:#9e4709">${backgroundLabel}</a>` : backgroundLabel}</p>` : ''}
+        ${background.length ? `<div id="${sourceId}-background" style="border-left:2px solid #e1dcd7;padding-left:15px">${background.map(sourceLink).join('')}</div>` : ''}
+        ${collectionUrl ? `<p><a href="${escapeHtml(collectionUrl)}" style="color:#9e4709">Follow this story in Pulse</a></p>` : ''}
       </section>`
   }).join('')
 
@@ -64,9 +64,9 @@ export function renderBriefing(input: RenderInput): { subject: string; html: str
     if (!entry) return ''
     return `
       <section style="margin:0 0 28px">
-        <p style="font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin:0 0 7px;color:#77766f">${escapeHtml(emailText(entry.feedTitle))}</p>
-        <h3 style="font-size:21px;line-height:1.25;letter-spacing:-0.015em;margin:0 0 8px"><a href="${escapeHtml(entry.url)}" style="color:#171714;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px">${escapeHtml(emailText(entry.title))}</a></h3>
-        <p style="font-size:16px;line-height:1.55;margin:0;color:#55544e">${escapeHtml(emailText(item.summary || item.reason))}</p>
+        <p style="font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin:0 0 7px;color:#616161">${escapeHtml(emailText(entry.feedTitle))}</p>
+        <h3 style="font-size:21px;line-height:1.25;letter-spacing:-0.015em;margin:0 0 8px"><a href="${escapeHtml(entry.url)}" style="color:#9e4709;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px">${escapeHtml(emailText(entry.title))}</a></h3>
+        <p style="font-size:16px;line-height:1.55;margin:0;color:#616161">${escapeHtml(emailText(item.summary || item.reason))}</p>
       </section>`
   }).join('')
 
@@ -76,13 +76,13 @@ export function renderBriefing(input: RenderInput): { subject: string; html: str
     const imageEntry = item.imageEntryId ? input.entries.get(item.imageEntryId) : entry
     const image = safeImageUrl(imageEntry?.thumbnailUrl || '')
     const copy = socialCopy(entry, item.summary)
-    return `<section style="border:1px solid #deddd7;border-radius:14px;overflow:hidden;margin:0 0 18px;background:#fff">
-      ${image ? `<a href="${escapeHtml(entry.url)}"><img src="${escapeHtml(image)}" alt="" width="680" style="display:block;width:100%;height:auto;max-height:560px;object-fit:contain;background:#171714"></a>` : ''}
+    return `<section style="border:1px solid #e1dcd7;border-radius:14px;overflow:hidden;margin:0 0 18px;background:#fffaf5">
+      ${image ? `<a href="${escapeHtml(entry.url)}"><img src="${escapeHtml(image)}" alt="" width="680" style="display:block;width:100%;height:auto;max-height:560px;object-fit:contain;background:#2d2d2d"></a>` : ''}
       <div style="padding:${image ? '17px 19px 19px' : '19px'}">
-        <p style="font-size:11px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin:0 0 8px;color:#77766f">${escapeHtml(socialLabel(entry))}</p>
-        <p style="font-size:15px;font-weight:750;line-height:1.35;margin:0 0 9px;color:#171714">${escapeHtml(socialAuthor(entry))}</p>
-        <p style="font-size:16px;line-height:1.48;margin:0 0 12px;color:#4d4c47">${escapeHtml(copy)}</p>
-        <a href="${escapeHtml(entry.url)}" style="font-size:13px;font-weight:700;color:#171714;text-decoration:underline;text-underline-offset:3px">View ${escapeHtml(socialLabel(entry).toLowerCase())}</a>
+        <p style="font-size:11px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin:0 0 8px;color:#616161">${escapeHtml(socialLabel(entry))}</p>
+        <p style="font-size:15px;font-weight:750;line-height:1.35;margin:0 0 9px;color:#2d2d2d">${escapeHtml(socialAuthor(entry))}</p>
+        <p style="font-size:16px;line-height:1.48;margin:0 0 12px;color:#2d2d2d">${escapeHtml(copy)}</p>
+        <a href="${escapeHtml(entry.url)}" style="font-size:13px;font-weight:700;color:#9e4709;text-decoration:underline;text-underline-offset:3px">View ${escapeHtml(socialLabel(entry).toLowerCase())}</a>
       </div>
     </section>`
   }).join('')
@@ -103,23 +103,23 @@ export function renderBriefing(input: RenderInput): { subject: string; html: str
       .paper-brief-title { font-size: 22px !important; }
     }
   </style>
-</head><body style="margin:0;background:#ecebe7;color:#171714;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif">
+</head><body style="margin:0;background:#f5f0eb;color:#2d2d2d;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif">
   <div style="display:none;max-height:0;overflow:hidden">Your ${input.kind} reading from Paper.</div>
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ecebe7"><tr><td class="paper-shell" style="padding:30px 10px">
-    <table class="paper-card" role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:760px;margin:0 auto;background:#fbfaf7;border:1px solid #deddd7;border-radius:22px"><tr><td class="paper-body" style="padding:44px 36px 40px">
-      <div class="paper-header" style="border-top:3px solid #171714;padding-top:24px;margin-bottom:38px">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f0eb"><tr><td class="paper-shell" style="padding:30px 10px">
+    <table class="paper-card" role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:760px;margin:0 auto;background:#faf5f0;border:1px solid #e1dcd7;border-radius:22px"><tr><td class="paper-body" style="padding:44px 36px 40px">
+      <div class="paper-header" style="border-top:3px solid #fe852e;padding-top:24px;margin-bottom:38px">
         <p style="font-size:13px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;margin:0 0 9px">Paper · ${input.kind} edition</p>
         <h1 class="paper-title" style="font-size:37px;line-height:1.05;letter-spacing:-0.04em;margin:0 0 10px">What happened</h1>
-        <p style="font-size:14px;color:#77766f;margin:0">${escapeHtml(date)}</p>
+        <p style="font-size:14px;color:#616161;margin:0">${escapeHtml(date)}</p>
       </div>
-      ${empty ? '<p style="font-size:18px;line-height:1.6;color:#55544e">Nothing cleared the bar for this briefing.</p>' : ''}
-      ${input.selection.intro ? `<p class="paper-intro" style="font-size:19px;line-height:1.6;color:#3f3e39;margin:-8px 0 38px">${escapeHtml(emailText(input.selection.intro))}</p>` : ''}
-      ${newsHtml ? `<p style="font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;border-bottom:1px solid #deddd7;padding-bottom:10px;margin:0 0 26px">The briefing</p>${newsHtml}` : ''}
-      ${writersHtml ? `<p style="font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;border-bottom:1px solid #deddd7;padding-bottom:10px;margin:38px 0 24px">Worth noticing</p>${writersHtml}` : ''}
-      ${socialHtml ? `<p style="font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;border-bottom:1px solid #deddd7;padding-bottom:10px;margin:38px 0 20px">Seen in the feeds</p>${socialHtml}` : ''}
-      <div style="border-top:1px solid #deddd7;margin-top:42px;padding-top:30px;text-align:center">
-        <a href="${escapeHtml(input.confirmUrl)}" style="display:inline-block;background:#171714;color:#fff;text-decoration:none;font-size:15px;font-weight:700;padding:14px 20px;border-radius:9px">I'm caught up. Mark this briefing read.</a>
-        <p style="font-size:12px;line-height:1.5;color:#87867f;margin:14px 0 0">You will confirm before Paper changes anything.</p>
+      ${empty ? '<p style="font-size:18px;line-height:1.6;color:#616161">Nothing cleared the bar for this briefing.</p>' : ''}
+      ${input.selection.intro ? `<p class="paper-intro" style="font-size:19px;line-height:1.6;color:#2d2d2d;margin:-8px 0 38px">${escapeHtml(emailText(input.selection.intro))}</p>` : ''}
+      ${newsHtml ? `<p style="font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;border-bottom:1px solid #e1dcd7;padding-bottom:10px;margin:0 0 26px">The briefing</p>${newsHtml}` : ''}
+      ${writersHtml ? `<p style="font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;border-bottom:1px solid #e1dcd7;padding-bottom:10px;margin:38px 0 24px">Worth noticing</p>${writersHtml}` : ''}
+      ${socialHtml ? `<p style="font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;border-bottom:1px solid #e1dcd7;padding-bottom:10px;margin:38px 0 20px">Seen in the feeds</p>${socialHtml}` : ''}
+      <div style="border-top:1px solid #e1dcd7;margin-top:42px;padding-top:30px;text-align:center">
+        <a href="${escapeHtml(input.confirmUrl)}" style="display:inline-block;background:#fe852e;color:#2d2d2d;text-decoration:none;font-size:15px;font-weight:700;padding:14px 20px;border-radius:9px">I'm caught up. Mark this briefing read.</a>
+        <p style="font-size:12px;line-height:1.5;color:#616161;margin:14px 0 0">You will confirm before Paper changes anything.</p>
       </div>
     </td></tr></table>
   </td></tr></table>
@@ -150,12 +150,12 @@ export function renderBriefing(input: RenderInput): { subject: string; html: str
 
 function bulletTable(bullets: string[]): string {
   return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 12px">${bullets.map(line => `
-    <tr><td aria-hidden="true" valign="top" width="16" style="color:#a43b31;font-size:9px;line-height:24px">&#9632;</td>
-    <td valign="top" style="color:#4d4c47;font-size:16px;line-height:24px;padding:0 0 6px">${escapeHtml(emailText(line))}</td></tr>`).join('')}</table>`
+    <tr><td aria-hidden="true" valign="top" width="16" style="color:#fe852e;font-size:9px;line-height:24px">&#9632;</td>
+    <td valign="top" style="color:#2d2d2d;font-size:16px;line-height:24px;padding:0 0 6px">${escapeHtml(emailText(line))}</td></tr>`).join('')}</table>`
 }
 
 function sourceLink(entry: Entry): string {
-  return `<p style="font-size:15px;line-height:1.4;margin:0 0 9px"><a href="${escapeHtml(entry.url)}" style="color:#171714;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px">${escapeHtml(emailText(entry.title))}</a> <span style="color:#8a8982">${escapeHtml(emailText(entry.feedTitle))}</span></p>`
+  return `<p style="font-size:15px;line-height:1.4;margin:0 0 9px"><a href="${escapeHtml(entry.url)}" style="color:#9e4709;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px">${escapeHtml(emailText(entry.title))}</a> <span style="color:#616161">${escapeHtml(emailText(entry.feedTitle))}</span></p>`
 }
 
 export function safeImageUrl(value: string): string {

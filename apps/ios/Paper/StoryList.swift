@@ -18,7 +18,8 @@ struct StoryList: View {
         List(selection: $stories.selection) {
             ForEach(stories.entries) { entry in
                 NavigationLink(value: entry.id) {
-                    StoryRow(entry: entry, icon: api.server.iconURL(icons[entry.feedId]))
+                    StoryRow(entry: entry, icon: api.server.iconURL(icons[entry.feedId]),
+                             selected: stories.selection == entry.id)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
                 }
@@ -37,7 +38,8 @@ struct StoryList: View {
                     Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.slash" : "star") {
                         Task { await update(entry, operation: entry.starred ? .unstar : .star) }
                     }
-                    .tint(theme.starAction)
+                    .tint(theme.accent)
+                    .foregroundStyle(theme.accentInk)
                     .disabled(stories.updating.contains(entry.id))
                 }
             }
@@ -165,7 +167,7 @@ struct StoryList: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(theme.signal, in: .capsule)
+            .background(theme.accent, in: .capsule)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -194,7 +196,7 @@ struct StoryList: View {
     private func rowBackground(selected: Bool) -> some View {
         (selected ? theme.selected : theme.panel)
             .overlay(alignment: .leading) {
-                if selected { Rectangle().fill(theme.ink).frame(width: 3) }
+                if selected { Rectangle().fill(theme.accent).frame(width: 3) }
             }
     }
 
@@ -486,6 +488,7 @@ private struct StoryRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let entry: Entry
     let icon: URL?
+    let selected: Bool
 
     private var age: String {
         let minutes = Int(max(0, Date.now.timeIntervalSince(entry.date)) / 60)
@@ -514,7 +517,7 @@ private struct StoryRow: View {
                     if !entry.read {
                         Image(systemName: "circle.fill")
                             .resizable()
-                            .foregroundStyle(theme.signal)
+                            .foregroundStyle(theme.accent)
                             .frame(width: 7, height: 7)
                     }
                     FeedMark(title: entry.feedTitle, url: entry.feedUrl, icon: icon)
@@ -531,8 +534,8 @@ private struct StoryRow: View {
             .foregroundStyle(theme.muted)
 
             Text(entry.headline)
-                .font(.inter(15, entry.read ? .regular : .bold, relativeTo: .headline))
-                .foregroundStyle(entry.read ? theme.muted : theme.ink)
+                .font(.inter(15, selected ? .semibold : (entry.read ? .regular : .bold), relativeTo: .headline))
+                .foregroundStyle(selected ? theme.signal : (entry.read ? theme.muted : theme.ink))
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
 
             if !entry.excerpt.isEmpty {

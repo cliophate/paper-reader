@@ -148,13 +148,32 @@ final class PaperTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectedLabelContrast() {
+        func luminance(_ color: Color) -> CGFloat {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, alpha: CGFloat = 0
+            XCTAssertTrue(UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &alpha))
+            func linear(_ channel: CGFloat) -> CGFloat {
+                channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+
+        for theme in [PaperTheme.light, .dark, .black] {
+            let text = luminance(theme.signal)
+            let background = luminance(theme.selected)
+            let ratio = (max(text, background) + 0.05) / (min(text, background) + 0.05)
+            XCTAssertGreaterThanOrEqual(ratio, 4.5)
+        }
+    }
+
+    @MainActor
     func testReaderContentPolicyAndThemeVariables() throws {
         struct Item: Decodable { let entry: Article }
         let article: Item = try fixture("article-harbor")
         for (theme, paper, ink) in [
-            (PaperTheme.light, "#ffffff", "#191918"),
-            (.dark, "#232321", "#f1f0eb"),
-            (.black, "#000000", "#f1f0eb")
+            (PaperTheme.light, "#fffaf5", "#2d2d2d"),
+            (.dark, "#202020", "#f0f0eb"),
+            (.black, "#000000", "#f0f0eb")
         ] {
             let html = ReaderTemplate.render(article.entry, theme: theme)
             XCTAssertTrue(html.contains("http-equiv=\"Content-Security-Policy\""))
@@ -165,6 +184,9 @@ final class PaperTests: XCTestCase {
             XCTAssertTrue(html.contains("form-action 'none'"))
             XCTAssertTrue(html.contains("--paper: \(paper);"))
             XCTAssertTrue(html.contains("--ink: \(ink);"))
+            XCTAssertTrue(html.contains("--accent: #fe852e;"))
+            XCTAssertTrue(html.contains("--accent-ink: #2d2d2d;"))
+            XCTAssertTrue(html.contains("--signal: \(theme.isDark ? "#fe852e" : "#9e4709");"))
             XCTAssertTrue(html.contains("--highlight-fill: \(theme.isDark ? "#4a3717" : "#edd182");"))
             XCTAssertTrue(html.contains("--highlight-ink: \(theme.isDark ? "#f5ebd1" : "#232019");"))
         }

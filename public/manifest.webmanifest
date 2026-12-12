@@ -11,8 +11,8 @@
     "params": { "url": "url", "text": "text", "title": "title" }
   },
   "display": "standalone",
-  "background_color": "#1D1D1B",
-  "theme_color": "#1D1D1B",
+  "background_color": "#1c1c1c",
+  "theme_color": "#1c1c1c",
   "icons": [
     {
       "src": "/icons/icon-192.png",

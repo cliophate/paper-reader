@@ -27,6 +27,9 @@ enum ReaderTemplate {
                 "--scheme": theme.isDark ? "dark" : "light",
                 "--paper": hex(theme.readerBackground),
                 "--ink": hex(theme.ink),
+                "--accent": hex(theme.accent),
+                "--accent-ink": hex(theme.accentInk),
+                "--signal": hex(theme.signal),
                 "--muted": hex(theme.muted),
                 "--soft": hex(theme.soft),
                 "--rule": hex(theme.line),
@@ -92,6 +95,7 @@ enum ReaderTemplate {
             }
             html { background: var(--paper); color: var(--ink); }
             body { margin: 0; }
+            ::selection { background: var(--accent); color: var(--accent-ink); }
             main {
               \(declarations(style.main))
               margin-inline: auto;
@@ -125,7 +129,7 @@ enum ReaderTemplate {
             article :is(h1, h2) { font-size: 1.25em; }
             article h3 { font-size: 1.1em; }
             article :is(h4, h5, h6) { font-size: 1em; }
-            a { color: inherit; text-underline-offset: .15em; }
+            a { color: var(--signal); text-underline-offset: .15em; }
             figure, blockquote { margin-inline: 0; }
             blockquote { border-inline-start: 2px solid var(--rule); padding-inline-start: 1em; color: var(--muted); }
             figcaption { font-size: .82em; color: var(--muted); }

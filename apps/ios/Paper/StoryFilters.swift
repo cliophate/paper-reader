@@ -24,11 +24,8 @@ struct StoryFilters: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Picker("Show articles", selection: $readFilter) {
-                    ForEach(ReadFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("story-filter")
+                PaperSegments(selection: $readFilter, values: ReadFilter.allCases, title: \.rawValue,
+                              label: "Show articles", identifier: "story-filter")
                 Menu {
                     Button("Mark all as read", systemImage: "checkmark.circle") {
                         Task { await markRead() }

@@ -121,7 +121,7 @@ private struct PaperRoot: View {
         }
         .environment(\.paperTheme, theme)
         .preferredColorScheme(appearance.preferredColorScheme)
-        .tint(theme.ink)
+        .tint(theme.signal)
     }
 
     private var signIn: some View {
@@ -164,6 +164,7 @@ private struct PaperRoot: View {
                         Text("Reconnect").foregroundStyle(theme.accentInk)
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(theme.accent)
                     disconnectButton
                         .buttonStyle(.bordered)
                         .tint(theme.signal)
@@ -172,6 +173,7 @@ private struct PaperRoot: View {
                         Text("Connect").foregroundStyle(theme.accentInk)
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(theme.accent)
                 }
             }
             .font(.inter(16, .semibold))
