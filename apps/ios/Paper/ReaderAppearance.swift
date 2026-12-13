@@ -2,56 +2,50 @@ import SwiftUI
 
 struct ReaderAppearance: View {
     @Environment(\.paperTheme) private var theme
+    @State private var contentHeight: CGFloat?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("appearance") private var appearance: Appearance = .system
     @AppStorage("readerTextSize") private var textSize = 19
 
+    let compactSheet: Bool
     let settings: ReadingSettings
     let api: PaperAPI
     let onExpired: @MainActor () -> Void
-    let move: (Int) -> Void
-    @FocusState private var panelFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Appearance")
-                    .font(.inter(17, .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Done") { dismiss() }
-                    .frame(minHeight: 44)
-                    .tint(theme.signal)
+            if compactSheet {
+                HStack {
+                    Text("Appearance")
+                        .font(.inter(17, .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .frame(minHeight: 44)
+                        .tint(theme.signal)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 6)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 6)
-            ScrollView { controls }
-                .scrollBounceBehavior(.basedOnSize)
+            ScrollView {
+                controls
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .frame(idealHeight: contentHeight)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(idealWidth: 400, maxWidth: 400, idealHeight: 680, maxHeight: 680)
+        .frame(idealWidth: 400, maxWidth: 400)
         .background(theme.panel)
         .foregroundStyle(theme.ink)
         .font(.inter(15))
-        .focusable()
-        .focusEffectDisabled()
-        .focused($panelFocused)
-        .onAppear { panelFocused = true }
-        .onKeyPress("j") {
-            move(1)
-            return .handled
-        }
-        .onKeyPress("k") {
-            move(-1)
-            return .handled
-        }
     }
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 20) {
             segmented("Theme") {
                 PaperSegments(selection: $appearance, values: [.light, .dark, .black, .system],
-                              title: \.rawValue, label: "Theme")
+                              title: \.rawValue, label: "Theme", identifier: "reader-theme")
             }
 
             segmented("Column") {

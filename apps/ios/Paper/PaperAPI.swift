@@ -160,17 +160,20 @@ struct Entry: Codable, Identifiable, Equatable {
     let feedUrl: String
     let title: String
     let displayTitle: String?
-    let excerpt: String
+    var excerpt: String
     let timestamp: Int64
     var read: Bool
     var starred: Bool
-    let readingMinutes: Int
+    var readingMinutes: Int
+    var kind: String? = nil
     var linkNumber: Int64? = nil
     var stateRevision: Int64? = nil
     var modifiedAtMs: Int64? = nil
     var labels: [Article.Label]? = nil
     var url: String? = nil
     var searchSnapshot: String? = nil
+    var readingPosition: Double? = nil
+    var lastReadAt: String? = nil
 
     var originalURL: URL? { url.flatMap { URL(string: $0, encodingInvalidCharacters: false)?.readerLink } }
 
@@ -184,12 +187,13 @@ struct Article: Codable {
         var id: Int? = nil
     }
 
-    let summary: Entry
+    var summary: Entry
     let author: String
     let url: String
     let contentHtml: String
     let fullText: Bool
-    let labels: [Label]
+    var labels: [Label]
+    let feedBody: FullArticle?
 
     var originalURL: URL? { URL(string: url, encodingInvalidCharacters: false)?.readerLink }
 
@@ -201,14 +205,17 @@ struct Article: Codable {
         contentHtml = try fields.decode(String.self, forKey: .contentHtml)
         fullText = try fields.decodeIfPresent(Bool.self, forKey: .fullText) ?? false
         labels = try fields.decodeIfPresent([Label].self, forKey: .labels) ?? []
+        feedBody = try fields.decodeIfPresent(FullArticle.self, forKey: .feedBody)
     }
 
-    init(summary: Entry, author: String, url: String, contentHtml: String, fullText: Bool, labels: [Label]) {
+    init(summary: Entry, author: String, url: String, contentHtml: String, fullText: Bool,
+         labels: [Label], feedBody: FullArticle? = nil) {
         self.summary = summary
         self.author = author
         self.url = url
         self.contentHtml = contentHtml
         self.fullText = fullText
+        self.feedBody = feedBody
         self.labels = labels
     }
 
@@ -219,11 +226,12 @@ struct Article: Codable {
         try fields.encode(url, forKey: .url)
         try fields.encode(contentHtml, forKey: .contentHtml)
         try fields.encode(fullText, forKey: .fullText)
+        try fields.encodeIfPresent(feedBody, forKey: .feedBody)
         try fields.encode(labels, forKey: .labels)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case author, url, contentHtml, fullText, labels
+        case author, url, contentHtml, fullText, labels, feedBody
     }
 }
 
@@ -466,6 +474,29 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             // A retry can follow a delete whose response was lost.
             return
         }
+    }
+
+    func saveReading(_ items: [ReadingEdit]) async throws -> [ReadingReceipt] {
+        struct Batch: Encodable { let items: [ReadingEdit] }
+        struct Response: Decodable { let results: [ReadingReceipt] }
+        let response: Response = try await post("/api/reading/batch", body: Batch(items: items))
+        guard response.results.map(\.id) == items.map(\.id) else { throw PaperError.invalidResponse }
+        return response.results
+    }
+
+    func fullArticle(_ article: Article, refresh: Bool) async throws -> Article {
+        struct Request: Encodable {
+            let url: String
+            let refresh: Bool
+            let entryId: String
+        }
+        guard article.supportsFullText else { throw PaperError.invalidResponse }
+        let request = Request(url: article.url, refresh: refresh, entryId: article.summary.id)
+        let full: FullArticle = try await post("/api/fulltext", body: request)
+        guard !full.contentHtml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw PaperError.invalidResponse
+        }
+        return article.replacingContent(with: full)
     }
 
     func article(_ id: String) async throws -> Article {

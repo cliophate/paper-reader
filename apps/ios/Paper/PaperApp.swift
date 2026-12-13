@@ -204,14 +204,23 @@ private struct PaperRoot: View {
         defer { isWorking = false }
         do {
             #if DEBUG && targetEnvironment(simulator)
+            let startTestSession = ProcessInfo.processInfo.arguments.contains("--start-test-session")
             if PaperAPI.simulatorFixtures != nil,
-               ProcessInfo.processInfo.arguments.contains("--clear-test-session") {
+               startTestSession || ProcessInfo.processInfo.arguments.contains("--clear-test-session") {
                 try SessionKeychain.remove()
+                UserDefaults.standard.removeObject(forKey: "storyReadFilter")
+                UserDefaults.standard.removeObject(forKey: "readerPortraitLevel")
+                UserDefaults.standard.removeObject(forKey: "readerLandscapeLevel")
                 UserDefaults.standard.removeObject(forKey: "readerTextSize")
                 UserDefaults.standard.removeObject(forKey: "offlineArticleCap")
                 if let directory = HighlightStore.simulatorQueueDirectory,
                    FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
                     try FileManager.default.removeItem(at: directory)
+                }
+                if startTestSession {
+                    let server = try PaperServer("https://paper.example.org")
+                    try SessionKeychain.save(.init(server: server.url, token: nil))
+                    UserDefaults.standard.set(ReadFilter.all.rawValue, forKey: "storyReadFilter")
                 }
             }
             #endif

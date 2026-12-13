@@ -56,7 +56,7 @@ final class OfflineLibrary {
     @ObservationIgnored private var paused = false
     @ObservationIgnored private var cleared = false
 
-    private enum Wake: Sendable { case reconnected, edited, retry, timer }
+    private enum Wake: Sendable { case reconnected, edited, retry, timer, progress }
 
     convenience init(api: PaperAPI) {
         self.init(directory: OfflineStore.directory(for: api))
@@ -173,6 +173,28 @@ final class OfflineLibrary {
 
     func article(_ id: String) async throws -> Article? { try await store.article(id) }
 
+    func readingPosition(_ entry: Entry, article: Entry) async -> Double {
+        (try? await store.readingPosition(entry, article: article)) ?? entry.readingPosition ?? article.readingPosition ?? 0
+    }
+
+    func savePosition(_ value: Double, for id: String) async {
+        do {
+            try await store.savePosition(value, for: id)
+            events?.yield(.progress)
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    func learnedFullText(for feedID: String) async -> Bool {
+        (try? await store.learnedFullText(for: feedID)) == true
+    }
+
+    func recordManualFullText(_ entry: Entry) async {
+        do { try await store.recordManualFullText(entry) }
+        catch { issue = error.localizedDescription }
+    }
+
     func recordOpened(_ article: Article) async {
         guard supported == true, !paused else { return }
         do {
@@ -246,7 +268,10 @@ final class OfflineLibrary {
             }
         }
 
+        continuation.yield(.progress)
         continuation.yield(.edited)
+        var progressRetry: Task<Void, Never>?
+        defer { progressRetry?.cancel() }
         for await event in stream {
             guard !Task.isCancelled else { return }
             var expedite = false
@@ -265,6 +290,21 @@ final class OfflineLibrary {
                 }
                 expedite = true
             }
+            if pathAvailable, !paused, event == .progress || event == .reconnected {
+                progressRetry?.cancel()
+                do {
+                    try await store.replayPositions(api)
+                } catch PaperError.expiredSignIn {
+                    if !Task.isCancelled { onExpired() }
+                    return
+                } catch {
+                    progressRetry = Task {
+                        do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                        continuation.yield(.progress)
+                    }
+                }
+            }
+            if case .progress = event { continue }
             if case .retry = event {
                 do { try await store.retryFailedEdits() }
                 catch { issue = error.localizedDescription }

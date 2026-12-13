@@ -4,12 +4,20 @@ import WebKit
 struct ReaderWebView: UIViewRepresentable {
     @Environment(\.paperTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let article: Article
     let offline: Bool
     let textSize: Int
     let font: ReaderFont
     let lineSpacing: Int
     let column: ReaderColumn
+    let position: Double
+    let store: OfflineLibrary
+    let selected: Bool
+    let next: Entry?
+    let onPull: (ReaderPull) -> Void
+    let advance: () -> Void
     let highlights: [ReaderHighlight]
     let addHighlight: (PassageAnchor) -> Void
     let removeHighlight: (String) -> Void
@@ -54,6 +62,7 @@ struct ReaderWebView: UIViewRepresentable {
         view.allowsLinkPreview = false
         view.scrollView.topEdgeEffect.style = .hard
         view.scrollView.bottomEdgeEffect.style = .hard
+        context.coordinator.pull.attach(to: view)
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.highlightSelection = { [weak view, weak coordinator = context.coordinator] in
@@ -69,6 +78,12 @@ struct ReaderWebView: UIViewRepresentable {
 
     func updateUIView(_ view: WKWebView, context: Context) {
         let coordinator = context.coordinator
+        coordinator.reduceMotion = reduceMotion
+        coordinator.pull.onPull = onPull
+        coordinator.pull.advance = advance
+        let footerChanged = selected && coordinator.next != next?.headline
+        if selected { coordinator.next = next?.headline }
+        coordinator.pull.enabled = selected && next != nil
         coordinator.openLink = openLink
         coordinator.onError = onError
         coordinator.addHighlight = addHighlight
@@ -88,16 +103,24 @@ struct ReaderWebView: UIViewRepresentable {
         view.scrollView.indicatorStyle = theme.isDark ? .white : .black
         let styleChanged = coordinator.style != style
         coordinator.style = style
+        coordinator.requestedArticle = article
         if coordinator.articleID != article.summary.id {
-            coordinator.articleID = article.summary.id
-            coordinator.render(ReaderTemplate.render(article, style: style, offline: offline), style: style, in: view)
+            coordinator.visit?.flush()
+            coordinator.visit = ReadingVisit(id: article.summary.id, position: position, store: store)
+            let html = ReaderTemplate.render(article, style: style, offline: offline, position: position, next: next?.headline)
+            coordinator.render(html, style: style, in: view)
         } else {
+            if footerChanged { coordinator.updateFooter(in: view) }
             if styleChanged { coordinator.updateStyle(in: view) }
-            if highlightsChanged { coordinator.paintHighlights(in: view) }
+            if !coordinator.updateBody(in: view), highlightsChanged { coordinator.paintHighlights(in: view) }
         }
+        if scenePhase != .active { coordinator.visit?.flush() }
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.pull.detach(from: view)
+        coordinator.visit?.flush()
+        coordinator.readyFallback?.cancel()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "readerHighlights",
                                                                             contentWorld: Coordinator.world)
     }
@@ -132,6 +155,7 @@ struct ReaderWebView: UIViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler,
                              WKScriptMessageHandler, @MainActor UIEditMenuInteractionDelegate {
         static let world = WKContentWorld.world(name: "Paper reader highlights")
@@ -144,13 +168,22 @@ struct ReaderWebView: UIViewRepresentable {
         weak var highlightMenu: UIEditMenuInteraction?
         var openLink: ((URL) -> Void)?
         var onError: (() -> Void)?
-        var articleID: String?
+        let pull = ReaderPullObserver()
+        var visit: ReadingVisit?
+        var articleID: String? { visit?.id }
+        var next: String?
+        var reduceMotion = false
+        private var cover: UIView?
         var style: ReaderTemplate.Style?
 
+        var readyFallback: Task<Void, Never>?
         private var finished = false
         private var tappedHighlight: String?
         private var paintID = UUID()
         private var renderedStyle: ReaderTemplate.Style?
+        var requestedArticle: Article?
+        private var renderedArticle: Article?
+        private var bodyUpdate = UUID()
         #if DEBUG && targetEnvironment(simulator)
         private var diagnosticID = UUID()
         #endif
@@ -160,11 +193,22 @@ struct ReaderWebView: UIViewRepresentable {
         private var navigation: WKNavigation?
 
         func render(_ html: String, style: ReaderTemplate.Style, in view: WKWebView) {
+            if documentURL != nil, cover == nil, let snapshot = view.snapshotView(afterScreenUpdates: false) {
+                snapshot.frame = view.bounds
+                snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                snapshot.accessibilityElementsHidden = true
+                view.addSubview(snapshot)
+                cover = snapshot
+            }
+            readyFallback?.cancel()
             finished = false
+            pull.hasSelection = false
+            pull.showingEditMenu = false
             tappedHighlight = nil
             (view as? SelectionWebView)?.hasPassageSelection = false
             highlightMenu?.dismissMenu()
             renderedStyle = style
+            renderedArticle = requestedArticle
             let url = URL(string: "\(ReaderTemplate.origin)/\(UUID().uuidString)")!
             document = Data(html.utf8)
             documentURL = url
@@ -188,10 +232,66 @@ struct ReaderWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard self.navigation === navigation else { return }
+            guard self.navigation === navigation, !finished else { return }
+            // WebKit can finish navigation before the reader restores its position.
+            // Only uncover here if the script fails to send its ready message.
+            readyFallback = Task { [weak self, weak webView] in
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                guard let webView else { return }
+                self?.ready(in: webView)
+            }
+        }
+
+        private func ready(in view: WKWebView) {
+            guard !finished else { return }
+            readyFallback?.cancel()
+            readyFallback = nil
             finished = true
-            updateStyle(in: webView)
-            paintHighlights(in: webView)
+            visit?.begin()
+            updateStyle(in: view)
+            if !updateBody(in: view) { paintHighlights(in: view) }
+            updateFooter(in: view)
+            guard let snapshot = cover else { return }
+            cover = nil
+            if reduceMotion {
+                snapshot.removeFromSuperview()
+            } else {
+                UIView.animate(withDuration: 0.16) { snapshot.alpha = 0 } completion: { _ in
+                    snapshot.removeFromSuperview()
+                }
+            }
+        }
+
+        // A feed/full switch keeps this document, the scroll view and the reading visit.
+        func updateBody(in view: WKWebView) -> Bool {
+            guard finished, let url = documentURL, let article = requestedArticle,
+                  renderedArticle?.fullText != article.fullText || renderedArticle?.content != article.content
+            else { return false }
+            renderedArticle = article
+            let request = UUID()
+            bodyUpdate = request
+            tappedHighlight = nil
+            highlightMenu?.dismissMenu()
+            view.callAsyncJavaScript(
+                "if (location.href === page) await paperAppearance.replaceBody(html, source, metadata);",
+                arguments: ["page": url.absoluteString, "html": ReaderTemplate.body(article),
+                            "source": ReaderTemplate.passageSource(article), "metadata": ReaderTemplate.metadata(article)],
+                in: nil, in: Self.world
+            ) { [weak self, weak view] result in
+                guard let self, let view, self.documentURL == url, self.bodyUpdate == request else { return }
+                if case .failure = result { self.onError?(); return }
+                self.paintHighlights(in: view)
+            }
+            return true
+        }
+
+        func updateFooter(in view: WKWebView) {
+            guard finished, let url = documentURL else { return }
+            view.callAsyncJavaScript(
+                "if (location.href === page) document.querySelector('main > footer').textContent = title;",
+                arguments: ["page": url.absoluteString, "title": next.map { "Next: " + $0 } ?? ""],
+                in: nil, in: Self.world, completionHandler: nil
+            )
         }
 
         func updateStyle(in view: WKWebView) {
@@ -255,8 +355,15 @@ struct ReaderWebView: UIViewRepresentable {
                   let view = message.webView as? SelectionWebView,
                   let body = message.body as? [String: Any] else { return }
             switch body["kind"] as? String {
+            case "ready":
+                ready(in: view)
+            case "position":
+                if let value = body["value"] as? Double, value.isFinite {
+                    visit?.scroll(to: value)
+                }
             case "selection":
                 view.hasPassageSelection = body["available"] as? Bool == true
+                pull.hasSelection = body["selected"] as? Bool == true
             case "tap":
                 guard let id = body["id"] as? String, highlights.contains(where: { $0.id == id }),
                       let x = body["x"] as? Double, x.isFinite,
@@ -272,6 +379,16 @@ struct ReaderWebView: UIViewRepresentable {
             default:
                 break
             }
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, willPresentMenuFor configuration: UIEditMenuConfiguration,
+                                 animator: any UIEditMenuInteractionAnimating) {
+            pull.showingEditMenu = true
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
+                                 animator: any UIEditMenuInteractionAnimating) {
+            pull.showingEditMenu = false
         }
 
         func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,

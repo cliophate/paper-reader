@@ -430,6 +430,11 @@ final class StoryListModel {
     var hasPrevious: Bool { selectedIndex.map { $0 > 0 } ?? false }
     var hasNext: Bool { selectedIndex.map { $0 + 1 < entries.count || hasMore } ?? false }
 
+    func neighbor(_ distance: Int) -> Entry? {
+        guard let index = selectedIndex, entries.indices.contains(index + distance) else { return nil }
+        return entries[index + distance]
+    }
+
     private var selectedIndex: Int? { entries.firstIndex { $0.id == selection } }
 
     func isCurrent(_ value: StoryFilter) -> Bool { filter == value }

@@ -3,12 +3,12 @@
     if (!root) return;
 
     const { anchorPassage, locatePassage, passageIndex, passageText } = globalThis.paperPassage;
-    const body = root.dataset.passageBody;
     const ranges = new Map();
     const bridge = window.webkit.messageHandlers.readerHighlights;
 
     function selectionAnchor() {
         const selection = getSelection();
+        const body = root.dataset.passageBody;
         if (!body || !selection?.rangeCount || selection.isCollapsed) return null;
         const projection = passageText(root);
         const position = projection.selection(selection.getRangeAt(0));
@@ -20,7 +20,8 @@
         const selection = getSelection();
         bridge.postMessage({
             kind: "selection",
-            available: Boolean(body && selection?.rangeCount && !selection.isCollapsed &&
+            selected: Boolean(selection?.rangeCount && !selection.isCollapsed),
+            available: Boolean(root.dataset.passageBody && selection?.rangeCount && !selection.isCollapsed &&
                 root.contains(selection.getRangeAt(0).commonAncestorContainer))
         });
     });
@@ -55,7 +56,7 @@
             const projection = passageText(root);
             const index = passageIndex(projection.text);
             for (const { id, anchor } of items) {
-                const position = locatePassage(index, body, anchor);
+                const position = locatePassage(index, root.dataset.passageBody, anchor);
                 const range = position && projection.range(position);
                 if (range) ranges.set(id, range);
             }

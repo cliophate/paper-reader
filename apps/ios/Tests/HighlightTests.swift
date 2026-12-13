@@ -15,6 +15,33 @@ final class HighlightTests: XCTestCase {
     }
 
     @MainActor
+    func testHeaderAndExcerptSelectionsBlockPullWithoutOfferingHighlight() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderHighlights", withExtension: "js"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        globalThis.paperPassage = {};
+        let changed, message;
+        const window = { webkit: { messageHandlers: { readerHighlights: { postMessage(value) { message = value; } } } } };
+        const selection = { rangeCount: 1, isCollapsed: false, getRangeAt: () => ({}) };
+        function getSelection() { return selection; }
+        let inside = false;
+        const document = {
+            querySelector() { return { dataset: { passageBody: "feed" }, contains: () => inside }; },
+            addEventListener(name, callback) { if (name === "selectionchange") changed = callback; }
+        };
+        """)
+        context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        XCTAssertEqual(context.evaluateScript("changed(); message.selected && !message.available")?.toBool(), true)
+        XCTAssertEqual(context.evaluateScript("inside = true; changed(); message.selected && message.available")?.toBool(), true)
+        XCTAssertEqual(context.evaluateScript("selection.isCollapsed = true; changed(); message.selected")?.toBool(), false)
+        // The fallback excerpt has no passage body, even when selected inside the article.
+        context.evaluateScript("document.querySelector = () => ({ dataset: {}, contains: () => true }); selection.isCollapsed = false")
+        context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        XCTAssertEqual(context.evaluateScript("changed(); message.selected && !message.available")?.toBool(), true)
+        XCTAssertNil(context.exception?.toString())
+    }
+
+    @MainActor
     func testNativeScriptUsesWebQuoteContextAndLeavesTiesUnmarked() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderPassage", withExtension: "js"))
         let context = try XCTUnwrap(JSContext())

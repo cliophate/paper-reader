@@ -177,6 +177,96 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(entry.starred)
     }
 
+    func testPendingReadingPositionsKeepTheLastTwoHundredDistinctArticles() throws {
+        var positions = ReadingPositions()
+        for index in 0..<200 { positions.save(0.1, for: String(index)) }
+        positions.save(0.9, for: "0")
+        positions = try JSONDecoder().decode(ReadingPositions.self, from: JSONEncoder().encode(positions))
+        positions.save(0.5, for: "new")
+        XCTAssertEqual(positions.pending.count, 200)
+        XCTAssertNil(positions.pending["1"])
+        XCTAssertEqual(positions.pending["0"]?.position, 0.9)
+        XCTAssertEqual(positions.pending["new"]?.position, 0.5)
+    }
+
+    func testOpeningAnOlderArticleKeepsItsProgressRevision() throws {
+        let page: EntryPage = try fixture("entries")
+        var story = try XCTUnwrap(page.items.first)
+        story.readingPosition = 0.6
+        story.lastReadAt = "2026-01-01"
+        var positions = ReadingPositions()
+        positions.merge((0..<200).map {
+            ReadingPosition(entryId: String($0), position: 0.1, updatedAt: "2026-02-01")
+        })
+        XCTAssertEqual(positions.open(story, article: story), 0.6)
+        XCTAssertEqual(positions.base(for: story.id), story.lastReadAt)
+    }
+
+    func testReadingEditsUseLastServerDateAndHandleRacingScroll() throws {
+        let page: EntryPage = try fixture("entries")
+        let story = try XCTUnwrap(page.items.first)
+        var positions = ReadingPositions()
+        positions.save(0.25, for: story.id)
+        let first = try XCTUnwrap(positions.pending[story.id])
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(first)) as? [String: Any]
+        XCTAssertTrue(json?["base"] is NSNull)
+        positions.save(0.4, for: story.id)
+        positions.reconcile(.init(id: story.id, status: .saved, position: 0.25, updatedAt: "2026-01-02"), sent: first)
+        let second = try XCTUnwrap(positions.pending[story.id])
+        XCTAssertEqual(second.base, "2026-01-02")
+        XCTAssertEqual(positions.open(story, article: story), 0.4)
+        positions.reconcile(.init(id: story.id, status: .conflict, position: 0.8, updatedAt: "2026-01-03"), sent: second)
+        XCTAssertNil(positions.pending[story.id])
+        XCTAssertEqual(positions.open(story, article: story), 0.8)
+        XCTAssertEqual(positions.open(page.items[1], article: page.items[1]), 0)
+    }
+
+    @MainActor
+    func testPullAdvancesOnceOnReleaseEvenIfWebKitAlreadyBouncedBack() {
+        var pull = ReaderPullGesture()
+        XCTAssertFalse(pull.update(.began, allowed: true, overscroll: -100))
+        XCTAssertFalse(pull.update(.changed, allowed: true, overscroll: 83))
+        XCTAssertEqual(pull.phase, .ready)
+        XCTAssertTrue(pull.update(.ended, allowed: true, overscroll: 0))
+        XCTAssertEqual(pull.phase, .idle)
+        XCTAssertFalse(pull.update(.ended, allowed: true, overscroll: 83))
+
+        // A fast pull may cross the threshold on the release sample.
+        XCTAssertFalse(pull.update(.began, allowed: true, overscroll: 0))
+        XCTAssertTrue(pull.update(.ended, allowed: true, overscroll: 64))
+    }
+
+    @MainActor
+    func testPullCanBeWithdrawnCancelledOrInterruptedBySelection() {
+        var pull = ReaderPullGesture()
+        XCTAssertFalse(pull.update(.began, allowed: true, overscroll: 80))
+        XCTAssertFalse(pull.update(.changed, allowed: true, overscroll: 25))
+        XCTAssertFalse(pull.update(.ended, allowed: true, overscroll: 20))
+        XCTAssertFalse(pull.update(.began, allowed: true, overscroll: 80))
+        XCTAssertFalse(pull.update(.cancelled, allowed: true, overscroll: 80))
+        XCTAssertFalse(pull.update(.began, allowed: true, overscroll: 0))
+        XCTAssertFalse(pull.update(.changed, allowed: false, overscroll: 80))
+        XCTAssertFalse(pull.update(.ended, allowed: true, overscroll: 80))
+        XCTAssertFalse(pull.update(.began, allowed: false, overscroll: 0))
+        XCTAssertFalse(pull.update(.ended, allowed: true, overscroll: 80))
+    }
+
+    @MainActor
+    func testLevelsAndEndOfArticle() throws {
+        XCTAssertEqual(ReaderLevel.article.visible(hasSelection: false), .doubleColumn)
+        XCTAssertEqual(ReaderLevel.article.visible(hasSelection: true), .detailOnly)
+        XCTAssertEqual(ReaderLevel(visibility: .all), .sidebar)
+        XCTAssertEqual(ReaderPull(overscroll: -100), .idle)
+        XCTAssertEqual(ReaderPull(overscroll: 40), .pulling)
+        XCTAssertEqual(ReaderPull(overscroll: 64), .ready)
+        struct Item: Decodable { let entry: Article }
+        let item: Item = try fixture("article-harbor")
+        let style = ReaderTemplate.Style(theme: .black, fontSize: 19, font: .literata, lineSpacing: 17, column: .large)
+        let html = ReaderTemplate.render(item.entry, style: style, position: 0.25, next: "<River> & sea")
+        XCTAssertTrue(html.contains("<footer>Next: &lt;River&gt; &amp; sea</footer>"))
+        XCTAssertTrue(html.contains(#"data-position="0.25""#))
+    }
+
     @MainActor
     func testReaderEscapesMetadataAndKeepsArticleMarkup() throws {
         let data = Data("""
@@ -297,9 +387,20 @@ final class PaperTests: XCTestCase {
                 return { top, bottom: top + 120, height: 120 };
             }
         };
+        const window = { webkit: { messageHandlers: { readerHighlights: { postMessage() {} } } } };
+        const handlers = {};
+        function addEventListener(name, callback) { handlers[name] = callback; }
+        function requestAnimationFrame(callback) { callback(); }
+        let resize;
+        class ResizeObserver {
+            constructor(callback) { resize = callback; }
+            observe() {}
+            disconnect() {}
+        }
+        function scrollTo({ top }) { scrollY = top; }
         const document = {
-            documentElement: { style: root },
-            querySelector() { return { style: main, querySelectorAll: () => [paragraph] }; },
+            documentElement: { style: root, scrollHeight: 1600 },
+            querySelector() { return { dataset: { position: "0.25" }, style: main, querySelectorAll: () => [paragraph] }; },
             fonts: { ready: Promise.resolve() }
         };
         root.setProperty = root.set.bind(root);
@@ -307,6 +408,9 @@ final class PaperTests: XCTestCase {
         function scrollBy({ top }) { scrollY += top; }
         """)
         context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        XCTAssertEqual(context.evaluateScript("scrollY")?.toDouble(), 250)
+        XCTAssertEqual(context.evaluateScript("document.documentElement.scrollHeight = 2600; resize(); scrollY")?.toDouble(), 500)
+        XCTAssertEqual(context.evaluateScript("handlers.pointerdown(); scrollY = 250; resize(); scrollY")?.toDouble(), 250)
         let style = ReaderTemplate.Style(theme: .black, fontSize: 20, font: .newsreader, lineSpacing: 18, column: .small)
         context.objectForKeyedSubscript("paperAppearance")?.invokeMethod("apply", withArguments: [style.root, style.main])
         let applied = context.evaluateScript("""
@@ -316,6 +420,98 @@ final class PaperTests: XCTestCase {
         """)
         XCTAssertNil(context.exception?.toString())
         XCTAssertEqual(applied?.toBool(), true)
+    }
+
+    @MainActor
+    func testSwitchingReaderBodiesKeepsTheVisibleParagraphOrTheTop() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderAppearance", withExtension: "js"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        let scrollY = 0;
+        const innerHeight = 600;
+        const window = { webkit: { messageHandlers: { readerHighlights: { postMessage() {} } } } };
+        function addEventListener() {}
+        function requestAnimationFrame(callback) { callback(); }
+        class ResizeObserver { observe() {} disconnect() {} }
+        function scrollTo({ top }) { scrollY = top; }
+        function scrollBy({ top }) { scrollY += top; }
+        function getSelection() { return null; }
+        const body = { dataset: { passageBody: "feed" } };
+        const metadata = {};
+        const main = {
+            dataset: {},
+            querySelector(selector) { return selector.includes("article") ? body : metadata; },
+            querySelectorAll() {
+                const y = body.dataset.passageBody === "feed" ? 150 : 350;
+                return [{ textContent: "At the pier", getBoundingClientRect() {
+                    return { top: y - scrollY, bottom: y + 100 - scrollY, height: 100 };
+                } }];
+            }
+        };
+        const document = { documentElement: { scrollHeight: 1600 }, fonts: { ready: Promise.resolve() },
+                           querySelector() { return main; } };
+        """)
+        context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        context.evaluateScript("paperAppearance.replaceBody('full article', 'full', 'author')")
+        XCTAssertEqual(context.evaluateScript("scrollY")?.toDouble(), 0)
+        XCTAssertEqual(context.evaluateScript("body.dataset.passageBody")?.toString(), "full")
+        context.evaluateScript("scrollY = 370; paperAppearance.replaceBody('feed version', 'feed', 'feed author')")
+        XCTAssertEqual(context.evaluateScript("scrollY")?.toDouble(), 170)
+        XCTAssertEqual(context.evaluateScript("body.dataset.passageBody")?.toString(), "feed")
+        XCTAssertNil(context.exception?.toString())
+    }
+
+    @MainActor
+    func testFullTextLearningAndAutomaticAttempts() throws {
+        var learning = FullTextLearning()
+        for id in ["one", "one", "two"] { learning.record(feedID: "news", articleID: id) }
+        XCTAssertFalse(learning.learned("news"))
+        learning.record(feedID: "news", articleID: "three")
+        let restored = try JSONDecoder().decode(FullTextLearning.self, from: JSONEncoder().encode(learning))
+        XCTAssertTrue(restored.learned("news"))
+        XCTAssertFalse(restored.learned("another"))
+        XCTAssertTrue(FullTextMode.always.shouldFetch(learned: false))
+        XCTAssertFalse(FullTextMode.never.shouldFetch(learned: true))
+        XCTAssertTrue(FullTextMode.auto.shouldFetch(learned: true))
+        XCTAssertFalse(FullTextMode.auto.shouldFetch(learned: false))
+        let settings = ReadingSettings()
+        XCTAssertTrue(settings.beginAutomaticFullText(for: "story"))
+        XCTAssertFalse(settings.beginAutomaticFullText(for: "story"))
+        XCTAssertTrue(settings.beginAutomaticFullText(for: "other"))
+    }
+
+    func testFullTextModeUsesTheFeedPreferenceAndToken() throws {
+        let data = Data("""
+        {"revision":2,"generation":0,"values":{
+          "fullText:local:feed:7":{"value":"always","revision":1,"token":"one"},
+          "fullText:news":{"value":"never","revision":2,"token":"two"}
+        }}
+        """.utf8)
+        let prefs = try JSONDecoder().decode(ReadingPreferences.self, from: data)
+        let key = ReadingPreferences.Key.fullText("local:feed:7")
+        XCTAssertEqual(key.rawValue, "fullText:local:feed:7")
+        XCTAssertEqual(prefs.setting(key)?.token, "one")
+        XCTAssertEqual(prefs.value(key), "always")
+        XCTAssertEqual(prefs.value(.fullText("news")), "never")
+        XCTAssertEqual(prefs.value(.fullText("another")), "auto")
+    }
+
+    @MainActor
+    func testFullTextKeepsFeedMetadataAndChangesPassageSource() throws {
+        struct Item: Decodable { let entry: Article }
+        let item: Item = try fixture("article-harbor")
+        let feed = item.entry
+        XCTAssertTrue(feed.supportsFullText)
+        let extracted = FullArticle(contentHtml: "<p>Extracted</p>", byline: "Author", excerpt: "New", readingMinutes: 12)
+        let full = feed.replacingContent(with: extracted)
+        XCTAssertEqual(full.summary.readingMinutes, 12)
+        XCTAssertEqual(full.author, feed.author)
+        XCTAssertEqual(ReaderTemplate.passageSource(full), "full")
+        XCTAssertEqual(ReaderTemplate.passageSource(feed), "feed")
+        XCTAssertEqual(full.replacingContent(with: extracted).feedVersion?.content, feed.content)
+        var video = feed
+        video.summary.kind = "video"
+        XCTAssertFalse(video.supportsFullText)
     }
 
     func testReadingPreferenceMappingAndWrite() throws {

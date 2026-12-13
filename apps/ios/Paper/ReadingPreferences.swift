@@ -74,12 +74,21 @@ enum ReaderColumn: String, CaseIterable, Identifiable {
 }
 
 struct ReadingPreferences: Decodable {
-    enum Key: String {
-        case font, lineHeight, columnWidth
+    enum Key: Hashable {
+        case font, lineHeight, columnWidth, fullText(String)
+
+        var rawValue: String {
+            switch self {
+            case .font: "font"
+            case .lineHeight: "lineHeight"
+            case .columnWidth: "columnWidth"
+            case .fullText(let feedID): "fullText:\(feedID)"
+            }
+        }
 
         var legacy: String {
             switch self {
-            case .font: rawValue
+            case .font, .fullText: rawValue
             case .lineHeight: "spacing"
             case .columnWidth: "width"
             }
@@ -105,6 +114,7 @@ struct ReadingPreferences: Decodable {
     func value(_ key: Key) -> String {
         let stored = setting(key)?.value
         switch key {
+        case .fullText: return stored.flatMap(FullTextMode.init(rawValue:))?.rawValue ?? FullTextMode.auto.rawValue
         case .font:
             return stored.flatMap(ReaderFont.init(rawValue:))?.rawValue ?? ReaderFont.literata.rawValue
         case .lineHeight:
@@ -162,7 +172,8 @@ final class ReadingSettings {
     private var snapshot = ReadingPreferences()
     private var pending: [ReadingPreferences.Key: String] = [:]
     private var bases: [ReadingPreferences.Key: String] = [:]
-    private var loaded = false
+    private(set) var loaded = false
+    @ObservationIgnored private var fullTextAttempts: Set<String> = []
     private var syncing = false
     private var sequence = 0
     private let writer = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -179,6 +190,18 @@ final class ReadingSettings {
     var font: ReaderFont { ReaderFont(rawValue: value(.font)) ?? .literata }
     var lineSpacing: Int { Int(value(.lineHeight).replacingOccurrences(of: ".", with: "")) ?? 17 }
     var column: ReaderColumn { ReaderColumn(rawValue: value(.columnWidth)) ?? .large }
+
+    func fullTextMode(for feedID: String) -> FullTextMode {
+        FullTextMode(rawValue: value(.fullText(feedID))) ?? .auto
+    }
+
+    func learnedFullText(for feedID: String) -> Bool {
+        snapshot.values["learned:\(feedID)"]?.value == "on"
+    }
+
+    func beginAutomaticFullText(for id: String) -> Bool {
+        fullTextAttempts.insert(id).inserted
+    }
 
     private func value(_ key: ReadingPreferences.Key) -> String {
         pending[key] ?? snapshot.value(key)
