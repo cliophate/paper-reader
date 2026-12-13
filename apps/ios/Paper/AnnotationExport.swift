@@ -135,7 +135,7 @@ struct HighlightShareSheet: View {
             if let document {
                 ActivitySheet(url: document.file, text: document.text)
                 #if DEBUG && targetEnvironment(simulator)
-                if PaperAPI.simulatorFixtures != nil {
+                if PaperAPI.hasSimulatorFixtures {
                     Text(String(document.text.prefix(80)))
                         .font(.system(size: 1))
                         .foregroundStyle(.clear)

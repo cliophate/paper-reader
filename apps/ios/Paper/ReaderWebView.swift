@@ -452,7 +452,12 @@ struct ReaderWebView: UIViewRepresentable {
             guard finished, let url = documentURL, let style, renderedStyle != style else { return }
             renderedStyle = style
             view.callAsyncJavaScript(
-                "if (location.href === page) await paperAppearance.apply(root, main);",
+                """
+                if (location.href === page) {
+                    await paperAppearance.apply(root, main);
+                    globalThis.paperHighlights?.positionMarkers();
+                }
+                """,
                 arguments: ["page": url.absoluteString, "root": style.root, "main": style.main], in: nil, in: Self.world
             ) { [weak self, weak view] result in
                 guard let self, self.documentURL == url, self.style == style else { return }
@@ -516,6 +521,9 @@ struct ReaderWebView: UIViewRepresentable {
                     return paperHighlights.reveal(JSON.parse(passage));
                     """
             }
+            // Undo can arrive before WebKit acknowledges a submitted paint.
+            // In that case the next empty paint must still clear the document.
+            if expectedPainted { hasPaintedHighlights = true }
             view.callAsyncJavaScript(
                 script, arguments: arguments, in: nil, in: Self.world
             ) { [weak self, weak view] result in

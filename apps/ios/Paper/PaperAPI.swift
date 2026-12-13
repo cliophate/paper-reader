@@ -533,6 +533,7 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         return receipt
     }
 
+    @concurrent
     func createNote(entryId: String, parentId: Int, note: String, clientId: UUID) async throws -> HighlightReceipt {
         struct Body: Encodable {
             let entryId: String
@@ -547,6 +548,7 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         return receipt
     }
 
+    @concurrent
     func editNote(entryId: String, id: Int, revision: Int, note: String) async throws {
         struct Body: Encodable {
             let revision: Int
@@ -863,7 +865,7 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     @concurrent
     func discussionEvents(entryId: String, receive: @MainActor @Sendable (Discussion.Event) -> Void) async throws {
         #if DEBUG && targetEnvironment(simulator)
-        if Self.simulatorFixtures != nil { return }
+        if Self.hasSimulatorFixtures { return }
         #endif
         let url = try server.endpoint("/api/discussion/events", query: [.init(name: "entryId", value: entryId)])
         var request = URLRequest(url: url)

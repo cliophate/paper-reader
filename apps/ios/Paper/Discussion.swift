@@ -83,11 +83,13 @@ struct Discussion: Decodable, Sendable {
 }
 
 extension PaperAPI {
+    @concurrent
     func readerServices() async throws -> ReaderServices {
         let (data, _) = try await request("/api/status")
         return try decode(data)
     }
 
+    @concurrent
     func createKirbyNote(title: String, sourceUrl: String, quote: String) async throws -> URL? {
         struct Receipt: Decodable {
             struct Draft: Decodable { let panelUrl: String }
@@ -97,6 +99,7 @@ extension PaperAPI {
         return URL(string: receipt.result.panelUrl)?.readerLink
     }
 
+    @concurrent
     func openDiscussion(entryId: String, fullText: Bool) async throws -> (Discussion.Provider, Discussion) {
         struct State: Decodable {
             let discussion: Discussion?
@@ -117,6 +120,7 @@ extension PaperAPI {
         return (state.provider, discussion)
     }
 
+    @concurrent
     func changeDiscussion(entryId: String, delete: Bool) async throws {
         _ = try await request(delete ? "/api/discussion" : "/api/discussion/stop",
                               method: delete ? "DELETE" : "POST", body: JSONEncoder().encode(["entryId": entryId]))

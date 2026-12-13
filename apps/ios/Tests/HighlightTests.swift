@@ -303,7 +303,8 @@ final class HighlightTests: XCTestCase {
         XCTAssertTrue(start.saveNote("Two", target: noted, editing: try XCTUnwrap(noted.notes.first)))
         let now = Date.now
         await start.replay(using: transport, now: { now })
-        let restored = HighlightStore(file: file)
+        let restored = HighlightStore(file: file, loadImmediately: false)
+        await restored.loadIfNeeded()
         let saved = try XCTUnwrap(restored.target("42", in: "fixture"))
         XCTAssertEqual(saved.anchor, anchor)
         XCTAssertEqual(saved.notes.map(\.note), ["Two"])
@@ -327,10 +328,33 @@ final class HighlightTests: XCTestCase {
     }
 
     @MainActor
+    func testNoteMarkerInvalidatesReaderPaintAndSurvivesDeferredLoad() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "queue.json")
+        let store = HighlightStore(file: file, loadImmediately: false)
+        await store.loadIfNeeded()
+        XCTAssertTrue(store.add(anchor, to: "fixture"))
+        let plain = try XCTUnwrap(store.highlights(for: "fixture").first)
+        let target = try XCTUnwrap(store.target(plain.id, in: "fixture"))
+        XCTAssertTrue(store.saveNote("Remember this", target: target, editing: nil))
+        let marked = try XCTUnwrap(store.highlights(for: "fixture").first)
+        XCTAssertEqual(plain.id, marked.id)
+        XCTAssertEqual(plain.anchor, marked.anchor)
+        XCTAssertNotEqual(plain, marked)
+        XCTAssertTrue(marked.hasNotes)
+
+        let restored = HighlightStore(file: file, loadImmediately: false)
+        await restored.loadIfNeeded()
+        XCTAssertEqual(restored.highlights(for: "fixture"), [marked])
+    }
+
+    @MainActor
     func testPencilUndoUsesAcknowledgedID() async {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = HighlightStore(file: directory.appending(path: "queue.json"))
+        let store = HighlightStore(file: directory.appending(path: "queue.json"), loadImmediately: false)
+        await store.loadIfNeeded()
         let transport = TestHighlightTransport()
         let id = UUID()
         store.add(anchor, to: "fixture", clientId: id)

@@ -132,7 +132,7 @@
     }, true);
 
     globalThis.paperHighlights = {
-        pencil, snapWords,
+        pencil, snapWords, positionMarkers,
         preview(start, end) {
             const range = start && strokeRange(start, end);
             if (range) CSS.highlights.set("paper-pencil", new Highlight(range));
