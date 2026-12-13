@@ -27,73 +27,65 @@ struct DiscussionSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                if let discussion, let provider {
-                    messages(discussion, provider: provider)
-                    composer(discussion)
-                } else if issue == nil {
-                    ProgressView("Opening discussion")
+            conversation
+                .navigationTitle("Discuss")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { discussionToolbar }
+                .alert("Delete the discussion and its saved article text?", isPresented: $confirmingDelete) {
+                    Button("Delete", role: .destructive) { Task { await change(delete: true) } }
+                    Button("Cancel", role: .cancel) {}
                 }
-                if let issue { Text(issue).foregroundStyle(theme.signal) }
-                if reconnecting { Text("Reconnecting to Paper").foregroundStyle(theme.muted) }
-            }
-            .font(.inter(16))
-            .foregroundStyle(theme.ink)
-            .padding()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(theme.bg)
-            .navigationTitle("Discuss")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .destructive) { confirmingDelete = true } label: {
-                        Label("Delete discussion", systemImage: "trash")
-                    }
-                    .disabled(discussion == nil || discussion?.busy == true || sending)
-                }
-            }
-            .alert("Delete the discussion and its saved article text?", isPresented: $confirmingDelete) {
-                Button("Delete", role: .destructive) { Task { await change(delete: true) } }
-                Button("Cancel", role: .cancel) {}
-            }
-            .sheet(item: $source) { paragraph in
-                NavigationStack {
-                    ScrollView { Text(paragraph.text).font(.literata(18, relativeTo: .body)).padding() }
-                        .navigationTitle("Source paragraph " + paragraph.id)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { Button("Close") { source = nil } }
-                }
-            }
-            .task { await open() }
+                .sheet(item: $source) { paragraph in sourceSheet(paragraph) }
+                .task { await open() }
         }
         .tint(theme.signal)
+    }
+
+    private var conversation: some View {
+        VStack(spacing: 12) {
+            if let discussion, let provider {
+                messages(discussion, provider: provider)
+                composer(discussion)
+            } else if issue == nil {
+                ProgressView("Opening discussion")
+            }
+            if let issue { Text(issue).foregroundStyle(theme.signal) }
+            if reconnecting { Text("Reconnecting to Paper").foregroundStyle(theme.muted) }
+        }
+        .font(.inter(16))
+        .foregroundStyle(theme.ink)
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(theme.bg)
+    }
+
+    @ToolbarContentBuilder
+    private var discussionToolbar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(role: .destructive) { confirmingDelete = true } label: {
+                Label("Delete discussion", systemImage: "trash")
+            }
+            .disabled(discussion == nil || discussion?.busy == true || sending)
+        }
+    }
+
+    private func sourceSheet(_ paragraph: Discussion.Source.Paragraph) -> some View {
+        NavigationStack {
+            ScrollView { Text(paragraph.text).font(.literata(18, relativeTo: .body)).padding() }
+                .navigationTitle("Source paragraph " + paragraph.id)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Close") { source = nil } }
+        }
     }
 
     private func messages(_ discussion: Discussion, provider: Discussion.Provider) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(discussion.source.title).font(.literata(20, relativeTo: .headline))
-                    Text(provider.name + " · " + provider.model).font(.inter(13, .semibold))
-                    if !discussion.source.warning.isEmpty { Text(discussion.source.warning) }
-                    if discussion.source.kind != (target.fullText ? "fulltext" : "feed") {
-                        Text("This discussion uses a different article version. Delete it to use the current one.")
-                    }
-                    if discussion.messages.isEmpty {
-                        Text("Sending shares the article and this conversation with your " + provider.name + ".")
-                            .foregroundStyle(theme.muted)
-                    }
+                    discussionHeader(discussion, provider: provider)
                     ForEach(discussion.messages) { message in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(message.role == "user" ? "You" : "Paper").font(.inter(14, .semibold))
-                            if let passage = message.quote, !passage.isEmpty {
-                                Text(passage).font(.literata(16, relativeTo: .body)).foregroundStyle(theme.muted)
-                            }
-                            Text(citations(message.text, in: discussion)).textSelection(.enabled)
-                            if message.status == "running" { ProgressView() }
-                            if let error = message.error { Text(error).foregroundStyle(theme.signal) }
-                        }
+                        messageRow(message, in: discussion)
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -113,6 +105,32 @@ struct DiscussionSheet: View {
         }
     }
 
+    @ViewBuilder
+    private func discussionHeader(_ discussion: Discussion, provider: Discussion.Provider) -> some View {
+        Text(discussion.source.title).font(.literata(20, relativeTo: .headline))
+        Text(provider.name + " · " + provider.model).font(.inter(13, .semibold))
+        if !discussion.source.warning.isEmpty { Text(discussion.source.warning) }
+        if discussion.source.kind != (target.fullText ? "fulltext" : "feed") {
+            Text("This discussion uses a different article version. Delete it to use the current one.")
+        }
+        if discussion.messages.isEmpty {
+            Text("Sending shares the article and this conversation with your " + provider.name + ".")
+                .foregroundStyle(theme.muted)
+        }
+    }
+
+    private func messageRow(_ message: Discussion.Message, in discussion: Discussion) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(message.role == "user" ? "You" : "Paper").font(.inter(14, .semibold))
+            if let passage = message.quote, !passage.isEmpty {
+                Text(passage).font(.literata(16, relativeTo: .body)).foregroundStyle(theme.muted)
+            }
+            Text(citations(message.text, in: discussion)).textSelection(.enabled)
+            if message.status == "running" { ProgressView() }
+            if let error = message.error { Text(error).foregroundStyle(theme.signal) }
+        }
+    }
+
     private func citations(_ text: String, in discussion: Discussion) -> AttributedString {
         var result = AttributedString()
         var start = text.startIndex
@@ -127,6 +145,12 @@ struct DiscussionSheet: View {
         }
         result += AttributedString(String(text[start...]))
         return result
+    }
+
+    private var tooLong: Bool { question.utf16.count > 4_000 || quote.utf16.count > 6_000 }
+
+    private var sendDisabled: Bool {
+        sending || tooLong || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func composer(_ discussion: Discussion) -> some View {
@@ -148,11 +172,10 @@ struct DiscussionSheet: View {
                     Button("Stop") { Task { await change(delete: false) } }
                 } else {
                     Button("Send") { Task { await send() } }
-                        .disabled(sending || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                  question.utf16.count > 4_000 || quote.utf16.count > 6_000)
+                        .disabled(sendDisabled)
                 }
             }
-            if question.utf16.count > 4_000 || quote.utf16.count > 6_000 {
+            if tooLong {
                 Text("Use up to 4,000 characters for your question and 6,000 for the passage.")
             }
         }

@@ -24,57 +24,78 @@ struct NoteEditor: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                ScrollView {
-                    Text(target.anchor.quote.exact)
-                        .font(.literata(19, relativeTo: .body))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 140)
-                .scrollBounceBehavior(.basedOnSize)
-                if target.notes.count > 1 {
-                    Menu("Choose note", systemImage: "note.text") {
-                        ForEach(target.notes, id: \.id) { item in
-                            Button(String(item.note.prefix(64))) { note = item; text = item.note }
-                        }
+            editorContent
+                .navigationTitle(note == nil ? "Add note" : "Edit note")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { save() }
+                            .disabled(!valid)
+                            .accessibilityIdentifier("save-highlight-note")
                     }
-                    .disabled(text != note?.note)
                 }
-                TextEditor(text: $text)
-                    .scrollContentBackground(.hidden)
-                    .padding(10)
-                    .background(theme.panel, in: .rect(cornerRadius: 12))
-                    .accessibilityLabel("Note")
-                    .accessibilityIdentifier("highlight-note")
-                    .focused($focused)
-                if let failure {
-                    Text(failure).foregroundStyle(theme.signal)
-                } else if note != nil && note?.revision == nil {
-                    Text("Refresh highlights online before editing this saved note.")
-                } else if text.utf16.count > 32_000 {
-                    Text("Shorten the note to 32,000 characters.")
-                }
-            }
-            .font(.inter(17))
-            .foregroundStyle(theme.ink)
-            .padding(20)
-            .background(theme.bg)
-            .navigationTitle(note == nil ? "Add note" : "Edit note")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        if store.saveNote(text, target: target, editing: note) { dismiss() }
-                        else { failure = "Paper couldn't save this note on your iPad. Try again." }
-                    }
-                    .disabled(!valid)
-                    .accessibilityIdentifier("save-highlight-note")
-                }
-            }
-            .onAppear { focused = true }
-            .interactiveDismissDisabled(text != (note?.note ?? ""))
+                .onAppear { focused = true }
+                .interactiveDismissDisabled(text != (note?.note ?? ""))
         }
         .tint(theme.signal)
+    }
+
+    private var editorContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            passage
+            if target.notes.count > 1 { notePicker }
+            noteField
+            validationMessage
+        }
+        .font(.inter(17))
+        .foregroundStyle(theme.ink)
+        .padding(20)
+        .background(theme.bg)
+    }
+
+    private var passage: some View {
+        ScrollView {
+            Text(target.anchor.quote.exact)
+                .font(.literata(19, relativeTo: .body))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 140)
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private var notePicker: some View {
+        Menu("Choose note", systemImage: "note.text") {
+            ForEach(target.notes, id: \.id) { item in
+                Button(String(item.note.prefix(64))) { note = item; text = item.note }
+            }
+        }
+        .disabled(text != note?.note)
+    }
+
+    private var noteField: some View {
+        TextEditor(text: $text)
+            .scrollContentBackground(.hidden)
+            .padding(10)
+            .background(theme.panel, in: .rect(cornerRadius: 12))
+            .accessibilityLabel("Note")
+            .accessibilityIdentifier("highlight-note")
+            .focused($focused)
+    }
+
+    @ViewBuilder
+    private var validationMessage: some View {
+        if let failure {
+            Text(failure).foregroundStyle(theme.signal)
+        } else if note != nil && note?.revision == nil {
+            Text("Refresh highlights online before editing this saved note.")
+        } else if text.utf16.count > 32_000 {
+            Text("Shorten the note to 32,000 characters.")
+        }
+    }
+
+    private func save() {
+        if store.saveNote(text, target: target, editing: note) { dismiss() }
+        else { failure = "Paper couldn't save this note on your iPad. Try again." }
     }
 }
