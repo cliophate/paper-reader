@@ -179,6 +179,8 @@ export class ConnectionSettings {
     return saved === null ? '' : saved ?? this.defaults[`${section}Token`]
   }
 
+  readwiseToken() { return this.token('readwise') }
+
   discussionProvider() {
     const provider = this.config.ai.provider
     return { provider, model: provider === 'openai' ? this.config.openai.discussionModel : provider === 'codex' ? this.config.codex.discussionModel : '' }

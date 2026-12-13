@@ -298,6 +298,7 @@ function TokenConnection({ kind, settings, onSave }: { kind: 'readwise' | 'kirby
     <details className="connection-setup"><summary>How to set up {title}</summary>
       {kind === 'readwise' ? <>
         <ol><li>Sign in to Readwise and open <a href="https://readwise.io/access_token" target="_blank" rel="noreferrer">your access token page</a>.</li><li>Copy the token, paste it above, and choose a destination.</li><li>Enable Readwise Reader and save. Use the bookmark button on an article to save its URL and title. If you enabled several services, choose Readwise Reader.</li></ol>
+        <p>To send Paper highlights with this token, open Settings &gt; Readwise.</p>
         <p>Paper does not import your Reader library or highlights. See the <a href="https://readwise.io/reader_api" target="_blank" rel="noreferrer">Reader API documentation</a>. Reader may use your default destination if the one you select is unavailable in your account.</p>
       </> : <>
         <ol><li>Install a compatible publishing endpoint on your Kirby site. Paper requires a custom endpoint; Kirby's standard API alone will not work.</li><li>Get the publishing URL and bearer token from that plugin's configuration. Paste them above. Use HTTPS unless you control the private network.</li><li>Enable Kirby notes and save. Select a passage in an article and choose Create note in Kirby.</li></ol>

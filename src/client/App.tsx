@@ -2877,7 +2877,7 @@ function Settings({ backend, section, setSection, initialFeedId, initialFeedView
         ? <ReportsSettings onOpenEntry={onOpenEntry} notify={notify} />
         : section === 'activity'
           ? <ActivitySettings />
-          : section === 'diagnostics' ? <DiagnosticsSettings /> : section === 'readwise' ? <ReadwiseSettings /> : <div className="connections-settings">
+          : section === 'diagnostics' ? <DiagnosticsSettings /> : section === 'readwise' ? <ReadwiseSettings onOpenConnections={() => setSection('connections')} /> : <div className="connections-settings">
             <ReadingSettings feeds={uniqueFeeds(navigation)} />
             <ConnectionSettings onChanged={onConnectionsChanged} />
             <WebhookSettingsPanel navigation={navigation} feeds={uniqueFeeds(navigation)} onChanged={onConnectionsChanged} />

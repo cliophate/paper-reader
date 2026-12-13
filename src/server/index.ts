@@ -156,7 +156,7 @@ const feedIcons = standalone && config.sync.enabled ? new FeedIconService(databa
 const synchronizer = standalone ? new StandaloneRuntime(database, standalone, config.sync.enabled, config.trustedFeedOrigins)
   : new BackendSynchronizer(database, backend, config.sync.enabled, config.sync.minutes)
 const readwise = new ReadwiseClient(config.readwise)
-const readwiseSync = new ReadwiseSync(database.readwiseOutbox, config.stateDir, config.publicUrl)
+const readwiseSync = new ReadwiseSync(database.readwiseOutbox, connectionSettings, config.stateDir, config.publicUrl)
 const kirby = new KirbyPublisher(config.kirby)
 const retention = new RetentionService(database, backend.identity, standalone?.state)
 retention.start()
@@ -438,6 +438,7 @@ app.patch('/api/settings/connections', async (request, response) => {
   response.set('Cache-Control', 'no-store')
   try {
     const settings = connectionSettings.update(request.body)
+    readwiseSync.connectionChanged()
     headlines.setEnabled(providerConfigured(config) && config.headlines.enabled)
     pulse.setEnabled(providerConfigured(config) && config.collections.enabled)
     if (!discussionEnabled()) discussions.stopAll()

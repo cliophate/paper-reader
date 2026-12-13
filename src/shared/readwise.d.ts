@@ -1,6 +1,5 @@
 export interface ReadwiseSyncStatus {
   tokenConfigured: boolean
-  tokenVerified: boolean
   enabled: boolean
   pending: number
   lastSyncedAt: string | null

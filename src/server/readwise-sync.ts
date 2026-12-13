@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { writePrivateSettings } from './connections.js'
+import type { ConnectionSettings } from './connections.js'
 import type { ReadwiseHighlight, ReadwiseJob, ReadwiseOutbox } from './readwise-outbox.js'
 
 const API_URL = 'https://readwise.io/api/v2/'
-const TOKEN_REJECTED = 'Readwise rejected the token. Verify a valid token to resume sync.'
+const TOKEN_REJECTED = 'Readwise rejected the token. Update it in Reading & connections, then turn sync on.'
 const BATCH_SIZE = 25
 const RETRY_LIMIT = 365 * 24 * 60 * 60_000
 const interrupted = Symbol('Readwise sync interrupted')
@@ -19,26 +19,21 @@ function hash(token: string) {
   return token ? createHash('sha256').update(token).digest('hex') : ''
 }
 
-function validToken(value: unknown): value is string {
-  return typeof value === 'string' && /^[!-~]{1,4096}$/.test(value)
-}
-
 function retryAfter(value: string | null, now: number) {
   const timestamp = value && /^\d+$/.test(value) ? now + Number(value) * 1000 : Date.parse(value ?? '')
   return Math.min(now + RETRY_LIMIT, Math.max(now + 1000, Number.isNaN(timestamp) ? now + 60_000 : timestamp))
 }
 
-function loadToken(filename: string): string {
+function loadLegacyToken(filename: string): string | undefined {
   try {
     const stat = lstatSync(filename)
-    if (!stat.isFile() || stat.size > 8192) throw new Error()
-    chmodSync(filename, 0o600)
+    if (!stat.isFile() || stat.size > 16_384) throw new Error()
     const { token } = JSON.parse(readFileSync(filename, 'utf8'))
-    if (token !== '' && !validToken(token)) throw new Error()
+    if (typeof token !== 'string' || !/^[!-~]{0,4096}$/.test(token)) throw new Error()
     return token
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
-    throw new Error('Could not load private Readwise settings.')
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw new Error('Could not migrate private Readwise settings.')
   }
 }
 
@@ -57,59 +52,67 @@ type ExportedHighlight = ExportPage['results'][number]['highlights'][number]
 interface CreateJob { job: ReadwiseJob; payload: ReadwiseHighlight }
 
 export class ReadwiseSync {
-  private readonly filename: string
-  private token: string
-  private tokenHash: string
+  private tokenHash?: string
   private generation = 0
+  private enableRequest = 0
   private nextRequestAt = 0
   private timer?: ReturnType<typeof setInterval>
   private working?: Promise<void>
   private readonly shutdown = new AbortController()
 
-  constructor(private readonly outbox: ReadwiseOutbox, stateDir: string, private readonly publicUrl: string,
+  constructor(private readonly outbox: ReadwiseOutbox, private readonly connection: Pick<ConnectionSettings, 'readwiseToken' | 'update'>,
+    stateDir: string, private readonly publicUrl: string,
     private readonly transport: typeof fetch = fetch, private readonly now = Date.now, private readonly requestIntervalMs = 300) {
-    this.filename = join(stateDir, 'readwise-sync.json')
-    this.token = loadToken(this.filename)
-    this.tokenHash = hash(this.token)
+    const filename = join(stateDir, 'readwise-sync.json')
+    const legacy = loadLegacyToken(filename)
+    if (legacy && !this.connection.readwiseToken()) this.connection.update({ readwise: { token: legacy } })
+    this.connectionChanged()
+    if (legacy && legacy !== this.connection.readwiseToken()) this.outbox.setEnabled(false)
+    // Keep the old credential available if saving the connection or updating SQLite failed.
+    if (legacy !== undefined) unlinkSync(filename)
   }
 
-  status() { return this.outbox.status(this.tokenHash, this.now()) }
+  connectionChanged() {
+    const tokenHash = hash(this.connection.readwiseToken())
+    if (tokenHash === this.tokenHash) return
+    this.generation++
+    this.outbox.configure(tokenHash)
+    this.tokenHash = tokenHash
+  }
 
-  async verify(value: unknown) {
-    const token = typeof value === 'string' ? value.trim() : value
-    if (!validToken(token)) throw new ReadwiseSyncError(400, 'Paste a valid Readwise access token.')
-    const generation = this.generation
-    const tokenHash = hash(token)
+  status() {
+    this.connectionChanged()
+    return this.outbox.status(this.now())
+  }
+
+  async setEnabled(enabled: unknown) {
+    if (typeof enabled !== 'boolean') throw new ReadwiseSyncError(400, 'Choose whether to send highlights to Readwise.')
+    this.connectionChanged()
+    const request = ++this.enableRequest
+    const token = this.connection.readwiseToken()
     const state = this.outbox.state()
-    if (state.token_hash === tokenHash && state.retry_at > this.now()) {
+    if (enabled && !token) throw new ReadwiseSyncError(409, 'Set up Readwise in Reading & connections first.')
+    if (!enabled || state.verified) {
+      this.outbox.setEnabled(enabled)
+      return this.status()
+    }
+    if (state.retry_at > this.now()) {
       throw new ReadwiseSyncError(429, 'Readwise is rate limiting requests. Try again after the retry time.', state.retry_at)
     }
+    const generation = this.generation
+    const current = () => generation === this.generation && request === this.enableRequest && token === this.connection.readwiseToken()
     try {
       const response = await this.request(token, 'auth/')
       if (response.status !== 204) throw new ReadwiseSyncError(502, 'Readwise could not verify the token.')
     } catch (error) {
-      if (error instanceof ReadwiseSyncError && generation === this.generation && tokenHash === this.tokenHash) {
+      if (error instanceof ReadwiseSyncError && current()) {
         if (error.status === 401) this.outbox.revoke(error.message)
         if (error.retryAt) this.outbox.fail([], error.message, this.now(), error.retryAt)
       }
       throw error
     }
-    if (generation !== this.generation) throw new ReadwiseSyncError(409, 'Readwise settings changed. Verify the token again.')
-    if (token !== this.token) this.saveToken(token, tokenHash)
-    this.outbox.configure(tokenHash)
-    return this.status()
-  }
-
-  clearToken() {
-    this.saveToken('', '')
-    this.outbox.configure('')
-    return this.status()
-  }
-
-  setEnabled(enabled: unknown) {
-    if (typeof enabled !== 'boolean') throw new ReadwiseSyncError(400, 'Choose whether to send highlights to Readwise.')
-    if (enabled && !this.status().tokenVerified) throw new ReadwiseSyncError(409, 'Verify and save a Readwise token first.')
-    this.outbox.setEnabled(enabled)
+    if (!current()) throw new ReadwiseSyncError(409, 'Readwise settings changed. Try again.')
+    this.outbox.enableVerified()
     return this.status()
   }
 
@@ -136,13 +139,6 @@ export class ReadwiseSync {
     return this.working
   }
 
-  private saveToken(token: string, tokenHash: string) {
-    writePrivateSettings(this.filename, JSON.stringify({ token }) + '\n')
-    this.token = token
-    this.tokenHash = tokenHash
-    this.generation++
-  }
-
   private async request(token: string, path: string, init?: RequestInit): Promise<Response> {
     let response: Response
     try {
@@ -161,6 +157,7 @@ export class ReadwiseSync {
   }
 
   private async drain() {
+    this.connectionChanged()
     const { enabled, verified, token_hash, retry_at } = this.outbox.state()
     if (!enabled || !verified || token_hash !== this.tokenHash || retry_at > this.now() || this.shutdown.signal.aborted) return
     const jobs = this.outbox.due(this.now(), BATCH_SIZE)
@@ -169,9 +166,10 @@ export class ReadwiseSync {
     const creates = (job: ReadwiseJob) => !job.deleted && job.remoteId === null && !job.duplicate
     const batch = creates(first) && !first.attempts ? jobs.filter(job => creates(job) && !job.attempts) : [first]
     const generation = this.generation
-    const token = this.token
+    const token = this.connection.readwiseToken()
+    const current = () => generation === this.generation && token === this.connection.readwiseToken() && !this.shutdown.signal.aborted
     const guard = () => {
-      if (generation !== this.generation || this.shutdown.signal.aborted) throw interrupted
+      if (!current()) throw interrupted
     }
     const send = async (path: string, init?: RequestInit) => {
       const wait = this.nextRequestAt - this.now()
@@ -190,7 +188,7 @@ export class ReadwiseSync {
         await this.sendChange(first, send, guard)
       }
     } catch (error) {
-      if (error === interrupted || generation !== this.generation || this.shutdown.signal.aborted) return
+      if (error === interrupted || !current()) return
       if (error instanceof ReadwiseSyncError && error.status === 401) this.outbox.revoke(error.message)
       else this.outbox.fail(batch, error instanceof ReadwiseSyncError ? error.message : 'Could not sync highlights with Readwise.',
         this.now(), error instanceof ReadwiseSyncError ? error.retryAt : undefined)

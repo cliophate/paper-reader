@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -7,12 +8,15 @@ import express from 'express'
 import { afterEach, expect, it, vi } from 'vitest'
 import { authGate } from '../src/server/auth-routes'
 import { DATABASE_VERSION, NATIVE_SYNC_VERSION, READWISE_SYNC_VERSION } from '../src/server/auth-schema'
+import { loadConfig } from '../src/server/config'
+import { ConnectionSettings } from '../src/server/connections'
 import { PaperDatabase } from '../src/server/db'
 import type { ReadwiseHighlight } from '../src/server/readwise-outbox'
 import { ReadwiseSync } from '../src/server/readwise-sync'
 import { readwiseSyncRoutes } from '../src/server/readwise-sync-routes'
 
 const TOKEN = 'synthetic-readwise-fixture'
+const OTHER_TOKEN = 'synthetic-other-readwise-fixture'
 const PAPER_URL = 'https://paper.example.test'
 const NOW = Date.parse('2026-01-02T03:04:05Z')
 const noContent = () => new Response(null, { status: 204 })
@@ -20,6 +24,7 @@ const cleanup: (() => unknown)[] = []
 afterEach(async () => {
   for (const action of cleanup.splice(0).reverse()) await action()
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 function provider() {
@@ -79,13 +84,19 @@ function provider() {
   return { transport, batches, changes, items: () => [...books.values()].flatMap(book => book.highlights) }
 }
 
-function fixture() {
+function fixture(environmentToken = TOKEN) {
   const dir = mkdtempSync(join(tmpdir(), 'paper-readwise-'))
+  vi.stubEnv('STATE_DIR', dir)
+  vi.stubEnv('PAPER_BACKEND', 'standalone')
+  vi.stubEnv('READWISE_TOKEN', environmentToken)
   const databasePath = join(dir, 'paper.sqlite')
+  const legacyFile = join(dir, 'readwise-sync.json')
+  const connectionFor = () => new ConnectionSettings(loadConfig({ internalSecret: 'fixture-internal', signingSecret: 'fixture-signing' }))
   let db = new PaperDatabase(databasePath)
   let now = NOW
   const remote = provider()
-  const syncFor = () => new ReadwiseSync(db.readwiseOutbox, dir, PAPER_URL, remote.transport, () => now, 0)
+  let connection = connectionFor()
+  const syncFor = () => new ReadwiseSync(db.readwiseOutbox, connection, dir, PAPER_URL, remote.transport, () => now, 0)
   let sync = syncFor()
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }), () => db.close(), () => sync.stop())
   const backend = db.bindStandalone()
@@ -103,14 +114,21 @@ function fixture() {
     entryId: entry, anchor: { body: 'feed' as const, quote: { exact: text, prefix: '', suffix: '' }, position: { start: 5, end: 5 + text.length } },
   })
   return {
-    get db() { return db }, get sync() { return sync }, remote, dir, databasePath, entryId, alternate, highlightInput,
+    get db() { return db }, get sync() { return sync }, get connection() { return connection },
+    remote, dir, databasePath, entryId, alternate, highlightInput, legacyFile,
     highlight: (text: string, entry = entryId) => db.annotations.create(highlightInput(text, entry)),
     advance: (ms: number) => { now += ms },
-    enable: async () => { await sync.verify(TOKEN); sync.setEnabled(true) },
+    enable: () => sync.setEnabled(true),
+    legacy: (token: string) => {
+      writeFileSync(legacyFile, JSON.stringify({ token }), { mode: 0o600 })
+      db.readwiseOutbox.configure(createHash('sha256').update(token).digest('hex'))
+      db.readwiseOutbox.enableVerified()
+    },
     restart: async () => {
       await sync.stop()
       db.close()
       db = new PaperDatabase(databasePath)
+      connection = connectionFor()
       sync = syncFor()
     },
   }
@@ -194,10 +212,11 @@ it('respects Retry-After across restarts and disables sync on a 401 while keepin
   f.remote.transport.mockResolvedValueOnce(new Response(TOKEN, { status: 401 }))
   await f.sync.runOnce()
   expect(f.sync.status()).toMatchObject({
-    enabled: false, tokenConfigured: true, tokenVerified: false, pending: 2,
-    lastError: 'Readwise rejected the token. Verify a valid token to resume sync.',
+    enabled: false, tokenConfigured: true, pending: 2,
+    lastError: 'Readwise rejected the token. Update it in Reading & connections, then turn sync on.',
   })
-  expect(() => f.sync.setEnabled(true)).toThrow('Verify and save')
+  f.remote.transport.mockResolvedValueOnce(new Response(TOKEN, { status: 401 }))
+  await expect(f.sync.setEnabled(true)).rejects.toThrow('Readwise rejected the token.')
   await f.enable()
   await f.sync.runOnce()
   await f.sync.runOnce()
@@ -220,11 +239,11 @@ it('backfills once, skips unsent deletions, and leaves matching imports from ano
   })
   expect(f.sync.backfill().backfill).toEqual({ total: 3, completed: 0 })
   expect(f.sync.backfill().pending).toBe(3)
-  f.sync.setEnabled(false)
+  await f.sync.setEnabled(false)
   f.db.annotations.change(deleted, 1)
   await f.sync.runOnce()
   expect(f.remote.batches).toHaveLength(1)
-  f.sync.setEnabled(true)
+  await f.sync.setEnabled(true)
   await f.sync.runOnce()
   expect(f.sync.status().backfill).toEqual({ total: 3, completed: 2 })
   await f.sync.runOnce()
@@ -263,7 +282,7 @@ it('reconciles an in-flight create after a highlight is deleted in Paper', async
 })
 
 it('keeps tokens out of settings responses, parser errors and logs, and requires the owner when login is on', async () => {
-  const f = fixture()
+  const f = fixture('')
   const log = vi.spyOn(console, 'error').mockImplementation(() => {})
   const app = express()
   app.use(authGate(f.db.auth))
@@ -281,21 +300,98 @@ it('keeps tokens out of settings responses, parser errors and logs, and requires
     return { status: result.status, json: JSON.parse(value) }
   }
   expect(await go('', 'PATCH', JSON.stringify({ enabled: true }))).toMatchObject({ status: 409 })
-  expect(await go('/verify', 'POST', `{"token":"${TOKEN}",broken}`)).toEqual({ status: 400, json: { error: 'Send valid JSON.' } })
-  const body = JSON.stringify({ token: TOKEN })
-  f.remote.transport.mockResolvedValueOnce(new Response(TOKEN, { status: 500 }))
-  expect(await go('/verify', 'POST', body)).toMatchObject({ status: 502 })
+  expect(await go('', 'PATCH', `{"token":"${TOKEN}",broken}`)).toEqual({ status: 400, json: { error: 'Send valid JSON.' } })
   expect(await go()).toMatchObject({ json: { tokenConfigured: false, enabled: false } })
-  expect(await go('/verify', 'POST', body)).toMatchObject({ status: 200, json: { tokenConfigured: true, tokenVerified: true, enabled: false } })
-  expect(statSync(join(f.dir, 'readwise-sync.json')).mode & 0o777).toBe(0o600)
-  expect(await go()).toMatchObject({ json: { tokenConfigured: true } })
-  expect(await go('', 'DELETE')).toMatchObject({ json: { tokenConfigured: false } })
+  expect((await fetch(settings + '/verify', { method: 'POST' })).status).toBe(404)
+  expect((await fetch(settings, { method: 'DELETE' })).status).toBe(404)
+  const view = f.connection.update({ readwise: { token: TOKEN } })
+  expect(JSON.stringify(view)).not.toContain(TOKEN)
+  expect(await go()).toMatchObject({ json: { tokenConfigured: true, enabled: false } })
+  const body = JSON.stringify({ enabled: true })
+  f.remote.transport.mockResolvedValueOnce(new Response(TOKEN, { status: 500 }))
+  expect(await go('', 'PATCH', body)).toMatchObject({ status: 502 })
+  expect(await go('', 'PATCH', body)).toMatchObject({ status: 200, json: { tokenConfigured: true, enabled: true } })
+  expect(await go('', 'PATCH', JSON.stringify({ enabled: false }))).toMatchObject({ json: { tokenConfigured: true, enabled: false } })
   expect(log).not.toHaveBeenCalled()
   const revision = await f.db.auth.setup(f.db.auth.setupCode(), 'fixture-owner', 'synthetic-owner-password')
   const session = f.db.auth.newSession('', 'fixture', revision)
   const appToken = await f.db.auth.createApp('fixture-device', session, { scope: 'paper-app' })
   expect(await go('', 'GET', undefined, { Authorization: `Bearer ${appToken.password}` })).toMatchObject({ status: 401 })
   expect(await go('', 'GET', undefined, { Cookie: `paper_session=${session}` })).toMatchObject({ status: 200 })
+})
+
+it('uses the saved connection token over the environment even when Reader article saves are off', async () => {
+  const f = fixture(OTHER_TOKEN)
+  expect(f.connection.view().readwise).toMatchObject({ tokenSource: 'environment' })
+  f.connection.update({ readwise: { token: TOKEN, enabled: false } })
+  await f.enable()
+  f.highlight('Sent with the saved connection token')
+  await f.sync.runOnce()
+  expect(f.connection.view().readwise).toMatchObject({ enabled: false, tokenSource: 'settings' })
+  expect(f.remote.items()).toEqual([expect.objectContaining({ text: 'Sent with the saved connection token' })])
+  f.connection.update({ readwise: { enabled: true, location: 'archive' } })
+  expect(f.sync.status()).toMatchObject({ tokenConfigured: true, enabled: true, pending: 0 })
+})
+
+it.each([
+  { source: 'a missing connection token', connectionToken: '' },
+  { source: 'a matching connection token', connectionToken: TOKEN },
+])('keeps the existing queue when migrating with $source', async ({ connectionToken }) => {
+  const f = fixture(connectionToken)
+  f.legacy(TOKEN)
+  const id = f.highlight('Queued before the upgrade')
+  f.db.readwiseOutbox.rememberId(id, 739)
+  await f.restart()
+  expect(existsSync(f.legacyFile)).toBe(false)
+  expect(f.connection.view().readwise.tokenSource).toBe(connectionToken ? 'environment' : 'settings')
+  if (!connectionToken) expect(statSync(join(f.dir, 'connections.json')).mode & 0o777).toBe(0o600)
+  expect(f.connection.readwiseToken()).toBe(TOKEN)
+  expect(f.sync.status()).toMatchObject({ tokenConfigured: true, enabled: true, pending: 1 })
+  expect(f.db.readwiseOutbox.due(NOW, 1)).toMatchObject([{ annotationId: id, remoteId: 739 }])
+  expect(f.remote.transport).not.toHaveBeenCalled()
+})
+
+it('prefers the shared token during migration and drops the queue for the other account', async () => {
+  const f = fixture()
+  f.legacy(OTHER_TOKEN)
+  const id = f.highlight('Queued for the old account')
+  f.db.readwiseOutbox.rememberId(id, 739)
+  await f.restart()
+  expect(existsSync(f.legacyFile)).toBe(false)
+  expect(f.connection.view().readwise.tokenSource).toBe('environment')
+  expect(f.sync.status()).toMatchObject({ tokenConfigured: true, enabled: false, pending: 0 })
+  await f.sync.runOnce()
+  expect(f.remote.transport).not.toHaveBeenCalled()
+  await f.enable()
+  f.sync.backfill()
+  await f.sync.runOnce()
+  expect(f.remote.changes).toEqual([])
+  expect(f.remote.items()).toEqual([expect.objectContaining({ text: 'Queued for the old account' })])
+})
+
+it('discards an in-flight response when the connection token changes and clears it on removal', async () => {
+  const f = fixture()
+  await f.enable()
+  const id = f.highlight('Mapped before the token changed')
+  await f.sync.runOnce()
+  f.db.annotations.create({ entryId: f.entryId, parentId: id, note: 'Queued note change' })
+  const sent = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<Response>()
+  f.remote.transport.mockImplementationOnce(async () => {
+    sent.resolve()
+    return resume.promise
+  })
+  const work = f.sync.runOnce()
+  await sent.promise
+  try {
+    f.connection.update({ readwise: { token: OTHER_TOKEN } })
+    f.sync.connectionChanged()
+  } finally { resume.resolve(new Response(TOKEN, { status: 401 })) }
+  await work
+  expect(f.sync.status()).toMatchObject({ tokenConfigured: true, enabled: false, pending: 0, lastError: null, lastSyncedAt: null })
+  f.connection.update({ readwise: { token: null } })
+  expect(f.sync.status()).toMatchObject({ tokenConfigured: false, enabled: false, pending: 0 })
+  await expect(f.enable()).rejects.toThrow('Set up Readwise')
 })
 
 it('upgrades v39 through Readwise v40 and diagnostics v41 and preserves highlights', async () => {

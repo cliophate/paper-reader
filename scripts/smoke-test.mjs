@@ -222,6 +222,10 @@ try {
   await patchSettings({ readwise: { enabled: false }, ai: { enabled: false, briefingsEnabled: false } })
   assert.equal((await request('/api/readwise', { url: 'https://example.test/', title: 'Fixture' })).status, 503)
   assert.equal((await request('/api/status')).data.readwiseConfigured, false)
+  const highlightSync = (await request('/api/settings/readwise')).data
+  assert.equal(highlightSync.tokenConfigured, true)
+  assert.equal(highlightSync.enabled, false)
+  assert(!JSON.stringify(highlightSync).includes('synthetic-smoke-reader-token'))
   assert.equal((await fs.stat(path.join(temporary, 'data', 'connections.json'))).mode & 0o777, 0o600)
   const probe = await request('/api/settings/connections/test-ai', { openai: { baseUrl: `${openai.origin}/v1`, token: 'synthetic-smoke-api-key', discussionModel: 'probe' } })
   assert.equal(probe.data.available, true)
@@ -266,6 +270,7 @@ try {
   await patchSettings({ readwise: { token: null }, kirby: { token: null }, openai: { token: null } })
   assert.equal((await fetch(settingsUrl).then(response => response.json())).openai.tokenConfigured, false)
   assert.equal((await request('/api/status')).data.readwiseConfigured, false)
+  assert.equal((await request('/api/settings/readwise')).data.tokenConfigured, false)
   assert.equal((await fetch(settingsUrl).then(response => response.json())).kirby.tokenConfigured, false)
   const restored = (await request('/api/entries/item', { id })).data.entry
   assert.equal(restored.read, true); assert.equal(restored.starred, true)
