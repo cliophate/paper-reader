@@ -208,11 +208,11 @@ actor OfflineStore {
         let file = directory.appending(path: "Library.sqlite")
         let database = try OfflineDatabase(url: file)
         try database.script("""
+            PRAGMA auto_vacuum = FULL;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA busy_timeout = 5000;
             PRAGMA temp_store = MEMORY;
-            PRAGMA auto_vacuum = FULL;
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS entries (
                 id TEXT PRIMARY KEY, feed TEXT NOT NULL, stamp INTEGER NOT NULL DEFAULT 0,
@@ -250,14 +250,22 @@ actor OfflineStore {
             CREATE INDEX IF NOT EXISTS entry_feed ON entries(feed, stamp, link, id);
             CREATE INDEX IF NOT EXISTS entry_window ON entries(read, starred, stamp, link, id);
             CREATE INDEX IF NOT EXISTS entry_downloads_bytes ON entries(starred, body_bytes, stamp, link, id) WHERE body IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS entry_starred ON entries(feed) WHERE starred = 1;
             CREATE INDEX IF NOT EXISTS entry_starred_summary ON entries(stamp, link, id) WHERE summary IS NOT NULL AND starred = 1;
             CREATE INDEX IF NOT EXISTS entry_visible_summary ON entries(read, stamp, link, id) WHERE summary IS NOT NULL AND visible = 1;
             CREATE INDEX IF NOT EXISTS entry_feed_visible ON entries(feed, read, stamp, link, id) WHERE summary IS NOT NULL AND visible = 1;
             CREATE INDEX IF NOT EXISTS entry_missing_starred ON entries(starred, link, id) WHERE summary IS NULL;
             CREATE INDEX IF NOT EXISTS entry_missing_unread ON entries(starred, read, link, id) WHERE summary IS NULL;
             """)
-        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                                               ofItemAtPath: file.path(percentEncoded: false))
+        let protection: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        let basePath = file.path(percentEncoded: false)
+        try FileManager.default.setAttributes(protection, ofItemAtPath: basePath)
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = basePath + suffix
+            if FileManager.default.fileExists(atPath: sidecar) {
+                try FileManager.default.setAttributes(protection, ofItemAtPath: sidecar)
+            }
+        }
         return database
     }
 
@@ -654,11 +662,11 @@ actor OfflineStore {
     }
 
     func starCounts() throws -> [Stream: Int] {
+        let source = try entrySource()
         let rows = try database.query("""
-            SELECT feed, label_ids FROM local_entries WHERE local_starred = 1
+            SELECT feed, label_ids FROM \(source.table) WHERE \(source.starred) = 1
             """) { ($0.text(0), $0.optionalData(1)) }
         var counts: [Stream: Int] = [.all: rows.count]
-        let decoder = JSONDecoder()
         for (feed, labels) in rows {
             counts[.feed(feed), default: 0] += 1
             guard let labels else { continue }
@@ -674,7 +682,6 @@ actor OfflineStore {
             WHERE id IN (SELECT entry FROM edits WHERE read_change = 1) AND read != local_read
             """) { ($0.text(0), $0.optionalData(1), Int($0.int(2))) }
         var deltas = UnreadDeltas()
-        let decoder = JSONDecoder()
         for (feed, data, delta) in changes {
             let ids = try data.map { try decoder.decode([Int].self, from: $0) } ?? []
             deltas.add(delta, feed: feed, labels: ids)

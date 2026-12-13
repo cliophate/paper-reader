@@ -158,7 +158,10 @@ struct ReaderWebView: UIViewRepresentable {
         struct StyleInputs: Equatable {
             let readerBackground: Color
             let ink: Color
+            let accent: Color
             let signal: Color
+            let muted: Color
+            let line: Color
             let isDark: Bool
             let textSize: Int
             let typeSize: DynamicTypeSize
@@ -169,7 +172,11 @@ struct ReaderWebView: UIViewRepresentable {
 
         static let world = WKContentWorld.world(name: "Paper reader highlights")
         private static var scriptCache: [String: String] = [:]
-        private static let fontCache = NSCache<NSString, NSData>()
+        private static let fontCache: NSCache<NSString, NSData> = {
+            let cache = NSCache<NSString, NSData>()
+            cache.totalCostLimit = 8 * 1024 * 1024
+            return cache
+        }()
 
         static func scriptSource(named name: String) -> String? {
             if let cached = scriptCache[name] { return cached }
@@ -223,7 +230,8 @@ struct ReaderWebView: UIViewRepresentable {
         ) -> (style: ReaderTemplate.Style, changed: Bool) {
             let clampedTextSize = min(32, max(14, textSize))
             let inputs = StyleInputs(
-                readerBackground: theme.readerBackground, ink: theme.ink, signal: theme.signal, isDark: theme.isDark,
+                readerBackground: theme.readerBackground, ink: theme.ink, accent: theme.accent,
+                signal: theme.signal, muted: theme.muted, line: theme.line, isDark: theme.isDark,
                 textSize: clampedTextSize, typeSize: typeSize, font: font, lineSpacing: lineSpacing, column: column
             )
             if styleInputs == inputs, let cached = style {

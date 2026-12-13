@@ -51,6 +51,8 @@ final class OfflineLibrary {
     @ObservationIgnored private var usageSequence = 0
     private var pathAvailable = true
     @ObservationIgnored private var activeWork: Task<Bool, Never>?
+    @ObservationIgnored private var activeWorkID: UUID?
+    @ObservationIgnored private var activeWorkExpedited = false
     @ObservationIgnored private var listRefresh: Task<Void, Never>?
     @ObservationIgnored private var events: AsyncStream<Wake>.Continuation?
     @ObservationIgnored private var networkWorker: UUID?
@@ -122,7 +124,12 @@ final class OfflineLibrary {
     }
 
     func stop() {
+        pendingExpedite = false
+        pendingResumeDownloads = false
+        activeWorkID = nil
+        activeWorkExpedited = false
         activeWork?.cancel()
+        activeWork = nil
         listRefresh?.cancel()
         listRefresh = nil
         events?.finish()
@@ -267,7 +274,7 @@ final class OfflineLibrary {
         let resumingFromClear = resumeDownloads && cleared
         if resumeDownloads { cleared = false }
         if let activeWork {
-            if expedite { pendingExpedite = true }
+            if expedite, !activeWorkExpedited { pendingExpedite = true }
             if resumingFromClear { pendingResumeDownloads = true }
             let result = await activeWork.value
             guard !Task.isCancelled, pathAvailable, !paused,
@@ -278,14 +285,25 @@ final class OfflineLibrary {
             pendingResumeDownloads = false
             return await refresh(api: api, expedite: followExpedite, resumeDownloads: followResume, onExpired: onExpired)
         }
+        let workID = UUID()
         let work = Task {
             let result = await sync(api: api, expedite: expedite, onExpired: onExpired)
-            activeWork = nil
+            if activeWorkID == workID {
+                activeWork = nil
+                activeWorkID = nil
+                activeWorkExpedited = false
+            }
             return result
         }
         activeWork = work
+        activeWorkID = workID
+        activeWorkExpedited = expedite
         let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-        if activeWork == work { activeWork = nil }
+        if activeWorkID == workID {
+            activeWork = nil
+            activeWorkID = nil
+            activeWorkExpedited = false
+        }
         return result
     }
 

@@ -944,6 +944,30 @@ final class OfflineTests: XCTestCase {
         assertValue(try await store.downloaded(older.id), false)
     }
 
+    @MainActor
+    func testFreshDatabaseEnablesAutoVacuumAndWALAndStarCountsTrackEdits() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let starred = entry("starred", time: 20, starred: true)
+        let plain = entry("plain", time: 10, starred: false)
+        try await rebuild(store, entries: [starred, plain])
+
+        do {
+            let db = try OfflineDatabase(url: directory.appending(path: "Library.sqlite"))
+            let autoVacuum = try db.query("PRAGMA auto_vacuum") { Int($0.int(0)) }.first
+            let journalMode = try db.query("PRAGMA journal_mode") { $0.text(0).lowercased() }.first
+            XCTAssertEqual(autoVacuum, 1)
+            XCTAssertEqual(journalMode, "wal")
+        }
+
+        assertValue(try await store.starCounts(), [.all: 1, .feed("feed"): 1])
+        try await store.enqueue(plain, operation: .star)
+        assertValue(try await store.starCounts(), [.all: 2, .feed("feed"): 2])
+        try await store.enqueue(starred, operation: .unstar)
+        assertValue(try await store.starCounts(), [.all: 1, .feed("feed"): 1])
+    }
+
     private func assertValue<Value: Equatable>(_ actual: Value, _ expected: Value,
                                                file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(actual, expected, file: file, line: line)
