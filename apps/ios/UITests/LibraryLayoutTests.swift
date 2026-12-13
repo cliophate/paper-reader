@@ -99,7 +99,6 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertFalse(field.exists)
         app.buttons["story-search"].tap()
         XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        field.tap()
         field.typeText("fjksmo")
         XCTAssertEqual(field.value as? String, "fjksmo")
         cancelSearch(in: app)
@@ -108,11 +107,12 @@ final class LibraryLayoutTests: XCTestCase {
     @MainActor
     private func cancelSearch(in app: XCUIApplication) {
         let field = app.searchFields.firstMatch
-        let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Close", "Dismiss Search"])).firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 10), app.debugDescription)
+        let cancel = app.buttons["story-cancel-search"]
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
+        XCTAssertEqual(cancel.label, "Cancel")
         cancel.tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["story-search"].isHittable)
+        XCTAssertTrue(app.buttons["story-search"].wait(for: \.isHittable, toEqual: true, timeout: 10))
     }
 
     @MainActor
@@ -755,8 +755,10 @@ final class LibraryLayoutTests: XCTestCase {
             web.swipeDown(velocity: .fast)
             state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1, line: "1.8")
         }
-        XCTAssertTrue(visibleY.contains(try XCTUnwrap(Double(state[4]))), "Expected the first word to be visible")
+        XCTAssertTrue(visibleY.contains(try XCTUnwrap(Double(state[4]))), "Expected the selection target to be visible")
         let word = try coordinate(in: web, x: state[3], y: state[4])
+        // Stop any remaining scroll motion and return focus from the appearance popover to WebKit.
+        word.tap()
         word.press(forDuration: 1.2)
         let highlight = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Highlight")).firstMatch
         XCTAssertTrue(highlight.waitForExistence(timeout: 15), app.debugDescription)

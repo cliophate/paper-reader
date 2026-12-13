@@ -50,14 +50,14 @@ struct StoryFilters: View {
                     .layoutPriority(1)
                 Spacer(minLength: 0)
                 Button {
-                    stories.searchPresented = true
+                    stories.searchPresented.toggle()
                 } label: {
-                    Image(systemName: "magnifyingglass")
+                    Image(systemName: stories.searchPresented ? "xmark" : "magnifyingglass")
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Search")
-                .accessibilityIdentifier("story-search")
+                .accessibilityLabel(stories.searchPresented ? "Cancel" : "Search")
+                .accessibilityIdentifier(stories.searchPresented ? "story-cancel-search" : "story-search")
             }
         }
         .background(theme.panel)
