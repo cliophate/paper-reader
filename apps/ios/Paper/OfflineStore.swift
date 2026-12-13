@@ -7,9 +7,11 @@ struct SyncCursor: Codable, Equatable {
     var link: Int64? = nil
 }
 
-struct SyncLabel: Codable, Equatable {
+struct SyncLabel: Codable, Equatable, Identifiable {
     let id: Int
     let title: String
+    var count: Int? = nil
+    var unreadCount: Int? = nil
 }
 
 struct OfflineState: Codable, Equatable {
@@ -520,12 +522,13 @@ actor OfflineStore {
         let scope: String
         var arguments: [OfflineDatabase.Value]
         let order: String?
+        let visibility = readFilter == .starred ? "" : "visible = 1 AND "
         switch stream {
         case .all:
             // Navigation can change independently of entry state.
             let feedIDs = try feedIDs ?? activeFeedIDs()
             guard !feedIDs.isEmpty else { return [] }
-            scope = "visible = 1 AND feed IN (\(Self.placeholders(feedIDs.count)))"
+            scope = visibility + "feed IN (\(Self.placeholders(feedIDs.count)))"
             arguments = feedIDs.map(OfflineDatabase.Value.text)
             order = try setting("order-all")
         case .starred:
@@ -533,20 +536,25 @@ actor OfflineStore {
             arguments = []
             order = try setting("order-starred")
         case .feed(let feed):
-            scope = "visible = 1 AND feed = ?"
+            scope = visibility + "feed = ?"
             arguments = [.text(feed)]
             order = nil
         case .category(let id):
             let feedIDs = try feedIDs ?? Set(navigation()?.folders.first { $0.id == id }?.feeds.map(\.id) ?? [])
             guard !feedIDs.isEmpty else { return [] }
-            scope = "visible = 1 AND feed IN (\(Self.placeholders(feedIDs.count)))"
+            scope = visibility + "feed IN (\(Self.placeholders(feedIDs.count)))"
             arguments = feedIDs.map(OfflineDatabase.Value.text)
+            order = nil
+        case .label(let id):
+            scope = "EXISTS (SELECT 1 FROM json_each(CAST(label_ids AS TEXT)) WHERE value = ?)"
+            arguments = [.int(Int64(id))]
             order = nil
         case .view:
             return []
         }
         let state = switch readFilter {
         case .unread: " AND local_read = 0"
+        case .starred: " AND local_starred = 1"
         case .read: " AND local_read = 1"
         case .all: ""
         }
@@ -598,6 +606,20 @@ actor OfflineStore {
         let saved = try navigation()
         let feeds = (saved?.folders.flatMap(\.feeds) ?? []) + (saved?.uncategorized ?? [])
         return Set(feeds.map(\.id))
+    }
+
+    func starCounts() throws -> [Stream: Int] {
+        let rows = try database.query("""
+            SELECT feed, label_ids FROM local_entries WHERE local_starred = 1
+            """) { ($0.text(0), $0.optionalData(1)) }
+        var counts: [Stream: Int] = [.all: rows.count]
+        let decoder = JSONDecoder()
+        for (feed, labels) in rows {
+            counts[.feed(feed), default: 0] += 1
+            guard let labels else { continue }
+            for id in try decoder.decode([Int].self, from: labels) { counts[.label(id), default: 0] += 1 }
+        }
+        return counts
     }
 
     func counts(for navigation: NavigationSnapshot) throws -> NavigationSnapshot {

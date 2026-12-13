@@ -29,9 +29,20 @@ struct PaperSegments<Value: Equatable>: UIViewRepresentable {
         control.apportionsSegmentWidthsByContent = sizeToContent
         control.selectedSegmentIndex = values.firstIndex(of: selection) ?? UISegmentedControl.noSegment
         control.selectedSegmentTintColor = UIColor(theme.selected)
+        let font = UIFont(name: "Inter-SemiBold", size: 13) ?? .systemFont(ofSize: 13, weight: .semibold)
+        let metrics = UIFontMetrics(forTextStyle: .footnote)
+        if sizeToContent {
+            let normal = UIFont(name: "Inter-Regular", size: 13) ?? .systemFont(ofSize: 13)
+            control.setTitleTextAttributes([
+                .foregroundColor: UIColor(theme.muted),
+                .font: metrics.scaledFont(for: normal, maximumPointSize: 16, compatibleWith: control.traitCollection),
+            ], for: .normal)
+        }
         control.setTitleTextAttributes([
             .foregroundColor: UIColor(theme.signal),
-            .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+            .font: sizeToContent
+                ? metrics.scaledFont(for: font, maximumPointSize: 16, compatibleWith: control.traitCollection)
+                : UIFont.systemFont(ofSize: 13, weight: .semibold),
         ], for: .selected)
     }
 

@@ -347,6 +347,44 @@ final class OfflineTests: XCTestCase {
         XCTAssertEqual(counts.iconsByFeed["feed"], feed.iconUrl)
     }
 
+    func testSidebarCountsEachSourceOnceAndHidesEmptyFolders() {
+        let first = Feed(id: "first", title: "First", url: "", unread: 2)
+        let second = Feed(id: "second", title: "Second", url: "", unread: 0)
+        let folder = Folder(id: "folder", title: "Folder", unread: 2, feeds: [first])
+        let library = NavigationSnapshot(unread: 2, starred: 3, folders: [folder],
+                                         uncategorized: [first, second], savedViews: [])
+        let all = SidebarSources(library, filter: .all, stars: nil)
+        XCTAssertEqual(all.feeds, [second])
+        XCTAssertEqual(all.folders.first?.feeds, [first])
+        XCTAssertEqual(all.hidden, 0)
+        let unread = SidebarSources(library, filter: .unread, stars: nil)
+        XCTAssertEqual(unread.hidden, 1)
+        XCTAssertTrue(unread.feeds.isEmpty)
+        let stars = SidebarSources(library, filter: .starred, stars: [.feed("second"): 3])
+        XCTAssertEqual(stars.hidden, 1)
+        XCTAssertTrue(stars.folders.isEmpty)
+        XCTAssertEqual(stars.feeds, [second])
+        XCTAssertEqual(stars.counts[.feed("second")], 3)
+        XCTAssertEqual(SidebarSources(library, filter: .starred, stars: nil).hidden, 0)
+    }
+
+    @MainActor
+    func testScopedStarsIncludeQueuedEditsAndStarOnlyDownloads() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let first = entry("first", time: 30)
+        let second = entry("second", time: 20, read: true, starred: true)
+        try await rebuild(store, entries: [first, second])
+        try await store.enqueue(first, operation: .star)
+        assertValue(try await store.starCounts()[.feed("feed")], 2)
+        assertValue(try await store.entries(in: .feed("feed"), limit: 1, readFilter: .starred).map(\.id), ["first"])
+        try await store.enqueue(second, operation: .unstar)
+        assertValue(try await store.entries(in: .category("folder"), feedIDs: ["feed"], limit: 3,
+                                            readFilter: .starred).map(\.id), ["first"])
+        assertValue(try await store.starCounts()[.feed("feed")], 1)
+    }
+
     @MainActor
     func testRebuildAppliesDeletionsAndLabelReplacement() async throws {
         let directory = temporaryDirectory()
@@ -366,6 +404,8 @@ final class OfflineTests: XCTestCase {
         try await store.apply(changes, etag: "one", after: beforeChanges)
         let visible = try await store.entries(in: .all, feedIDs: ["feed"], limit: 10)
         XCTAssertTrue(try XCTUnwrap(visible.first).read)
+        assertValue(try await store.entries(in: .label(4), limit: 3, readFilter: .read).map(\.id), ["keep"])
+        assertValue(try await store.entries(in: .label(4), limit: 3, readFilter: .unread).isEmpty, true)
         assertValue(try await store.article("keep")?.labels.map(\.title), ["Fieldwork"])
         assertValue(try await store.article("remove") == nil, true)
         assertValue(try await store.entries(in: .starred, feedIDs: [], limit: 10).isEmpty, true)

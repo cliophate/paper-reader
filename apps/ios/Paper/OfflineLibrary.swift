@@ -43,6 +43,7 @@ final class OfflineLibrary {
     private(set) var queueIssue: String?
     private(set) var issue: String?
     private(set) var syncing = false
+    private(set) var lastUpdated: Date?
     private(set) var supported: Bool?
 
     @ObservationIgnored private let store: OfflineStore
@@ -149,6 +150,7 @@ final class OfflineLibrary {
         let navigation = try await store.refreshNavigation(api)
         try await publish(contentChanged: true)
         reachedServer()
+        lastUpdated = .now
         return navigation
     }
 
@@ -159,6 +161,10 @@ final class OfflineLibrary {
     func entries(in stream: Stream, limit: Int, after cursor: OfflineStore.ListCursor? = nil,
                  readFilter: ReadFilter = .all) async throws -> [Entry] {
         try await store.entries(in: stream, limit: limit, after: cursor, readFilter: readFilter)
+    }
+
+    func starCounts() async -> [Stream: Int] {
+        (try? await store.starCounts()) ?? [:]
     }
 
     func projected(_ entries: [Entry]) async -> [Entry] {
@@ -370,6 +376,7 @@ final class OfflineLibrary {
             try Task.checkCancellation()
             try await publish(contentChanged: true)
             reachedServer()
+            lastUpdated = .now
             return true
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }

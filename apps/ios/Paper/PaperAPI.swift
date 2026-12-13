@@ -66,7 +66,7 @@ enum PaperError: LocalizedError {
 }
 
 enum Stream: Hashable {
-    case all, starred, category(String), feed(String), view(String)
+    case all, starred, category(String), feed(String), view(String), label(Int)
 
     var requestBody: [String: String] {
         Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
@@ -78,6 +78,7 @@ enum Stream: Hashable {
         case .starred: [URLQueryItem(name: "kind", value: "starred")]
         case let .category(id): [URLQueryItem(name: "kind", value: "category"), URLQueryItem(name: "id", value: id)]
         case let .feed(id): [URLQueryItem(name: "kind", value: "feed"), URLQueryItem(name: "id", value: id)]
+        case let .label(id): [URLQueryItem(name: "kind", value: "label"), URLQueryItem(name: "id", value: String(id))]
         case let .view(id): [URLQueryItem(name: "kind", value: "view"), URLQueryItem(name: "id", value: id)]
         }
     }
@@ -89,6 +90,7 @@ struct NavigationSnapshot: Codable, Equatable {
     let folders: [Folder]
     let uncategorized: [Feed]
     let savedViews: [SavedView]
+    var labels: [SyncLabel]? = nil
 
     func adjustingCounts(unreadByFeed byFeed: [String: Int], starredDelta: Int = 0) -> Self {
         func count(_ feed: Feed) -> Feed {
@@ -101,7 +103,7 @@ struct NavigationSnapshot: Codable, Equatable {
                                   folders: folders.map { folder in
             let feeds = folder.feeds.map(count)
             return Folder(id: folder.id, title: folder.title, unread: feeds.reduce(0) { $0 + $1.unread }, feeds: feeds)
-        }, uncategorized: uncategorized.map(count), savedViews: savedViews)
+        }, uncategorized: uncategorized.map(count), savedViews: savedViews, labels: labels)
     }
 
     var iconsByFeed: [String: String] {
@@ -120,6 +122,7 @@ struct NavigationSnapshot: Codable, Equatable {
         case let .feed(id):
             (folders.lazy.flatMap(\.feeds).first { $0.id == id } ??
                 uncategorized.first { $0.id == id })?.title ?? "Feed"
+        case let .label(id): labels?.first { $0.id == id }?.title ?? "Label"
         case let .view(id): savedViews.first { $0.id == id }?.title ?? "Saved view"
         }
     }
@@ -336,6 +339,28 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         return try decode(data)
     }
 
+    func setOrder(_ order: String, for stream: Stream) async throws {
+        struct Body: Encodable {
+            let stream: [String: String]
+            let order: String
+        }
+        struct Response: Decodable { let order: String }
+        var scope = stream.requestBody
+        if scope["id"] == nil { scope["id"] = scope["kind"] }
+        let response: Response = try await post("/api/streams/order", body: Body(stream: scope, order: order))
+        guard response.order == order else { throw PaperError.invalidResponse }
+    }
+
+    func unreadViewCounts() async throws -> [String: ViewCount] {
+        let (data, _) = try await request("/api/views/counts")
+        return try decode(data)
+    }
+
+    struct ViewCount: Decodable {
+        let count: Int
+        let capped: Bool
+    }
+
     struct ReadPreview: Decodable {
         let count: Int
         let token: String
@@ -367,7 +392,7 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             guard let anchor = entries.first(where: { $0.id == anchorId }) else {
                 throw PaperError.server(409, "The list changed. Choose an article again.")
             }
-            stream = filter.stream.requestBody
+            stream = filter.requestStream.requestBody
             self.anchorId = anchorId
             self.direction = direction
             unreadOnly = filter.readFilter == .unread

@@ -66,7 +66,19 @@ final class PaperTests: XCTestCase {
         let search = StoryFilter(stream: .all, query: "maps OR tides", readFilter: .read)
         XCTAssertTrue(search.requiresPreview)
         XCTAssertEqual(search.searchQuery, "is:read (maps OR tides)")
-        XCTAssertEqual(StoryFilter(stream: .starred, query: "", readFilter: .unread).searchQuery, "is:unread")
+        let stars = StoryFilter(stream: .all, query: "", readFilter: .starred)
+        XCTAssertEqual(StoryFilter(stream: .starred, query: "", readFilter: .unread), stars)
+        XCTAssertEqual(stars.requestStream, .starred)
+        XCTAssertEqual(stars.searchQuery, "")
+        let scoped = StoryFilter(stream: .category("design"), query: "maps OR tides", readFilter: .starred)
+        XCTAssertEqual(scoped.requestStream, .category("design"))
+        XCTAssertEqual(scoped.searchQuery, "is:starred (maps OR tides)")
+        XCTAssertTrue(scoped.requiresPreview)
+        let label = StoryFilter(stream: .label(2), query: "", readFilter: .starred)
+        XCTAssertEqual(label.requestStream.requestBody, ["kind": "label", "id": "2"])
+        XCTAssertTrue(label.supportsOffline)
+        XCTAssertEqual(label.searchQuery, "is:starred")
+        XCTAssertTrue(label.requiresPreview)
     }
 
     func testEntryQueryPreservesPlusCharacters() throws {
@@ -109,6 +121,8 @@ final class PaperTests: XCTestCase {
         ])
         XCTAssertEqual(navigation.title(for: .feed("local:feed:7")), "Field Notes")
         XCTAssertEqual(navigation.title(for: .view("11")), "Long reads")
+        XCTAssertEqual(navigation.title(for: .label(2)), "Coastal surveys")
+        XCTAssertEqual(navigation.unreadCount(in: .label(2)), 1)
     }
 
     func testInboxCountsAndNextUnreadUseAdjustedNavigation() throws {
