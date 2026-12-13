@@ -12,10 +12,10 @@
 .diagnostics-usage { display: grid; grid-template-columns: minmax(0, 140px) minmax(0, 1fr) minmax(36px, max-content); column-gap: 12px; row-gap: 8px; margin: 12px 0; }
 .diagnostics-usage-row { display: contents; }
 .diagnostics-usage-row > * { align-self: center; }
-.diagnostics-usage-row > span { font-size: 12px; overflow-wrap: anywhere; }
-.diagnostics-usage-row strong { text-align: right; font-size: 12px; }
+.diagnostics-usage-row > span { grid-column: 1; font-size: 12px; overflow-wrap: anywhere; }
+.diagnostics-usage-row strong { grid-column: 3; text-align: right; font-size: 12px; }
 .diagnostics-usage-axis { display: flex; grid-column: 2; justify-content: space-between; color: var(--muted); font-size: 11px; }
-.diagnostics-usage svg { display: block; width: 100%; height: 26px; color: var(--signal); }
+.diagnostics-usage svg { grid-column: 2; display: block; width: 100%; height: 26px; color: var(--signal); }
 .diagnostics-usage svg line { stroke: var(--line); }
 .diagnostics-usage svg rect { fill: currentColor; }
 .diagnostics-daily, .diagnostics-table-scroll { font-size: 12px; }

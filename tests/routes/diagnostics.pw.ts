@@ -45,6 +45,12 @@ test('shows app diagnostics, opens stack frames and switches off intake', async 
     await openSettings()
     const panel = page.getByRole('dialog', { name: 'Settings' })
     await expect(page.getByRole('button', { name: '30 days' })).toHaveAttribute('aria-pressed', 'true')
+    const firstChart = page.locator('.diagnostics-usage-row').first()
+    await expect.poll(() => firstChart.evaluate(row => {
+      const [label, chart, count] = Array.from(row.children, item => item.getBoundingClientRect())
+      return chart.width > 200 && label.right < chart.left && chart.right < count.left
+        && label.top < chart.bottom && label.bottom > chart.top
+    })).toBe(true)
     await expect(page.getByRole('heading', { name: '0.1.2' })).toHaveCount(0)
     await expect(page.getByText('MetricKit highlights')).toBeAttached()
     await panel.screenshot({ path: testInfo.outputPath('diagnostics-light.png'), animations: 'disabled' })
