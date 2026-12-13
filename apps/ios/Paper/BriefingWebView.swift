@@ -49,29 +49,21 @@ struct BriefingWebView: UIViewRepresentable {
         }
         reader.onError = onError
         reader.reduceMotion = reduceMotion
-        view.backgroundColor = UIColor(theme.readerBackground)
-        view.scrollView.backgroundColor = UIColor(theme.readerBackground)
-        view.scrollView.indicatorStyle = theme.isDark ? .white : .black
-        let style = ReaderTemplate.Style(
-            theme: theme,
-            fontSize: ReaderTemplate.fontSize(for: CGFloat(min(32, max(14, textSize))), typeSize: typeSize),
-            font: settings.font, lineSpacing: settings.lineSpacing, column: settings.column
+        let (style, styleChanged) = reader.applyStyle(
+            theme: theme, textSize: textSize, typeSize: typeSize,
+            font: settings.font, lineSpacing: settings.lineSpacing, column: settings.column, to: view
         )
-        reader.style = style
         if coordinator.document != document || coordinator.offline != offline {
             coordinator.document = document
             coordinator.offline = offline
             reader.render(ReaderTemplate.render(document, style: style, offline: offline), style: style, in: view)
-        } else {
+        } else if styleChanged {
             reader.updateStyle(in: view)
         }
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.document = nil
-        coordinator.reader.readyFallback?.cancel()
-        view.configuration.userContentController.removeScriptMessageHandler(
-            forName: "readerHighlights", contentWorld: ReaderWebView.Coordinator.world
-        )
+        coordinator.reader.teardown(in: view)
     }
 }

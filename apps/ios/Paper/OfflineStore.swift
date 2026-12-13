@@ -155,8 +155,12 @@ struct OfflineEntryChange: Sendable {
 
 actor OfflineStore {
     static let byteLimit: Int64 = 200 * 1024 * 1024
+    private static let emptyLabels = Data("[]".utf8)
+    private static let sqlBatchSize = 250
 
     private let directory: URL
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
     private var connection: OfflineDatabase?
     private var prepared = false
     let window: OfflineWindow
@@ -204,19 +208,19 @@ actor OfflineStore {
         let file = directory.appending(path: "Library.sqlite")
         let database = try OfflineDatabase(url: file)
         try database.script("""
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
+            PRAGMA temp_store = MEMORY;
             PRAGMA auto_vacuum = FULL;
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS entries (
                 id TEXT PRIMARY KEY, feed TEXT NOT NULL, stamp INTEGER NOT NULL DEFAULT 0,
                 link INTEGER NOT NULL DEFAULT 0, visible INTEGER NOT NULL DEFAULT 0,
                 read INTEGER NOT NULL, starred INTEGER NOT NULL, revision INTEGER, modified INTEGER,
-                label_ids BLOB, summary BLOB, body BLOB, full_body INTEGER NOT NULL DEFAULT 0
+                label_ids BLOB, summary BLOB, body BLOB, full_body INTEGER NOT NULL DEFAULT 0,
+                body_bytes INTEGER NOT NULL DEFAULT 0
             );
-            CREATE INDEX IF NOT EXISTS entry_order ON entries(stamp, link, id);
-            CREATE INDEX IF NOT EXISTS entry_feed ON entries(feed, stamp, link, id);
-            CREATE INDEX IF NOT EXISTS entry_missing_summary ON entries(id) WHERE summary IS NULL;
-            CREATE INDEX IF NOT EXISTS entry_downloads ON entries(stamp, link, id) WHERE body IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS entry_window ON entries(read, starred, stamp, link, id);
             CREATE TABLE IF NOT EXISTS edits (
                 sequence INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, entry TEXT NOT NULL,
                 read_change INTEGER NOT NULL, desired INTEGER NOT NULL, payload BLOB NOT NULL
@@ -235,6 +239,23 @@ actor OfflineStore {
         if !columns.contains("full_body") {
             try database.run("ALTER TABLE entries ADD COLUMN full_body INTEGER NOT NULL DEFAULT 0")
         }
+        if !columns.contains("body_bytes") {
+            try database.run("ALTER TABLE entries ADD COLUMN body_bytes INTEGER NOT NULL DEFAULT 0")
+            try database.run("UPDATE entries SET body_bytes = length(body) WHERE body IS NOT NULL")
+        }
+        try database.script("""
+            DROP INDEX IF EXISTS entry_missing_summary;
+            DROP INDEX IF EXISTS entry_downloads;
+            CREATE INDEX IF NOT EXISTS entry_order ON entries(stamp, link, id);
+            CREATE INDEX IF NOT EXISTS entry_feed ON entries(feed, stamp, link, id);
+            CREATE INDEX IF NOT EXISTS entry_window ON entries(read, starred, stamp, link, id);
+            CREATE INDEX IF NOT EXISTS entry_downloads_bytes ON entries(starred, body_bytes, stamp, link, id) WHERE body IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS entry_starred_summary ON entries(stamp, link, id) WHERE summary IS NOT NULL AND starred = 1;
+            CREATE INDEX IF NOT EXISTS entry_visible_summary ON entries(read, stamp, link, id) WHERE summary IS NOT NULL AND visible = 1;
+            CREATE INDEX IF NOT EXISTS entry_feed_visible ON entries(feed, read, stamp, link, id) WHERE summary IS NOT NULL AND visible = 1;
+            CREATE INDEX IF NOT EXISTS entry_missing_starred ON entries(starred, link, id) WHERE summary IS NULL;
+            CREATE INDEX IF NOT EXISTS entry_missing_unread ON entries(starred, read, link, id) WHERE summary IS NULL;
+            """)
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
                                                ofItemAtPath: file.path(percentEncoded: false))
         return database
@@ -267,8 +288,7 @@ actor OfflineStore {
         // Auto-read may have moved this story into the recent read window.
         // saveArticle only updates existing rows and enforces both caps.
         if article.fullText { return try saveArticle(article, cap: articleCap) }
-        let candidates = try downloadCandidates(cap: articleCap, limit: Int.max, missingOnly: false)
-        guard candidates.contains(article.summary.id) else { return false }
+        guard try isDownloadCandidate(article.summary.id, cap: articleCap) else { return false }
         return try saveArticle(article, cap: articleCap)
     }
 
@@ -411,7 +431,11 @@ actor OfflineStore {
             if stage != .recentRead {
                 try set(stage == .unread ? "order-all" : "order-starred", page.order ?? "newest")
             }
-            for entry in items { try saveSummary(entry, visible: stage != .starred) }
+            if !items.isEmpty {
+                let upsert = try prepareSummaryInsert()
+                let visible = stage != .starred
+                for entry in items { try saveSummary(entry, visible: visible, using: upsert) }
+            }
             try set("checkpoint", next)
         }
     }
@@ -433,14 +457,29 @@ actor OfflineStore {
             var recentReadDirty = checkpoint.recentReadDirty == true
             let deleted = page.deletedEntryIds.map(OfflineDatabase.Value.text)
             if !deleted.isEmpty {
-                let placeholders = Self.placeholders(deleted.count)
-                try database.run("DELETE FROM entries WHERE id IN (\(placeholders))", deleted)
+                try forEachChunk(deleted) { chunk in
+                    try database.run("DELETE FROM entries WHERE id IN (\(Self.placeholders(chunk.count)))", chunk)
+                }
                 try resolveMissingEdits(deleted)
             }
             let readIDs = page.entries.filter { $0.state.read && !$0.state.starred }.map { OfflineDatabase.Value.text($0.id) }
-            let knownRead = try readIDs.isEmpty ? [] : Set(database.query("""
-                SELECT id FROM entries WHERE id IN (\(Self.placeholders(readIDs.count)))
-                """, readIDs) { $0.text(0) })
+            var knownRead: Set<String> = []
+            if !readIDs.isEmpty {
+                try forEachChunk(readIDs) { chunk in
+                    let found = try database.query("""
+                        SELECT id FROM entries WHERE id IN (\(Self.placeholders(chunk.count)))
+                        """, chunk) { $0.text(0) }
+                    knownRead.formUnion(found)
+                }
+            }
+            let upsert = try database.prepare("""
+                INSERT INTO entries(id, feed, link, read, starred, revision, modified, label_ids)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET feed = excluded.feed, link = excluded.link,
+                    read = excluded.read, starred = excluded.starred, revision = excluded.revision,
+                    modified = excluded.modified, label_ids = excluded.label_ids
+                WHERE entries.modified IS NULL OR entries.modified <= excluded.modified
+                """)
             for entry in page.entries {
                 let state = entry.state
                 if state.read && !state.starred, !knownRead.contains(entry.id) {
@@ -448,16 +487,10 @@ actor OfflineStore {
                     recentReadDirty = true
                     continue
                 }
-                try database.run("""
-                    INSERT INTO entries(id, feed, link, read, starred, revision, modified, label_ids)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET feed = excluded.feed, link = excluded.link,
-                        read = excluded.read, starred = excluded.starred, revision = excluded.revision,
-                        modified = excluded.modified, label_ids = excluded.label_ids
-                    WHERE entries.modified IS NULL OR entries.modified <= excluded.modified
-                    """, [.text(entry.id), .text(entry.feedId), .int(entry.linkNumber), .bool(state.read),
-                          .bool(state.starred), .int(state.stateRevision), .int(state.modifiedAtMs),
-                          .data(try JSONEncoder().encode(entry.labelIds))])
+                let labels = entry.labelIds.isEmpty ? Self.emptyLabels : try encoder.encode(entry.labelIds)
+                try upsert.run([.text(entry.id), .text(entry.feedId), .int(entry.linkNumber), .bool(state.read),
+                                .bool(state.starred), .int(state.stateRevision), .int(state.modifiedAtMs),
+                                .data(labels)])
             }
             try set("labels", page.labels)
             try pruneWindow()
@@ -470,7 +503,16 @@ actor OfflineStore {
     func refreshRecentRead(_ items: [Entry]) throws {
         guard var checkpoint = try checkpoint() else { return }
         try database.transaction {
-            for entry in items { try saveSummary(entry, visible: true, updateState: true) }
+            if !items.isEmpty {
+                let upsert = try prepareSummaryInsert()
+                let stateUpdate = try prepareStateUpdate()
+                for entry in items {
+                    try saveSummary(entry, visible: true, using: upsert)
+                    try updateState(OfflineState(read: entry.read, starred: entry.starred,
+                                                 stateRevision: entry.stateRevision, modifiedAtMs: entry.modifiedAtMs),
+                                    for: entry.id, ifOlder: true, using: stateUpdate)
+                }
+            }
             try pruneWindow()
             checkpoint.recentReadDirty = false
             try set("checkpoint", checkpoint)
@@ -519,6 +561,7 @@ actor OfflineStore {
 
     func entries(in stream: Stream, feedIDs: Set<String>? = nil, limit: Int, after cursor: ListCursor? = nil,
                  readFilter: ReadFilter = .all) throws -> [Entry] {
+        let source = try entrySource()
         let scope: String
         var arguments: [OfflineDatabase.Value]
         let order: String?
@@ -528,11 +571,12 @@ actor OfflineStore {
             // Navigation can change independently of entry state.
             let feedIDs = try feedIDs ?? activeFeedIDs()
             guard !feedIDs.isEmpty else { return [] }
-            scope = visibility + "feed IN (\(Self.placeholders(feedIDs.count)))"
+            // Unary + keeps SQLite scanning in sort order instead of temp-sorting every feed.
+            scope = visibility + "+feed IN (\(Self.placeholders(feedIDs.count)))"
             arguments = feedIDs.map(OfflineDatabase.Value.text)
             order = try setting("order-all")
         case .starred:
-            scope = "local_starred = 1"
+            scope = "\(source.starred) = 1"
             arguments = []
             order = try setting("order-starred")
         case .feed(let feed):
@@ -553,9 +597,9 @@ actor OfflineStore {
             return []
         }
         let state = switch readFilter {
-        case .unread: " AND local_read = 0"
-        case .starred: " AND local_starred = 1"
-        case .read: " AND local_read = 1"
+        case .unread: " AND \(source.read) = 0"
+        case .starred: " AND \(source.starred) = 1"
+        case .read: " AND \(source.read) = 1"
         case .all: ""
         }
         let direction = order == "oldest" ? "ASC" : "DESC"
@@ -567,7 +611,7 @@ actor OfflineStore {
             arguments += [.int(cursor.stamp), .int(cursor.link), .text(cursor.id)]
         }
         return try database.query("""
-            SELECT summary, local_read, local_starred, link FROM local_entries
+            SELECT summary, \(source.read), \(source.starred), link FROM \(source.table)
             WHERE summary IS NOT NULL AND \(scope)\(state)\(boundary)
             ORDER BY stamp \(direction), link \(direction), id \(direction) LIMIT ?
             """, arguments + [.int(Int64(limit))], map: decodeEntry)
@@ -586,11 +630,12 @@ actor OfflineStore {
     func entryChanges(_ entries: [Entry]) throws -> [OfflineEntryChange] {
         guard !entries.isEmpty else { return [] }
         let database = try self.database
+        let source = try entrySource()
         var matches: [String: (Bool, Bool)] = [:]
-        for start in stride(from: 0, to: entries.count, by: 250) {
-            let ids = entries[start..<min(start + 250, entries.count)].map { OfflineDatabase.Value.text($0.id) }
+        let allIDs = entries.map { OfflineDatabase.Value.text($0.id) }
+        try forEachChunk(allIDs) { ids in
             let flags = try database.query("""
-                SELECT id, local_read, local_starred FROM local_entries
+                SELECT id, \(source.read), \(source.starred) FROM \(source.table)
                 WHERE id IN (\(Self.placeholders(ids.count)))
                 """, ids) { ($0.text(0), $0.int(1) != 0, $0.int(2) != 0) }
             for (id, read, starred) in flags { matches[id] = (read, starred) }
@@ -623,6 +668,7 @@ actor OfflineStore {
     }
 
     func counts(for navigation: NavigationSnapshot) throws -> NavigationSnapshot {
+        guard try hasEdits() else { return navigation }
         let changes = try database.query("""
             SELECT feed, label_ids, read - local_read FROM local_entries
             WHERE id IN (SELECT entry FROM edits WHERE read_change = 1) AND read != local_read
@@ -662,10 +708,10 @@ actor OfflineStore {
             SELECT body, label_ids FROM entries WHERE id = ? AND body IS NOT NULL
             """, [.text(id)]) { ($0.data(0), $0.optionalData(1)) }.first
         guard let (body, labelIDs) = row else { return nil }
-        var article = try JSONDecoder().decode(Article.self, from: body)
+        var article = try decoder.decode(Article.self, from: body)
         guard let labelIDs else { return article }
-        let ids = Set(try JSONDecoder().decode([Int].self, from: labelIDs))
-        article.labels = try labels().filter { ids.contains($0.id) }.map { Article.Label(title: $0.title) }
+        let ids = Set(try decoder.decode([Int].self, from: labelIDs))
+        article.labels = ids.isEmpty ? [] : try labels().filter { ids.contains($0.id) }.map { Article.Label(title: $0.title) }
         return article
     }
 
@@ -682,8 +728,8 @@ actor OfflineStore {
                 """, batch) { row in
                 let id = row.text(0)
                 let title = navigation[row.text(1)]
-                    ?? row.optionalData(2).flatMap { try? JSONDecoder().decode(Entry.self, from: $0).feedTitle }
-                    ?? row.optionalData(3).flatMap { try? JSONDecoder().decode(String.self, from: $0) }
+                    ?? row.optionalData(2).flatMap { try? decoder.decode(Entry.self, from: $0).feedTitle }
+                    ?? row.optionalData(3).flatMap { try? decoder.decode(String.self, from: $0) }
                 return (id, title)
             }
             for (id, title) in rows { titles[id] = title }
@@ -735,32 +781,59 @@ actor OfflineStore {
         let missing = requested.filter { !found.contains($0) }.map(OfflineDatabase.Value.text)
         try database.transaction {
             if !missing.isEmpty {
-                try database.run("""
-                    DELETE FROM entries WHERE id IN (\(Self.placeholders(missing.count))) AND summary IS NULL
-                    AND NOT EXISTS (SELECT 1 FROM edits WHERE entry = entries.id)
-                    """, missing)
+                try forEachChunk(missing) { chunk in
+                    try database.run("""
+                        DELETE FROM entries WHERE id IN (\(Self.placeholders(chunk.count))) AND summary IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM edits WHERE entry = entries.id)
+                        """, chunk)
+                }
             }
-            for article in articles {
-                try saveSummary(article.summary, visible: feedIDs.contains(article.summary.feedId), existingOnly: true)
+            if !articles.isEmpty {
+                let update = try prepareSummaryUpdate()
+                for article in articles {
+                    try saveSummary(article.summary, visible: feedIDs.contains(article.summary.feedId),
+                                    existingOnly: true, using: update)
+                }
             }
         }
     }
 
+    private func candidateCTE(using source: EntrySource) -> String {
+        """
+        WITH pinned AS (
+            SELECT id FROM \(source.table) WHERE body IS NOT NULL AND \(source.starred) = 1
+        ), stars AS (
+            SELECT id, body IS NULL AS missing FROM \(source.table)
+            WHERE summary IS NOT NULL AND \(source.starred) = 1 AND body IS NULL
+            ORDER BY stamp DESC, link DESC, id DESC
+            LIMIT max(0, ?1 - (SELECT count(*) FROM pinned))
+        ), unread AS (
+            SELECT id, body IS NULL AS missing FROM \(source.table)
+            WHERE summary IS NOT NULL AND visible = 1 AND \(source.starred) = 0 AND \(source.read) = 0
+            ORDER BY stamp DESC, link DESC, id DESC
+            LIMIT max(0, ?1 - (SELECT count(*) FROM pinned) - (SELECT count(*) FROM stars))
+        )
+        """
+    }
+
+    private func isDownloadCandidate(_ id: String, cap: Int) throws -> Bool {
+        let exists = try database.query("SELECT 1 FROM entries WHERE id = ? LIMIT 1", [.text(id)]) { _ in true }.first ?? false
+        guard exists else { return false }
+        let source = try entrySource()
+        return try database.query("""
+            \(candidateCTE(using: source))
+            SELECT 1 FROM (
+                SELECT id FROM pinned
+                UNION ALL SELECT id FROM stars
+                UNION ALL SELECT id FROM unread
+            ) WHERE id = ?2 LIMIT 1
+            """, [.int(Int64(cap)), .text(id)]) { _ in true }.first ?? false
+    }
+
     func downloadCandidates(cap: Int, limit: Int, missingOnly: Bool) throws -> [String] {
-        try database.query("""
-            WITH pinned AS (
-                SELECT id FROM local_entries WHERE body IS NOT NULL AND local_starred = 1
-            ), stars AS (
-                SELECT id, body IS NULL AS missing FROM local_entries
-                WHERE summary IS NOT NULL AND local_starred = 1 AND body IS NULL
-                ORDER BY stamp DESC, link DESC, id DESC
-                LIMIT max(0, ?1 - (SELECT count(*) FROM pinned))
-            ), unread AS (
-                SELECT id, body IS NULL AS missing FROM local_entries
-                WHERE summary IS NOT NULL AND visible = 1 AND local_starred = 0 AND local_read = 0
-                ORDER BY stamp DESC, link DESC, id DESC
-                LIMIT max(0, ?1 - (SELECT count(*) FROM pinned) - (SELECT count(*) FROM stars))
-            )
+        let source = try entrySource()
+        return try database.query("""
+            \(candidateCTE(using: source))
             SELECT id FROM (
                 SELECT id, 0 AS missing FROM pinned
                 UNION ALL SELECT id, missing FROM stars
@@ -783,16 +856,21 @@ actor OfflineStore {
         guard !articles.isEmpty else { return true }
         let ids = articles.map { OfflineDatabase.Value.text($0.summary.id) }
         return try database.transaction {
-            let states = try database.query("""
-                SELECT id, local_starred, length(body), full_body FROM local_entries
-                WHERE id IN (\(Self.placeholders(ids.count)))
-                """, ids) { ($0.text(0), ($0.int(1) != 0, $0.optionalInt(2), $0.int(3) != 0)) }
-            let byID = Dictionary(uniqueKeysWithValues: states)
+            let source = try entrySource()
+            var byID: [String: (Bool, Int64?, Bool)] = [:]
+            try forEachChunk(ids) { chunk in
+                let states = try database.query("""
+                    SELECT id, \(source.starred), CASE WHEN body IS NULL THEN NULL ELSE body_bytes END, full_body
+                    FROM \(source.table)
+                    WHERE id IN (\(Self.placeholders(chunk.count)))
+                    """, chunk) { ($0.text(0), ($0.int(1) != 0, $0.optionalInt(2), $0.int(3) != 0)) }
+                for (id, state) in states { byID[id] = state }
+            }
             var pinned = try database.query("""
-                SELECT count(*), coalesce(sum(length(body)), 0) FROM local_entries
-                WHERE body IS NOT NULL AND local_starred = 1
+                SELECT count(*), coalesce(sum(body_bytes), 0) FROM \(source.table)
+                WHERE body IS NOT NULL AND \(source.starred) = 1
                 """) { OfflineUsage(articles: Int($0.int(0)), bytes: $0.int(1)) }.first ?? OfflineUsage()
-            let encoder = JSONEncoder()
+            let updateBody = try database.prepare("UPDATE entries SET body = ?, body_bytes = ?, full_body = ? WHERE id = ?")
             var skipped = false
             for article in articles {
                 let id = article.summary.id
@@ -804,8 +882,7 @@ actor OfflineStore {
                 let otherPinned = pinned.articles - (replacingStar ? 1 : 0)
                 let addedBytes = Int64(body.count) - (replacingStar ? previousSize ?? 0 : 0)
                 guard otherPinned < cap, pinned.bytes + addedBytes <= byteLimit else { skipped = true; continue }
-                try database.run("UPDATE entries SET body = ?, full_body = ? WHERE id = ?",
-                                 [.data(body), .bool(article.fullText), .text(id)])
+                try updateBody.run([.data(body), .int(Int64(body.count)), .bool(article.fullText), .text(id)])
                 if starred {
                     if !replacingStar { pinned.articles += 1 }
                     pinned.bytes += addedBytes
@@ -813,9 +890,12 @@ actor OfflineStore {
             }
             try trim(cap: cap, byteLimit: byteLimit)
             if skipped { return false }
-            let saved = try database.query("""
-                SELECT count(*) FROM entries WHERE body IS NOT NULL AND id IN (\(Self.placeholders(ids.count)))
-                """, ids) { Int($0.int(0)) }.first ?? 0
+            var saved = 0
+            try forEachChunk(ids) { chunk in
+                saved += try database.query("""
+                    SELECT count(*) FROM entries WHERE body IS NOT NULL AND id IN (\(Self.placeholders(chunk.count)))
+                    """, chunk) { Int($0.int(0)) }.first ?? 0
+            }
             return saved == ids.count
         }
     }
@@ -825,17 +905,18 @@ actor OfflineStore {
     }
 
     private func trim(cap: Int, byteLimit: Int64) throws {
+        let source = try entrySource()
         try database.run("""
-            UPDATE entries SET body = NULL, full_body = 0 WHERE id IN (
-                SELECT id FROM local_entries WHERE body IS NOT NULL AND local_starred = 0
-                AND (visible = 0 OR (local_read = 1 AND full_body = 0))
+            UPDATE entries SET body = NULL, body_bytes = 0, full_body = 0 WHERE id IN (
+                SELECT id FROM \(source.table) WHERE body IS NOT NULL AND \(source.starred) = 0
+                AND (visible = 0 OR (\(source.read) = 1 AND full_body = 0))
             )
             """)
         var usage = try usage()
         guard usage.articles > cap || usage.bytes > byteLimit else { return }
         let removable = try database.query("""
-            SELECT id, length(body) FROM local_entries WHERE body IS NOT NULL AND local_starred = 0
-            ORDER BY local_read DESC, stamp, link, id
+            SELECT id, body_bytes FROM \(source.table) WHERE body IS NOT NULL AND \(source.starred) = 0
+            ORDER BY \(source.read) DESC, stamp, link, id
             """) { ($0.text(0), $0.int(1)) }
         var evicted: [OfflineDatabase.Value] = []
         for (id, bytes) in removable {
@@ -844,14 +925,13 @@ actor OfflineStore {
             usage.bytes -= bytes
             if usage.articles <= cap, usage.bytes <= byteLimit { break }
         }
-        for start in stride(from: 0, to: evicted.count, by: 250) {
-            let ids = Array(evicted[start..<min(start + 250, evicted.count)])
-            try database.run("UPDATE entries SET body = NULL, full_body = 0 WHERE id IN (\(Self.placeholders(ids.count)))", ids)
+        try forEachChunk(evicted) { ids in
+            try database.run("UPDATE entries SET body = NULL, body_bytes = 0, full_body = 0 WHERE id IN (\(Self.placeholders(ids.count)))", ids)
         }
     }
 
     func usage() throws -> OfflineUsage {
-        try database.query("SELECT count(*), coalesce(sum(length(body)), 0) FROM entries WHERE body IS NOT NULL") {
+        try database.query("SELECT count(*), coalesce(sum(body_bytes), 0) FROM entries WHERE body IS NOT NULL") {
             OfflineUsage(articles: Int($0.int(0)), bytes: $0.int(1))
         }.first ?? OfflineUsage()
     }
@@ -864,25 +944,25 @@ actor OfflineStore {
                                    headline: entry.headline)
             try database.run("INSERT INTO edits(id, entry, read_change, desired, payload) VALUES (?, ?, ?, ?, ?)",
                              [.text(edit.id.uuidString), .text(entry.id), .bool(operation.isReadChange),
-                              .bool(operation.value), .data(try JSONEncoder().encode(edit))])
+                              .bool(operation.value), .data(try encoder.encode(edit))])
         }
     }
 
     func edits() throws -> [OfflineEdit] {
         try database.query("SELECT payload FROM edits ORDER BY sequence") {
-            try JSONDecoder().decode(OfflineEdit.self, from: $0.data(0))
+            try decoder.decode(OfflineEdit.self, from: $0.data(0))
         }
     }
 
     func queueHeads() throws -> [OfflineEdit] {
         try database.query("SELECT payload FROM edits WHERE sequence IN (SELECT min(sequence) FROM edits GROUP BY entry) ORDER BY sequence") {
-            try JSONDecoder().decode(OfflineEdit.self, from: $0.data(0))
+            try decoder.decode(OfflineEdit.self, from: $0.data(0))
         }
     }
 
     func retry(_ edit: OfflineEdit) throws {
         try database.run("UPDATE edits SET payload = ? WHERE id = ?",
-                         [.data(try JSONEncoder().encode(edit)), .text(edit.id.uuidString)])
+                         [.data(try encoder.encode(edit)), .text(edit.id.uuidString)])
     }
 
     func resolve(_ edit: OfflineEdit, with result: MutationResult) throws {
@@ -894,7 +974,7 @@ actor OfflineStore {
                 try database.run("DELETE FROM edits WHERE id = ?", [.text(edit.id.uuidString)])
                 if var next = try database.query("""
                     SELECT payload FROM edits WHERE entry = ? AND read_change = ? ORDER BY sequence LIMIT 1
-                    """, [.text(edit.entryID), field], map: { try JSONDecoder().decode(OfflineEdit.self, from: $0.data(0)) }).first {
+                    """, [.text(edit.entryID), field], map: { try decoder.decode(OfflineEdit.self, from: $0.data(0)) }).first {
                     if edit.operation.isReadChange { next.base.read = state.read }
                     else { next.base.starred = state.starred }
                     try retry(next)
@@ -947,6 +1027,7 @@ actor OfflineStore {
             guard !edits.isEmpty else { return }
             let receipts = try await api.saveReading(edits)
             positions = try readingPositions()
+            let before = positions.pending
             for (edit, receipt) in zip(edits, receipts) {
                 positions.reconcile(receipt, sent: edit)
                 if receipt.status == .saved, readingBases[edit.id] == edit.base {
@@ -954,6 +1035,7 @@ actor OfflineStore {
                 }
             }
             try set("reading", positions)
+            if positions.pending == before { return }
         }
     }
 
@@ -970,16 +1052,22 @@ actor OfflineStore {
     }
 
     private func resolveMissingEdits(_ ids: [OfflineDatabase.Value]) throws {
-        let scope = "entry IN (\(Self.placeholders(ids.count)))"
-        if try database.query("SELECT 1 FROM edits WHERE \(scope) LIMIT 1", ids, map: { _ in true }).first == true {
-            try database.run("DELETE FROM edits WHERE \(scope)", ids)
+        var removedAny = false
+        try forEachChunk(ids) { chunk in
+            let scope = "entry IN (\(Self.placeholders(chunk.count)))"
+            if try database.query("SELECT 1 FROM edits WHERE \(scope) LIMIT 1", chunk, map: { _ in true }).first == true {
+                try database.run("DELETE FROM edits WHERE \(scope)", chunk)
+                removedAny = true
+            }
+        }
+        if removedAny {
             try addNotice("An article with pending changes was removed from the server.")
         }
     }
 
     private func entryHeadline(_ id: String) throws -> String? {
         try database.query("SELECT summary FROM entries WHERE id = ? AND summary IS NOT NULL", [.text(id)]) {
-            try JSONDecoder().decode(Entry.self, from: $0.data(0)).headline
+            try decoder.decode(Entry.self, from: $0.data(0)).headline
         }.first
     }
 
@@ -990,40 +1078,66 @@ actor OfflineStore {
         }.first
     }
 
-    private func updateState(_ state: OfflineState, for id: String, ifOlder: Bool = false) throws {
-        try database.run("""
+    private func prepareStateUpdate() throws -> OfflineDatabase.Statement {
+        try database.prepare("""
             UPDATE entries SET read = ?, starred = ?, revision = coalesce(?, revision), modified = coalesce(?, modified)
             WHERE id = ? AND (? = 0 OR modified IS NULL OR modified <= ?)
-            """, [.bool(state.read), .bool(state.starred), .int(state.stateRevision),
-                  .int(state.modifiedAtMs), .text(id), .bool(ifOlder), .int(state.modifiedAtMs ?? Int64.max)])
+            """)
     }
 
-    private func saveSummary(_ entry: Entry, visible: Bool, existingOnly: Bool = false, updateState: Bool = false) throws {
-        let summary = try JSONEncoder().encode(entry)
-        let labelIDs = try entry.labels.map { try JSONEncoder().encode($0.compactMap(\.id)) }
-            .map(OfflineDatabase.Value.data) ?? .int(nil)
-        if existingOnly {
-            try database.run("UPDATE entries SET summary = ?, stamp = ?, visible = max(visible, ?) WHERE id = ?",
-                             [.data(summary), .int(entry.timestamp), .bool(visible), .text(entry.id)])
+    private func updateState(_ state: OfflineState, for id: String, ifOlder: Bool = false,
+                             using statement: OfflineDatabase.Statement? = nil) throws {
+        let values: [OfflineDatabase.Value] = [
+            .bool(state.read), .bool(state.starred), .int(state.stateRevision),
+            .int(state.modifiedAtMs), .text(id), .bool(ifOlder), .int(state.modifiedAtMs ?? Int64.max)
+        ]
+        if let statement {
+            try statement.run(values)
         } else {
-            try database.run("""
-                INSERT INTO entries(id, feed, stamp, link, visible, read, starred, revision, modified, summary, label_ids)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET stamp = excluded.stamp, visible = max(entries.visible, excluded.visible),
-                    summary = excluded.summary, label_ids = coalesce(entries.label_ids, excluded.label_ids)
-                """, [.text(entry.id), .text(entry.feedId), .int(entry.timestamp), .int(entry.linkNumber ?? 0),
-                      .bool(visible), .bool(entry.read), .bool(entry.starred), .int(entry.stateRevision),
-                      .int(entry.modifiedAtMs), .data(summary), labelIDs])
+            try prepareStateUpdate().run(values)
         }
-        if updateState {
-            try self.updateState(OfflineState(read: entry.read, starred: entry.starred,
-                                              stateRevision: entry.stateRevision, modifiedAtMs: entry.modifiedAtMs),
-                                 for: entry.id, ifOlder: true)
+    }
+
+    private func prepareSummaryUpdate() throws -> OfflineDatabase.Statement {
+        try database.prepare("UPDATE entries SET summary = ?, stamp = ?, visible = max(visible, ?) WHERE id = ?")
+    }
+
+    private func prepareSummaryInsert() throws -> OfflineDatabase.Statement {
+        try database.prepare("""
+            INSERT INTO entries(id, feed, stamp, link, visible, read, starred, revision, modified, summary, label_ids)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET stamp = excluded.stamp, visible = max(entries.visible, excluded.visible),
+                summary = excluded.summary, label_ids = coalesce(entries.label_ids, excluded.label_ids)
+            """)
+    }
+
+    private func saveSummary(_ entry: Entry, visible: Bool, existingOnly: Bool = false,
+                             using statement: OfflineDatabase.Statement? = nil) throws {
+        let summary = try encoder.encode(entry)
+        if existingOnly {
+            let values: [OfflineDatabase.Value] = [.data(summary), .int(entry.timestamp), .bool(visible), .text(entry.id)]
+            if let statement { try statement.run(values) }
+            else { try prepareSummaryUpdate().run(values) }
+        } else {
+            let labelIDs: OfflineDatabase.Value
+            if let labels = entry.labels {
+                let ids = labels.compactMap(\.id)
+                labelIDs = .data(ids.isEmpty ? Self.emptyLabels : try encoder.encode(ids))
+            } else {
+                labelIDs = .int(nil)
+            }
+            let values: [OfflineDatabase.Value] = [
+                .text(entry.id), .text(entry.feedId), .int(entry.timestamp), .int(entry.linkNumber ?? 0),
+                .bool(visible), .bool(entry.read), .bool(entry.starred), .int(entry.stateRevision),
+                .int(entry.modifiedAtMs), .data(summary), labelIDs
+            ]
+            if let statement { try statement.run(values) }
+            else { try prepareSummaryInsert().run(values) }
         }
     }
 
     private func decodeEntry(_ row: OfflineDatabase.Row) throws -> Entry {
-        var entry = try JSONDecoder().decode(Entry.self, from: row.data(0))
+        var entry = try decoder.decode(Entry.self, from: row.data(0))
         entry.read = row.int(1) != 0
         entry.starred = row.int(2) != 0
         entry.linkNumber = row.int(3)
@@ -1032,13 +1146,29 @@ actor OfflineStore {
 
     private func setting<T: Decodable>(_ key: String) throws -> T? {
         try database.query("SELECT value FROM settings WHERE key = ?", [.text(key)]) {
-            try JSONDecoder().decode(T.self, from: $0.data(0))
+            try decoder.decode(T.self, from: $0.data(0))
         }.first
     }
 
     private func set<T: Encodable>(_ key: String, _ value: T) throws {
         try database.run("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                         [.text(key), .data(try JSONEncoder().encode(value))])
+                         [.text(key), .data(try encoder.encode(value))])
+    }
+
+    private typealias EntrySource = (table: String, read: String, starred: String)
+
+    private func hasEdits() throws -> Bool {
+        try database.query("SELECT 1 FROM edits LIMIT 1") { _ in true }.first ?? false
+    }
+
+    private func entrySource() throws -> EntrySource {
+        try hasEdits() ? ("local_entries", "local_read", "local_starred") : ("entries", "read", "starred")
+    }
+
+    private func forEachChunk<T>(_ items: [T], _ work: ([T]) throws -> Void) throws {
+        for start in stride(from: 0, to: items.count, by: Self.sqlBatchSize) {
+            try work(Array(items[start..<min(start + Self.sqlBatchSize, items.count)]))
+        }
     }
 
     private static func placeholders(_ count: Int) -> String {

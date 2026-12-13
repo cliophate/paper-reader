@@ -169,11 +169,13 @@ struct ReadingPreferenceConflict: LocalizedError {
 
 @Observable @MainActor
 final class ReadingSettings {
+    private static let maxFullTextAttempts = 200
     private var snapshot = ReadingPreferences()
     private var pending: [ReadingPreferences.Key: String] = [:]
     private var bases: [ReadingPreferences.Key: String] = [:]
     private(set) var loaded = false
     @ObservationIgnored private var fullTextAttempts: Set<String> = []
+    @ObservationIgnored private var fullTextAttemptOrder: [String] = []
     private var syncing = false
     private var sequence = 0
     private let writer = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -200,7 +202,13 @@ final class ReadingSettings {
     }
 
     func beginAutomaticFullText(for id: String) -> Bool {
-        fullTextAttempts.insert(id).inserted
+        guard fullTextAttempts.insert(id).inserted else { return false }
+        fullTextAttemptOrder.append(id)
+        if fullTextAttemptOrder.count > Self.maxFullTextAttempts {
+            let evicted = fullTextAttemptOrder.removeFirst()
+            fullTextAttempts.remove(evicted)
+        }
+        return true
     }
 
     private func value(_ key: ReadingPreferences.Key) -> String {

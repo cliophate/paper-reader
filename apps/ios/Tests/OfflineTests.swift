@@ -887,6 +887,63 @@ final class OfflineTests: XCTestCase {
         return result
     }
 
+    @MainActor
+    func testBodyBytesMigrationAndChunkedDeletions() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let legacyBody = try JSONEncoder().encode(article(entry("legacy", time: 10)))
+        do {
+            let db = try OfflineDatabase(url: directory.appending(path: "Library.sqlite"))
+            try db.script("""
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+                CREATE TABLE entries (
+                    id TEXT PRIMARY KEY, feed TEXT NOT NULL, stamp INTEGER NOT NULL DEFAULT 0,
+                    link INTEGER NOT NULL DEFAULT 0, visible INTEGER NOT NULL DEFAULT 0,
+                    read INTEGER NOT NULL, starred INTEGER NOT NULL, revision INTEGER, modified INTEGER,
+                    label_ids BLOB, summary BLOB, body BLOB, full_body INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX entry_missing_summary ON entries(id) WHERE summary IS NULL;
+                CREATE INDEX entry_downloads ON entries(stamp, link, id) WHERE body IS NOT NULL;
+                CREATE TABLE edits (
+                    sequence INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, entry TEXT NOT NULL,
+                    read_change INTEGER NOT NULL, desired INTEGER NOT NULL, payload BLOB NOT NULL
+                );
+                """)
+            try db.run("INSERT INTO entries(id, feed, stamp, link, visible, read, starred, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       [.text("legacy"), .text("feed"), .int(10), .int(10), .bool(true), .bool(false), .bool(false), .data(legacyBody)])
+        }
+
+        let store = OfflineStore(directory: directory)
+        assertValue(try await store.usage(), OfflineUsage(articles: 1, bytes: Int64(legacyBody.count)))
+
+        let items = (1...310).map { entry("item-\($0)", time: Int64($0)) }
+        try await rebuild(store, entries: items)
+        let deleted = (1...300).map { "\"item-\($0)\"" }.joined(separator: ",")
+        let before = try await checkpoint(store)
+        try await store.apply(try page(time: 120, deleted: deleted), etag: nil, after: before)
+        let remaining = try await store.entries(in: .all, feedIDs: ["feed"], limit: 50)
+        XCTAssertEqual(remaining.count, 10)
+        XCTAssertEqual(remaining.first?.id, "item-310")
+    }
+
+    @MainActor
+    func testCacheOpenedRespectsDownloadCandidateWindow() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let newest = entry("newest", time: 20)
+        let older = entry("older", time: 10)
+        let unknown = entry("unknown", time: 30)
+        try await rebuild(store, entries: [newest, older])
+        try await store.changeCap(1)
+        assertValue(try await store.cacheOpened(article(unknown)), false)
+        assertValue(try await store.cacheOpened(article(older)), false)
+        assertValue(try await store.cacheOpened(article(newest)), true)
+        assertValue(try await store.downloaded(newest.id), true)
+        assertValue(try await store.downloaded(older.id), false)
+    }
+
     private func assertValue<Value: Equatable>(_ actual: Value, _ expected: Value,
                                                file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(actual, expected, file: file, line: line)

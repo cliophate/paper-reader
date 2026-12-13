@@ -104,6 +104,7 @@ struct NavigationSnapshot: Codable, Equatable {
 
     func adjustingCounts(unreadByFeed byFeed: [String: Int], unreadByLabel: [Int: Int] = [:],
                          starredDelta: Int = 0) -> Self {
+        guard !byFeed.isEmpty || !unreadByLabel.isEmpty || starredDelta != 0 else { return self }
         func count(_ feed: Feed) -> Feed {
             Feed(id: feed.id, title: feed.title, url: feed.url, unread: max(0, feed.unread + (byFeed[feed.id] ?? 0)),
                  iconUrl: feed.iconUrl)
@@ -115,8 +116,16 @@ struct NavigationSnapshot: Codable, Equatable {
             }
             return adjusted
         }
-        let feeds = folders.flatMap(\.feeds) + uncategorized
-        let total = Set(feeds.map(\.id)).reduce(unread) { $0 + (byFeed[$1] ?? 0) }
+        var seen = Set<String>()
+        var total = unread
+        for folder in folders {
+            for feed in folder.feeds where seen.insert(feed.id).inserted {
+                total += byFeed[feed.id] ?? 0
+            }
+        }
+        for feed in uncategorized where seen.insert(feed.id).inserted {
+            total += byFeed[feed.id] ?? 0
+        }
         return NavigationSnapshot(unread: max(0, total), starred: max(0, starred + starredDelta),
                                   folders: folders.map { folder in
             let feeds = folder.feeds.map(count)
@@ -787,6 +796,9 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             throw PaperError.invalidResponse
         }
         var data = Data()
+        if response.expectedContentLength > 0 {
+            data.reserveCapacity(Int(response.expectedContentLength))
+        }
         for try await byte in bytes {
             guard data.count < limit else {
                 bytes.task.cancel()
@@ -803,6 +815,8 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     private static func makeSession(allowStoredCredentials: Bool = true) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
+        config.timeoutIntervalForRequest = 25
+        config.timeoutIntervalForResource = 60
         if !allowStoredCredentials { config.urlCredentialStorage = nil }
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil

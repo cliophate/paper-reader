@@ -56,6 +56,8 @@ final class OfflineLibrary {
     @ObservationIgnored private var networkWorker: UUID?
     @ObservationIgnored private var paused = false
     @ObservationIgnored private var cleared = false
+    @ObservationIgnored private var pendingExpedite = false
+    @ObservationIgnored private var pendingResumeDownloads = false
 
     private enum Wake: Sendable { case reconnected, edited, retry, timer, progress }
 
@@ -85,6 +87,7 @@ final class OfflineLibrary {
         do {
             try await store.prepare()
             try await publish()
+            if supported == true, pendingCount > 0 { events?.yield(.edited) }
         } catch {
             issue = error.localizedDescription
         }
@@ -103,6 +106,8 @@ final class OfflineLibrary {
     func clear() async {
         paused = true
         cleared = true
+        pendingExpedite = false
+        pendingResumeDownloads = false
         let work = activeWork
         work?.cancel()
         _ = await work?.value
@@ -120,6 +125,8 @@ final class OfflineLibrary {
         activeWork?.cancel()
         listRefresh?.cancel()
         listRefresh = nil
+        events?.finish()
+        events = nil
     }
 
     func dismissNotice() {
@@ -257,14 +264,28 @@ final class OfflineLibrary {
     func refresh(api: any OfflineTransport, expedite: Bool = false, resumeDownloads: Bool = true,
                  onExpired: @escaping @MainActor () -> Void = {}) async -> Bool {
         guard pathAvailable, !paused else { return false }
+        let resumingFromClear = resumeDownloads && cleared
         if resumeDownloads { cleared = false }
-        if let activeWork { return await activeWork.value }
+        if let activeWork {
+            if expedite { pendingExpedite = true }
+            if resumingFromClear { pendingResumeDownloads = true }
+            let result = await activeWork.value
+            guard !Task.isCancelled, pathAvailable, !paused,
+                  pendingExpedite || pendingResumeDownloads else { return result }
+            let followExpedite = pendingExpedite
+            let followResume = pendingResumeDownloads
+            pendingExpedite = false
+            pendingResumeDownloads = false
+            return await refresh(api: api, expedite: followExpedite, resumeDownloads: followResume, onExpired: onExpired)
+        }
         let work = Task {
-            await sync(api: api, expedite: expedite, onExpired: onExpired)
+            let result = await sync(api: api, expedite: expedite, onExpired: onExpired)
+            activeWork = nil
+            return result
         }
         activeWork = work
         let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-        activeWork = nil
+        if activeWork == work { activeWork = nil }
         return result
     }
 
@@ -332,6 +353,8 @@ final class OfflineLibrary {
                     try await store.replayPositions(api)
                 } catch PaperError.expiredSignIn {
                     if !Task.isCancelled { onExpired() }
+                    return
+                } catch is CancellationError {
                     return
                 } catch {
                     progressRetry = Task {

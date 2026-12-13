@@ -38,6 +38,7 @@ final class ReaderBuffer {
         do {
             let body = try await task.value
             if !prefetch, body.downloaded, !Task.isCancelled {
+                replace(body.article)
                 offline.reachedServer()
                 Task { await offline.recordOpened(body.article) }
             }

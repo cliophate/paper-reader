@@ -44,6 +44,7 @@ final class ReaderPullObserver: NSObject {
     var advance: (() -> Void)?
     private var gesture = ReaderPullGesture()
     private let input = PullInput(target: nil, action: nil)
+    private var attached = false
     #if DEBUG && targetEnvironment(simulator)
     private weak var fixtureView: WKWebView?
     private var peak: CGFloat = 0
@@ -68,9 +69,12 @@ final class ReaderPullObserver: NSObject {
         scroll.alwaysBounceVertical = true
         scroll.addGestureRecognizer(input)
         scroll.panGestureRecognizer.addTarget(self, action: #selector(drag))
+        attached = true
     }
 
     func detach(from view: WKWebView) {
+        guard attached else { return }
+        attached = false
         view.scrollView.panGestureRecognizer.removeTarget(self, action: #selector(drag))
         view.scrollView.removeGestureRecognizer(input)
     }

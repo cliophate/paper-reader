@@ -100,9 +100,15 @@ final class HighlightStore {
         case changed, foreground, network(Bool), retry(String)
     }
 
+    private static let annotationCacheLimit = 100
+
     private let file: URL
+    @ObservationIgnored private let encoder = JSONEncoder()
+    @ObservationIgnored private let decoder = JSONDecoder()
+    @ObservationIgnored private var directoryCreated = false
     private var pending: [Pending] = []
     private var annotations: [String: [Annotation]] = [:]
+    @ObservationIgnored private var annotationOrder: [String] = []
     private var refreshTokens: [String: UUID] = [:]
     private var loadIssues: [String: String] = [:]
     private var storageIssue: String?
@@ -138,7 +144,7 @@ final class HighlightStore {
     init(file: URL) {
         self.file = file
         do {
-            pending = try JSONDecoder().decode([Pending].self, from: Data(contentsOf: file))
+            pending = try decoder.decode([Pending].self, from: Data(contentsOf: file))
             loaded = true
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             loaded = true
@@ -200,8 +206,11 @@ final class HighlightStore {
             // until the receipt supplies the ID the delete needs.
             next[index].action = .create(create, remove: true)
         } else if let id = Int(id),
-                  let item = annotations[entryId]?.first(where: { $0.id == id && $0.anchor != nil }),
-                  highlights(for: entryId).contains(where: { $0.id == String(id) }) {
+                  let item = annotations[entryId]?.first(where: { $0.id == id && $0.anchor != nil && $0.parentId == nil }),
+                  !next.contains(where: { edit in
+                      guard edit.entryId == entryId, case let .delete(target, _) = edit.action else { return false }
+                      return target == id
+                  }) {
             next.append(Pending(id: UUID(), entryId: entryId, action: .delete(id: id, revision: item.revision)))
         } else {
             return false
@@ -236,11 +245,14 @@ final class HighlightStore {
     func refresh(entryId: String, api: PaperAPI, onExpired: @MainActor () -> Void) async {
         let token = UUID()
         refreshTokens[entryId] = token
+        defer {
+            if refreshTokens[entryId] == token { refreshTokens[entryId] = nil }
+        }
         do {
             let items = try await api.annotations(entryId)
             try Task.checkCancellation()
             guard refreshTokens[entryId] == token else { return }
-            annotations[entryId] = items
+            cacheAnnotations(items, for: entryId)
             loadIssues[entryId] = nil
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
@@ -252,6 +264,25 @@ final class HighlightStore {
                     ? "Couldn't load highlights. \(error.localizedDescription)" : nil
             }
         }
+    }
+
+    private func cacheAnnotations(_ items: [Annotation], for entryId: String) {
+        annotations[entryId] = items
+        annotationOrder.removeAll { $0 == entryId }
+        annotationOrder.append(entryId)
+        guard annotations.count > Self.annotationCacheLimit else { return }
+        let pinned = Set(pending.map(\.entryId)).union(refreshTokens.keys)
+        var kept: [String] = []
+        kept.reserveCapacity(annotationOrder.count)
+        for id in annotationOrder {
+            if annotations.count > Self.annotationCacheLimit, id != entryId, !pinned.contains(id) {
+                annotations[id] = nil
+                loadIssues[id] = nil
+            } else {
+                kept.append(id)
+            }
+        }
+        annotationOrder = kept
     }
 
     private var queueHeads: [Pending] {
@@ -324,10 +355,12 @@ final class HighlightStore {
             refreshTokens[edit.entryId] = nil
             let current = annotations[edit.entryId] ?? []
             if let (id, anchor) = created, !current.contains(where: { $0.id == id }) {
-                annotations[edit.entryId] = [Annotation(id: id, entryId: edit.entryId, parentId: nil,
-                                                       revision: 1, anchor: anchor)] + current
+                cacheAnnotations([Annotation(id: id, entryId: edit.entryId, parentId: nil,
+                                             revision: 1, anchor: anchor)] + current, for: edit.entryId)
             }
-            if let deleted { annotations[edit.entryId] = current.filter { $0.id != deleted && $0.parentId != deleted } }
+            if let deleted {
+                cacheAnnotations(current.filter { $0.id != deleted && $0.parentId != deleted }, for: edit.entryId)
+            }
             updated.insert(edit.entryId)
         }
         return updated
@@ -338,7 +371,7 @@ final class HighlightStore {
         let (events, continuation) = AsyncStream<Wake>.makeStream()
         let monitor = NWPathMonitor()
         var timer: Task<Void, Never>?
-        var hasPath = false
+        var wasReachable: Bool?
         worker = id
         wake = continuation
         continuation.yield(.foreground)
@@ -363,13 +396,19 @@ final class HighlightStore {
             case .foreground: expedite = true
             case let .retry(entryId): retryEntry = entryId
             case let .network(reachable):
-                let changed = hasPath
-                hasPath = true
-                guard reachable, changed else { continue }
+                let reconnected = wasReachable == false && reachable
+                wasReachable = reachable
+                guard reconnected else { continue }
                 expedite = true
             }
             timer?.cancel()
-            for entryId in await replay(using: api, expedite: expedite, retryEntry: retryEntry, onExpired: onExpired) {
+            var expired = false
+            let updated = await replay(using: api, expedite: expedite, retryEntry: retryEntry) {
+                expired = true
+                onExpired()
+            }
+            if expired { return }
+            for entryId in updated {
                 guard !Task.isCancelled else { return }
                 await refresh(entryId: entryId, api: api, onExpired: onExpired)
             }
@@ -397,12 +436,16 @@ final class HighlightStore {
     private func save(_ changes: [Pending]) -> Bool {
         guard loaded else { return false }
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(changes).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            if !directoryCreated {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                directoryCreated = true
+            }
+            try encoder.encode(changes).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             pending = changes
             storageIssue = nil
             return true
         } catch {
+            directoryCreated = false
             storageIssue = "Paper couldn't write the local highlight queue. Try again."
             return false
         }

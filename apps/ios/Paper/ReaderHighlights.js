@@ -16,18 +16,21 @@
         return anchorPassage(projection.text, position, body);
     }
 
+    let lastSelected;
+    let lastAvailable;
     document.addEventListener("selectionchange", () => {
         const selection = getSelection();
-        bridge.postMessage({
-            kind: "selection",
-            selected: Boolean(selection?.rangeCount && !selection.isCollapsed),
-            available: Boolean(root.dataset.passageBody && selection?.rangeCount && !selection.isCollapsed &&
-                root.contains(selection.getRangeAt(0).commonAncestorContainer))
-        });
+        const selected = Boolean(selection?.rangeCount && !selection.isCollapsed);
+        const available = Boolean(selected && root.dataset.passageBody &&
+            root.contains(selection.getRangeAt(0).commonAncestorContainer));
+        if (selected === lastSelected && available === lastAvailable) return;
+        lastSelected = selected;
+        lastAvailable = available;
+        bridge.postMessage({ kind: "selection", selected, available });
     });
 
     document.addEventListener("click", event => {
-        if (!event.isTrusted || !getSelection()?.isCollapsed ||
+        if (!ranges.size || !event.isTrusted || !getSelection()?.isCollapsed ||
             event.composedPath().some(node => node.matches?.("a[href]"))) return;
         for (const [id, range] of ranges) {
             for (const rect of range.getClientRects()) {
@@ -76,6 +79,10 @@
         },
         render(items) {
             ranges.clear();
+            if (!items.length) {
+                CSS.highlights.set("paper-passages", new Highlight());
+                return 0;
+            }
             const projection = passageText(root);
             const index = passageIndex(projection.text);
             for (const { id, anchor } of items) {

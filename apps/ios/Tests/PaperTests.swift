@@ -476,6 +476,44 @@ final class PaperTests: XCTestCase {
     }
 
     @MainActor
+    func testReaderAppearanceThrottlesScrollAndFlushesOnScrollEnd() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderAppearance", withExtension: "js"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        let scrollY = 0;
+        const innerHeight = 600;
+        let observed = 0;
+        const posted = [];
+        let cleared = 0;
+        let nextTimer = 1;
+        const window = { webkit: { messageHandlers: { readerHighlights: { postMessage(value) { posted.push(value); } } } } };
+        const handlers = {};
+        function addEventListener(name, callback) { handlers[name] = callback; }
+        function setTimeout() { return nextTimer++; }
+        function clearTimeout() { cleared += 1; }
+        function requestAnimationFrame(callback) { callback(); }
+        class ResizeObserver { observe() { observed += 1; } disconnect() {} }
+        function scrollTo({ top }) { scrollY = top; }
+        const document = {
+            documentElement: { scrollHeight: 1600 },
+            querySelector() { return { dataset: { position: "0" }, querySelectorAll: () => [] }; },
+            fonts: { ready: Promise.resolve() }
+        };
+        """)
+        context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        XCTAssertEqual(context.evaluateScript("observed")?.toInt32(), 0)
+        let throttled = context.evaluateScript("""
+        for (let i = 1; i <= 10; i++) { scrollY = i * 50; handlers.scroll(); }
+        const before = posted.filter(m => m.kind === "position");
+        handlers.scrollend();
+        const after = posted.filter(m => m.kind === "position");
+        before.length === 1 && before[0].value === 0.05 && after.length === 2 && after[1].value === 0.5 && cleared === 1;
+        """)
+        XCTAssertNil(context.exception?.toString())
+        XCTAssertEqual(throttled?.toBool(), true)
+    }
+
+    @MainActor
     func testFullTextLearningAndAutomaticAttempts() throws {
         var learning = FullTextLearning()
         for id in ["one", "one", "two"] { learning.record(feedID: "news", articleID: id) }
@@ -492,6 +530,11 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(settings.beginAutomaticFullText(for: "story"))
         XCTAssertFalse(settings.beginAutomaticFullText(for: "story"))
         XCTAssertTrue(settings.beginAutomaticFullText(for: "other"))
+        for index in 0..<200 {
+            XCTAssertTrue(settings.beginAutomaticFullText(for: "bounded-\(index)"))
+        }
+        XCTAssertFalse(settings.beginAutomaticFullText(for: "bounded-199"))
+        XCTAssertTrue(settings.beginAutomaticFullText(for: "story"))
     }
 
     func testFullTextModeUsesTheFeedPreferenceAndToken() throws {
