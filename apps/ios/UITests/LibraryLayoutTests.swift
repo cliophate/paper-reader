@@ -17,6 +17,25 @@ final class LibraryLayoutTests: LibraryTestCase {
     }
 
     @MainActor
+    func testDateHeadersAndThumbnails() throws {
+        let app = try launchLibrary(illustrated: true)
+        XCTAssertTrue(app.staticTexts["Today"].wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(app.staticTexts["Yesterday"].wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let thumbnail = app.descendants(matching: .any)["story-row-with-thumbnail"].firstMatch
+        XCTAssertFalse(thumbnail.exists)
+        attachScreenshot(in: app, name: "iPad mini Portrait Black dates")
+        let baseline = verifyMainActorResponsive(in: app, context: "with date headers", freshWindow: true)
+        app.buttons["story-more"].tap()
+        tapMenuAction("Show thumbnails", in: app)
+        XCTAssertTrue(thumbnail.waitForExistence(timeout: 10), app.debugDescription)
+        verifyMainActorResponsive(in: app, context: "with dates and thumbnails", minimumSamples: baseline + 2)
+        attachScreenshot(in: app, name: "iPad mini Portrait Black thumbnails")
+        app.buttons["story-more"].tap()
+        tapMenuAction("Show thumbnails", in: app)
+        XCTAssertTrue(thumbnail.waitForNonExistence(timeout: 10))
+    }
+
+    @MainActor
     func testRotatePortraitListBeforeOpeningAnArticle() throws {
         let app = try launchLibrary()
         XCTAssertFalse(app.staticTexts["Select an article"].exists)
@@ -43,7 +62,7 @@ final class LibraryLayoutTests: LibraryTestCase {
         XCTAssertTrue(harborStory(in: app, containing: ", Read,").exists)
         app.buttons["story-more"].tap()
         tapMenuAction("Show read articles only", in: app)
-        let subtitle = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Read articles")).firstMatch
+        let subtitle = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", ".*[0-9][+]? read")).firstMatch
         XCTAssertTrue(subtitle.waitForExistence(timeout: 10))
         filter.buttons["All"].tap()
         waitForLibrary(in: app)
@@ -96,11 +115,13 @@ final class LibraryLayoutTests: LibraryTestCase {
 
     @MainActor
     func testSearchAppearsOnRequestAndDisappearsOnCancel() throws {
-        let app = try launchLibrary()
+        let app = try launchLibrary(illustrated: true)
         let field = openSearch(in: app)
         field.typeText("fjksmo")
         XCTAssertEqual(field.value as? String, "fjksmo")
+        XCTAssertTrue(app.staticTexts["Today"].waitForNonExistence(timeout: 10))
         cancelSearch(in: app)
+        XCTAssertTrue(app.staticTexts["Today"].waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -239,6 +260,26 @@ final class ReaderLayoutTests: LibraryTestCase {
     }
 
     @MainActor
+    func testArticleChipsRevealFirstHighlight() throws {
+        let app = try launchLibrary(landscape: true, illustrated: true)
+        openHarbor(in: app)
+        let web = app.webViews.firstMatch
+        let state = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1,
+                                      scrolled: false, passageVisible: false)
+        XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
+        let chip = web.buttons["1 highlight"]
+        XCTAssertTrue(chip.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let chart = web.descendants(matching: .any)["Harbor chart"].firstMatch
+        XCTAssertTrue(chart.waitForExistence(timeout: 10))
+        let width = try XCTUnwrap(Double(state[13].replacingOccurrences(of: "px", with: "")))
+        XCTAssertEqual(Double(chart.frame.width), width, accuracy: 3)
+        attachScreenshot(in: app, name: "iPad mini Landscape Light chips and lead image")
+        chip.tap()
+        _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1,
+                              scrolled: true, passageVisible: true)
+    }
+
+    @MainActor
     func testLandscapeLightReaderAndWidths() throws {
         let app = try launchLibrary(landscape: true)
         verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: "Light")
@@ -341,7 +382,8 @@ class LibraryTestCase: XCTestCase {
 
     @MainActor
     fileprivate func launchLibrary(landscape: Bool = false, connect: Bool = false, harborRead: Bool = false,
-                                    longList: Bool = false, features: Bool = false) throws -> XCUIApplication {
+                                    longList: Bool = false, features: Bool = false,
+                                    illustrated: Bool = false) throws -> XCUIApplication {
         var entries = try fixture("entries")
         // The filter test returns to a previously read story after switching streams.
         if harborRead {
@@ -379,6 +421,60 @@ class LibraryTestCase: XCTestCase {
             "POST /api/entries/offline-state": #"{"states":{"synthetic-entry-13":{"read":false,"starred":false,"stateRevision":1},"synthetic-entry-14":{"read":false,"starred":false,"stateRevision":1},"synthetic-entry-12":{"read":false,"starred":true,"stateRevision":1}}}"#,
             "POST /api/entries/state": #"{"ok":true,"revisions":{"synthetic-entry-12":2,"synthetic-entry-13":2,"synthetic-entry-14":2},"modifiedAtMs":102}"#,
         ]
+        if illustrated {
+            let url = "https://notes.example.org/chart.png"
+            let now = Date.now
+            let today = max(now.addingTimeInterval(-420), Calendar.current.startOfDay(for: now))
+            let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: today))
+            func illustratedPage(_ key: String, date: Date) throws -> String {
+                let json = try XCTUnwrap(fixtures[key])
+                let dated = json.replacingOccurrences(of: "1789041600000", with: String(Int64(date.timeIntervalSince1970 * 1000)))
+                let field = #""thumbnailUrl": """#
+                return dated.replacingOccurrences(of: field, with: #""thumbnailUrl": "\#(url)""#, range: dated.range(of: field))
+            }
+            fixtures["/api/entries"] = try illustratedPage("/api/entries", date: today)
+            fixtures["/api/entries:next"] = try illustratedPage("/api/entries:next", date: yesterday)
+            let article = "/api/entries/item:synthetic-entry-12"
+            fixtures[article] = try illustratedPage(article, date: today)
+            let library = try JSONSerialization.jsonObject(with: Data(fixture("highlight-library").utf8))
+            let items = try XCTUnwrap((library as? [String: Any])?["items"] as? [[String: Any]])
+            let target = try XCTUnwrap(items.first { $0["id"] as? Int == 88 })
+            let data = try JSONSerialization.data(withJSONObject: ["items": [target]])
+            fixtures["/api/annotations:synthetic-entry-12"] = String(decoding: data, as: UTF8.self)
+            let chart = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).pngData { drawing in
+                UIColor(red: 0.41, green: 0.59, blue: 0.62, alpha: 1).setFill()
+                drawing.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+                let coast = UIBezierPath()
+                coast.move(to: .zero)
+                coast.addLine(to: CGPoint(x: 52, y: 0))
+                coast.addCurve(to: CGPoint(x: 14, y: 64), controlPoint1: CGPoint(x: 42, y: 32),
+                               controlPoint2: CGPoint(x: 6, y: 12))
+                coast.addLine(to: CGPoint(x: 0, y: 64))
+                coast.close()
+                UIColor(red: 0.51, green: 0.59, blue: 0.45, alpha: 1).setFill()
+                coast.fill()
+                UIColor(red: 0.88, green: 0.81, blue: 0.62, alpha: 1).setStroke()
+                coast.lineWidth = 4
+                coast.stroke()
+                UIColor.white.setFill()
+                UIBezierPath(ovalIn: CGRect(x: 31, y: 36, width: 6, height: 6)).fill()
+            }
+            fixtures["/chart.png"] = chart.base64EncodedString()
+            fixtures["lead:" + url] = """
+            <svg viewBox="0 0 720 240" width="100%" role="img" aria-label="Harbor chart">
+              <rect width="720" height="240" fill="#69969f"/>
+              <path fill="#94b7b9" d="M0 0H488Q475 70 353 95T236 240H0ZM720 78Q599 90 524 240H720Z"/>
+              <path fill="#e1cf9f" d="M0 0H431L382 49 258 91 187 154 184 207 138 240H0ZM720 124L670 143 578 240H720Z"/>
+              <path fill="#819674" d="M0 0H400L353 43 213 98 155 167 144 208 97 240H0ZM720 155L678 167 605 240H720Z"/>
+              <g fill="none" stroke="#fff4d8" stroke-width="2">
+                <path d="M0 76L146 77 218 29 240 0M56 240L122 153 146 77 138 0M0 157L122 153 174 180"/>
+                <path stroke-dasharray="9 7" d="M213 147L371 131 519 64 720 54"/>
+                <path d="M295 240Q377 154 523 123T691 0M357 240Q401 198 482 173T720 37" opacity=".55"/>
+              </g>
+              <circle cx="371" cy="131" r="6" fill="#ba4e34" stroke="white" stroke-width="2"/>
+            </svg>
+            """
+        }
         if longList {
             let data = Data(try XCTUnwrap(fixtures["/api/entries:next"]).utf8)
             var page = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])

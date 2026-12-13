@@ -19,6 +19,19 @@ private actor IconRequests {
 
 final class FeedIconTests: XCTestCase {
     @MainActor
+    func testOfflineThumbnailsRequireAnExistingCacheEntry() async throws {
+        let data = try XCTUnwrap(UIImage(systemName: "map.fill")?.withTintColor(.systemTeal, renderingMode: .alwaysOriginal).pngData())
+        let cache = FeedIconCache(fetch: { _ in data })
+        let url = try XCTUnwrap(URL(string: "https://notes.example.org/chart.png"))
+        let missing = await cache.image(at: url, online: { false })
+        XCTAssertNil(missing)
+        let downloaded = await cache.image(at: url, online: { true })
+        XCTAssertNotNil(downloaded)
+        let cached = await cache.image(at: url, online: { false })
+        XCTAssertTrue(cached === downloaded)
+    }
+
+    @MainActor
     func testOfflineAndNegativeCacheExpiry() async throws {
         let requests = IconRequests()
         var now = Date.now

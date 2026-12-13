@@ -6,6 +6,12 @@
     const ranges = new Map();
     const bridge = window.webkit.messageHandlers.readerHighlights;
 
+    const chip = document.querySelector("main > header > .labels button[data-highlights]");
+    let firstID;
+    chip?.addEventListener?.("click", event => {
+        if (event.isTrusted) bridge.postMessage({ kind: "firstHighlight", id: firstID });
+    });
+
     function selectionAnchor() {
         const selection = getSelection();
         const body = root.dataset.passageBody;
@@ -79,6 +85,12 @@
         },
         render(items) {
             ranges.clear();
+            firstID = null;
+            if (chip?.parentElement) {
+                chip.parentElement.hidden = !items.length;
+                chip.textContent = items.length === 1 ? "1 highlight" : items.length + " highlights";
+            }
+            let firstStart = Infinity;
             if (!items.length) {
                 CSS.highlights.set("paper-passages", new Highlight());
                 return 0;
@@ -88,7 +100,12 @@
             for (const { id, anchor } of items) {
                 const position = locatePassage(index, root.dataset.passageBody, anchor);
                 const range = position && projection.range(position);
-                if (range) ranges.set(id, range);
+                if (!range) continue;
+                ranges.set(id, range);
+                if (position.start < firstStart) {
+                    firstStart = position.start;
+                    firstID = id;
+                }
             }
             CSS.highlights.set("paper-passages", new Highlight(...ranges.values()));
             return CSS.highlights.get("paper-passages").size;

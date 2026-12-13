@@ -230,6 +230,7 @@ private struct PaperRoot: View {
                     try await SessionKeychain.removeAsync()
                     PerformanceTrace.measure("PaperRoot.restore.defaults") {
                         UserDefaults.standard.removeObject(forKey: "storyReadFilter")
+                        UserDefaults.standard.removeObject(forKey: "storyThumbnails")
                         UserDefaults.standard.removeObject(forKey: "readerPortraitLevel")
                         UserDefaults.standard.removeObject(forKey: "readerLandscapeLevel")
                         UserDefaults.standard.removeObject(forKey: "readerTextSize")

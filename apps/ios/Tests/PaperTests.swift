@@ -306,6 +306,25 @@ final class PaperTests: XCTestCase {
     }
 
     @MainActor
+    func testReaderLeadUsesEscapedHTTPSAndStaysOffline() throws {
+        struct Item: Decodable { var entry: Article }
+        var item: Item = try fixture("article-harbor")
+        item.entry.summary.thumbnailUrl = "/map.png?scale=2&color=red"
+        let style = ReaderTemplate.Style(theme: .light, fontSize: 19, font: .literata, lineSpacing: 17, column: .large)
+        let html = ReaderTemplate.render(item.entry, style: style)
+        XCTAssertTrue(html.contains(#"data-src="https://notes.example.org/map.png?scale=2&amp;color=red""#))
+        XCTAssertTrue(html.contains(#"<li hidden><button type="button" data-highlights>"#))
+        XCTAssertFalse(html.contains("Summarize"))
+        let offline = ReaderTemplate.render(item.entry, style: style, offline: true)
+        XCTAssertFalse(offline.contains("data-src="))
+        XCTAssertTrue(offline.contains("img-src 'none'"))
+        for invalid in ["", "http://example.org/a", "https://user@example.org/a", "javascript:alert(1)", "data:image/png,"] {
+            item.entry.summary.thumbnailUrl = invalid
+            XCTAssertNil(item.entry.summary.imageURL)
+        }
+    }
+
+    @MainActor
     func testSelectedLabelContrast() {
         func luminance(_ color: Color) -> CGFloat {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, alpha: CGFloat = 0
@@ -450,11 +469,23 @@ final class PaperTests: XCTestCase {
         function scrollTo({ top }) { scrollY = top; }
         function scrollBy({ top }) { scrollY += top; }
         function getSelection() { return null; }
-        const body = { dataset: { passageBody: "feed" } };
+        class URL { constructor(pathname) { this.host = "notes.example.org"; this.pathname = pathname; } }
+        const lead = { dataset: { src: "/chart.png" }, tagName: "IMG", hasAttribute() { return !!this.src; },
+                       addEventListener() {} };
+        const body = {
+            dataset: { passageBody: "feed" },
+            querySelectorAll() {
+                if (this.innerHTML === "full article") return [];
+                return [{ getAttribute(name) { return name === "src" ? "/chart-640x480.png" : ""; } }];
+            }
+        };
         const metadata = {};
         const main = {
             dataset: {},
-            querySelector(selector) { return selector.includes("article") ? body : metadata; },
+            querySelector(selector) {
+                if (selector.includes(".lead")) return lead;
+                return selector.includes("article") ? body : metadata;
+            },
             querySelectorAll() {
                 const y = body.dataset.passageBody === "feed" ? 150 : 350;
                 return [{ textContent: "At the pier", getBoundingClientRect() {
@@ -466,10 +497,13 @@ final class PaperTests: XCTestCase {
                            querySelector() { return main; } };
         """)
         context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        XCTAssertEqual(context.evaluateScript("lead.hidden && !lead.src")?.toBool(), true)
         context.evaluateScript("paperAppearance.replaceBody('full article', 'full', 'author')")
+        XCTAssertEqual(context.evaluateScript("!lead.hidden && lead.src === '/chart.png'")?.toBool(), true)
         XCTAssertEqual(context.evaluateScript("scrollY")?.toDouble(), 0)
         XCTAssertEqual(context.evaluateScript("body.dataset.passageBody")?.toString(), "full")
         context.evaluateScript("scrollY = 370; paperAppearance.replaceBody('feed version', 'feed', 'feed author')")
+        XCTAssertEqual(context.evaluateScript("lead.hidden")?.toBool(), true)
         XCTAssertEqual(context.evaluateScript("scrollY")?.toDouble(), 170)
         XCTAssertEqual(context.evaluateScript("body.dataset.passageBody")?.toString(), "feed")
         XCTAssertNil(context.exception?.toString())

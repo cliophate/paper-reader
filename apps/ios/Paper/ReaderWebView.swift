@@ -529,6 +529,14 @@ struct ReaderWebView: UIViewRepresentable {
             case "selection":
                 view.hasPassageSelection = body["available"] as? Bool == true
                 pull.hasSelection = body["selected"] as? Bool == true
+            case "firstHighlight":
+                guard let id = body["id"] as? String,
+                      let highlight = highlights.first(where: { $0.id == id }) else {
+                    highlightError?("No highlighted passage was found in this version of the article.")
+                    return
+                }
+                pendingPassage = highlight.anchor
+                paintHighlights(in: view)
             case "tap":
                 guard let id = body["id"] as? String, highlights.contains(where: { $0.id == id }),
                       let x = body["x"] as? Double, x.isFinite,

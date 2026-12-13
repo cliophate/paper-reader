@@ -335,7 +335,7 @@ struct LibraryScreen: View {
             return VStack(spacing: 0) {
                 List(selection: destination) {
                     Text("Paper")
-                        .font(.literata(30).weight(.semibold))
+                        .font(.inter(30, .semibold, relativeTo: .title))
                         .foregroundStyle(theme.ink)
                         .accessibilityAddTraits(.isHeader)
                         .listRowBackground(theme.panel)
