@@ -5,6 +5,7 @@ import type { FeedOverrideView, FeedOverrideUpdate } from '../shared/feed-overri
 import { PlaybackQueue, type PlaybackPosition } from './playback'
 import { checkSearchSize, SEARCH_SIZE_HINT } from '../server/search-query'
 import type { Annotation, AnnotationPage, NewAnnotation } from '../shared/annotations'
+import type { ReadwiseSyncStatus } from '../shared/readwise'
 import type { ReadingSnapshot, ReadingWrite, ReadingWriteResult } from '../server/reading-preference-values'
 import type { WebhookCreate, WebhookSettings, WebhookSubscription } from '../shared/webhooks'
 import type { AiActivityView, AiPolicy } from '../shared/ai-activity'
@@ -43,6 +44,7 @@ export const playback = new PlaybackQueue(item => request<PlaybackPosition>('/ap
 }))
 
 const webhooks = '/api/settings/connections/webhooks'
+const readwiseSettings = '/api/settings/readwise'
 function annotationPage({ entryId, before, limit, query, signal }: {
   entryId?: string; before?: number; limit?: number; query?: string; signal?: AbortSignal
 }): Promise<AnnotationPage> {
@@ -120,6 +122,11 @@ export const api = {
   saveAiPolicy: (policy: AiPolicy) => request<{ ok: boolean }>('/api/settings/ai/controls', { method: 'PUT', body: JSON.stringify(policy) }),
   briefingDeliveryHistory: () => request<DeliveryHistoryItem[]>('/api/settings/connections/briefing-delivery'),
   connections: () => request<ConnectionsSettings>('/api/settings/connections'),
+  readwiseSync: () => request<ReadwiseSyncStatus>(readwiseSettings),
+  verifyReadwise: (token: string) => request<ReadwiseSyncStatus>(readwiseSettings + '/verify', { method: 'POST', body: JSON.stringify({ token }) }),
+  setReadwiseSync: (enabled: boolean) => request<ReadwiseSyncStatus>(readwiseSettings, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  clearReadwiseToken: () => request<ReadwiseSyncStatus>(readwiseSettings, { method: 'DELETE' }),
+  backfillReadwise: () => request<ReadwiseSyncStatus>(readwiseSettings + '/backfill', { method: 'POST' }),
   updateConnections: (settings: ConnectionsUpdate) => request<ConnectionsSettings>('/api/settings/connections', { method: 'PATCH', body: JSON.stringify(settings) }),
   recentReading: (signal?: AbortSignal) => request<Entry[]>('/api/reading', { signal: sourceRequestSignal(signal) }),
   offlineState: async (id: string, signal?: AbortSignal) => {

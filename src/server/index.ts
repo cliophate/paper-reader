@@ -67,6 +67,8 @@ import { saveLibraryUrl } from './library-save.js'
 import { fullTextRoute } from './fulltext-route.js'
 import { DestinationError, destinationIds, isDestination } from './save-destinations.js'
 import { ReadwiseClient } from './readwise.js'
+import { ReadwiseSync } from './readwise-sync.js'
+import { readwiseSyncRoutes } from './readwise-sync-routes.js'
 import { SearchService, SearchSnapshotError, SearchUnavailableError } from './search-service.js'
 import { uniqueFeeds } from './db.js'
 import { checkSearchSize, MAX_DISPLAYED_SEARCH_IDS, parseSearch, SearchLimitError } from './search-query.js'
@@ -153,6 +155,7 @@ const feedIcons = standalone && config.sync.enabled ? new FeedIconService(databa
 const synchronizer = standalone ? new StandaloneRuntime(database, standalone, config.sync.enabled, config.trustedFeedOrigins)
   : new BackendSynchronizer(database, backend, config.sync.enabled, config.sync.minutes)
 const readwise = new ReadwiseClient(config.readwise)
+const readwiseSync = new ReadwiseSync(database.readwiseOutbox, config.stateDir, config.publicUrl)
 const kirby = new KirbyPublisher(config.kirby)
 const retention = new RetentionService(database, backend.identity, standalone?.state)
 retention.start()
@@ -239,6 +242,7 @@ webAccess(app, config.publicUrl, database.auth, authConnections, readerAuth)
 const greader = greaderRoutes(database, readerAuth, backend.identity.id, standalone?.state, authConnections, discoveryTransport(config.trustedFeedOrigins))
 app.use(greader.handler)
 mountSourceRoutes(app, config, database)
+app.use('/api/settings/readwise', readwiseSyncRoutes(readwiseSync))
 app.use('/api/subscription-tools', subscriptionToolsRoutes(standalone ? localImportStore(database, backend.identity.id)
   : backend.identity.kind === 'miniflux' ? minifluxImportStore(backend, synchronizer) : freshRssImportStore(backend, synchronizer), discoveryTransport(config.trustedFeedOrigins)))
 app.use(express.json({ limit: '2mb' }))
@@ -1536,6 +1540,7 @@ function onListening() {
   logMemory('listening')
   feedIcons?.start()
   webhooks.start()
+  readwiseSync.start()
   briefingDelivery.start()
   runRuleBackfill()
   setImmediate(async () => {
@@ -1573,6 +1578,7 @@ async function shutdown() {
   shutdownController.abort()
   const iconsStopped = feedIcons?.stop()
   const hooksStopped = webhooks.stop()
+  const readwiseStopped = readwiseSync.stop()
   const pushStopped = pushDevices.stop()
   const deliveryStopped = briefingDelivery.stop()
   await greader.close()
@@ -1599,6 +1605,7 @@ async function shutdown() {
   await searchStopped
   await iconsStopped
   await hooksStopped
+  await readwiseStopped
   await pushStopped
   await deliveryStopped
   await briefingWork

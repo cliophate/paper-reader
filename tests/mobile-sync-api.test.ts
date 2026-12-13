@@ -105,7 +105,7 @@ it('discovers capabilities and serves the spec only after authentication', async
   expect((await fetch(base + '/api/openapi.json')).status).toBe(401)
   const spec = await json(request('/api/openapi.json'))
   expect(spec.openapi).toBe('3.1.0')
-  expect(spec.info.version).toBe('1.3')
+  expect(spec.info.version).toBe('1.4')
   for (const route of ['/api/fulltext', '/api/save/library', '/api/save/{destination}']) {
     expect(spec.paths[route].post.requestBody.content['application/json'].schema).toBeDefined()
     expect(spec.paths[route].post.responses['200'].content['application/json'].schema).toBeDefined()

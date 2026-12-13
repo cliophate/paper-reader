@@ -254,6 +254,11 @@ It records the last 100,000 deleted articles and the oldest cursor the journal
 can serve. Clients with an older cursor must rebuild their offline library.
 Library save receipts retain the original article ID after deletion.
 
+Schema v40 saves `paper.sqlite.before-readwise-sync-v40` before upgrading.
+It adds the Readwise sync queue and tracks remote IDs and backfill progress.
+Run `npx vitest run tests/readwise-sync.test.ts` to test sync with a fake
+Readwise API.
+
 The [mobile API spec](openapi.json) is also available at `/api/openapi.json`.
 For offline annotation creates, save a `clientId` UUID with each queued request.
 POST returns 201 on creation, 200 with the original ID on a matching retry,

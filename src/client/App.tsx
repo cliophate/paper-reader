@@ -49,6 +49,7 @@ import type { ArticleReport, Entry, Feed, Folder, NavigationPayload, StreamRef, 
 const ActivitySettings = lazy(() => import('./components/SettingsPanels').then(module => ({ default: module.ActivitySettings })))
 const BackendSettings = lazy(() => import('./components/BackendSettings').then(module => ({ default: module.BackendSettings })))
 const ConnectionSettings = lazy(() => import('./components/ConnectionSettings').then(module => ({ default: module.ConnectionSettings })))
+const ReadwiseSettings = lazy(() => import('./components/ReadwiseSettings').then(module => ({ default: module.ReadwiseSettings })))
 const FiltersSettings = lazy(() => import('./components/SettingsPanels').then(module => ({ default: module.FiltersSettings })))
 const ReportsSettings = lazy(() => import('./components/SettingsPanels').then(module => ({ default: module.ReportsSettings })))
 const TopicsLibrary = lazy(() => import('./components/TopicsLibrary').then(module => ({ default: module.TopicsLibrary })))
@@ -81,7 +82,7 @@ interface OverlayState {
   appearance: boolean
 }
 
-type SettingsSection = 'access' | 'backend' | 'feeds' | 'filters' | 'reports' | 'activity' | 'connections'
+type SettingsSection = 'access' | 'backend' | 'feeds' | 'filters' | 'reports' | 'activity' | 'connections' | 'readwise'
 
 const closedOverlays: OverlayState = { command: false, help: false, settings: false, appearance: false }
 
@@ -2874,7 +2875,7 @@ function Settings({ backend, section, setSection, initialFeedId, initialFeedView
         ? <ReportsSettings onOpenEntry={onOpenEntry} notify={notify} />
         : section === 'activity'
           ? <ActivitySettings />
-          : <div className="connections-settings">
+          : section === 'readwise' ? <ReadwiseSettings /> : <div className="connections-settings">
             <ReadingSettings feeds={uniqueFeeds(navigation)} />
             <ConnectionSettings onChanged={onConnectionsChanged} />
             <WebhookSettingsPanel navigation={navigation} feeds={uniqueFeeds(navigation)} onChanged={onConnectionsChanged} />
@@ -2889,6 +2890,7 @@ function Settings({ backend, section, setSection, initialFeedId, initialFeedView
         <button className={section === 'reports' ? 'active' : ''} onClick={() => setSection('reports')}>Reports</button>
         <button className={section === 'activity' ? 'active' : ''} onClick={() => setSection('activity')}>Activity</button>
         <button className={section === 'connections' ? 'active' : ''} onClick={() => setSection('connections')}>Reading & connections</button>
+        <button className={section === 'readwise' ? 'active' : ''} onClick={() => setSection('readwise')}>Readwise</button>
       </nav>
       <div className="settings-content"><Suspense fallback={<p role="status">Loading settings...</p>}>{content}</Suspense></div>
     </div>
