@@ -530,6 +530,9 @@ struct ReaderWebView: UIViewRepresentable {
             case "selection":
                 view.hasPassageSelection = body["available"] as? Bool == true
                 pull.hasSelection = body["selected"] as? Bool == true
+                #if DEBUG && targetEnvironment(simulator)
+                if finished, let url = documentURL { readTestState(in: view, url: url) }
+                #endif
             case "firstHighlight":
                 guard let id = body["id"] as? String,
                       let highlight = highlights.first(where: { $0.id == id }) else {
@@ -586,7 +589,7 @@ struct ReaderWebView: UIViewRepresentable {
                 """
                 await document.fonts.ready;
                 const font = getComputedStyle(document.querySelector("main"));
-                const paragraph = document.querySelector("article > p");
+                const paragraph = document.querySelector("article > p:nth-of-type(2)");
                 const range = document.createRange();
                 const word = paragraph?.firstChild;
                 if (word?.nodeType === Node.TEXT_NODE) {
@@ -617,9 +620,11 @@ struct ReaderWebView: UIViewRepresentable {
                         rect.x + rect.width / 2, rect.y + rect.height / 2, loaded, location.pathname,
                         font.getPropertyValue("--reader-line").trim(), visible, top, scrollY,
                         mark.x + mark.width / 2, mark.y + mark.height / 2, font.width,
-                        targetVisible, font.getPropertyValue("--reader-percent").trim()].join(" | ");
+                        targetVisible, innerWidth, hasPassageSelection,
+                        font.getPropertyValue("--reader-percent").trim()].join(" | ");
                 """,
-                arguments: [:], in: nil, in: Self.world
+                arguments: ["hasPassageSelection": (view as? SelectionWebView)?.hasPassageSelection == true],
+                in: nil, in: Self.world
             ) { [weak self] result in
                 if self?.documentURL == url, self?.diagnosticID == request, case let .success(value as String) = result {
                     self?.onTestState?(value)

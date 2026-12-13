@@ -219,6 +219,21 @@ private struct PaperRoot: View {
             try FileManager.default.removeItem(at: directory)
         }
     }
+
+    @concurrent
+    private nonisolated static func resetSimulatorDefaults(startTestSession: Bool) async {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "storyThumbnails")
+        defaults.removeObject(forKey: "readerPortraitLevel")
+        defaults.removeObject(forKey: "readerLandscapeLevel")
+        defaults.removeObject(forKey: "readerTextSize")
+        defaults.removeObject(forKey: "offlineArticleCap")
+        if startTestSession {
+            defaults.set(ReadFilter.all.rawValue, forKey: "storyReadFilter")
+        } else {
+            defaults.removeObject(forKey: "storyReadFilter")
+        }
+    }
     #endif
 
     @MainActor private func restore() async {
@@ -233,17 +248,7 @@ private struct PaperRoot: View {
                 if PaperAPI.hasSimulatorFixtures,
                    startTestSession || ProcessInfo.processInfo.arguments.contains("--clear-test-session") {
                     try await SessionKeychain.removeAsync()
-                    PerformanceTrace.measure("PaperRoot.restore.defaults") {
-                        UserDefaults.standard.removeObject(forKey: "storyReadFilter")
-                        UserDefaults.standard.removeObject(forKey: "storyThumbnails")
-                        UserDefaults.standard.removeObject(forKey: "readerPortraitLevel")
-                        UserDefaults.standard.removeObject(forKey: "readerLandscapeLevel")
-                        UserDefaults.standard.removeObject(forKey: "readerTextSize")
-                        UserDefaults.standard.removeObject(forKey: "offlineArticleCap")
-                        if startTestSession {
-                            UserDefaults.standard.set(ReadFilter.all.rawValue, forKey: "storyReadFilter")
-                        }
-                    }
+                    await Self.resetSimulatorDefaults(startTestSession: startTestSession)
                     if let directory = HighlightStore.simulatorQueueDirectory {
                         try await Self.removeDirectoryIfExists(directory)
                     }

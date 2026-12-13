@@ -709,7 +709,9 @@ final class PaperTests: XCTestCase {
         Self.blockCurrentThread(for: 0.08)
         let idleStall = try await Self.heartbeatSample()
         XCTAssertGreaterThanOrEqual(idleStall.samples, 1)
-        XCTAssertEqual(idleStall.phase, "idle(test.beforeIdleStall)")
+        // A sample already in flight when mark runs records the mark as active.
+        XCTAssertTrue(["test.beforeIdleStall", "idle(test.beforeIdleStall)"].contains(idleStall.phase),
+                      "Unexpected stall phase: \(idleStall.phase)")
     }
     #endif
 

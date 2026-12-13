@@ -62,6 +62,45 @@ final class OfflineTests: XCTestCase {
     }
 
     @MainActor
+    func testLivePageOwnsPaginationAfterTheOfflinePreview() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let cached = entry("cached", time: 20)
+        let first = entry("first", time: 30)
+        let second = entry("second", time: 10)
+        try await rebuild(store, entries: [cached])
+        let offline = OfflineLibrary(directory: directory)
+        await offline.open()
+        let api = FixtureTransport(changes: [], library: [first, second], pageSize: 1)
+        let filter = StoryFilter(stream: .feed("feed"), query: "")
+        let stories = StoryListModel()
+
+        await api.onNextPage {
+            XCTAssertEqual(stories.entries, [cached])
+            XCTAssertTrue(stories.loading)
+            XCTAssertNil(stories.nextPage)
+            await stories.reloadLocal(offline, filter: filter)
+        }
+        await stories.reset(to: filter, api: api, offline: offline, onExpired: { XCTFail() })
+        let oldPage = try XCTUnwrap(stories.nextPage)
+        XCTAssertEqual(stories.entries, [first])
+
+        // A refresh replaces the list before a row's queued pagination task starts.
+        // The replacement can use the same cursor as the page it superseded.
+        await stories.reloadCurrent(api: api, offline: offline, onExpired: { XCTFail() })
+        await stories.loadNextPage(oldPage, api: api, offline: offline, filter: filter, onExpired: { XCTFail() })
+        XCTAssertEqual(stories.entries, [first])
+
+        let livePage = try XCTUnwrap(stories.nextPage)
+        await stories.loadNextPage(livePage, api: api, offline: offline, filter: filter, onExpired: { XCTFail() })
+        await stories.reloadLocal(offline, filter: filter)
+        XCTAssertEqual(stories.entries, [first, second])
+        XCTAssertTrue(stories.confirmedPage)
+        XCTAssertFalse(stories.showingLocal)
+    }
+
+    @MainActor
     func testOpenStoryUpdatesReadStateBeforePersistenceAndAcrossRefresh() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
