@@ -143,6 +143,17 @@ struct LibraryScreen: View {
         let lists = navigation.task(id: filter) {
             await stories.reset(to: filter, api: model.api, offline: model.offline, onExpired: onExpired)
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .overlay(alignment: .bottomTrailing) {
+            if PaperAPI.hasSimulatorFixtures, stories.isCurrent(filter),
+               stories.confirmedPage || (stories.showingLocal && !stories.loading && !model.offline.isOnline) {
+                Text(stories.confirmedPage ? "Live stories ready" : "Offline stories ready")
+                    .accessibilityIdentifier("story-list-test-source")
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
         .task(id: model.offline.version) { await stories.reloadLocal(model.offline, filter: filter) }
         .onChange(of: model.offline.hasLocalLists) { _, available in
             if !available {

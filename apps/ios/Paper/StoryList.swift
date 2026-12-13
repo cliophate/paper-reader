@@ -123,6 +123,7 @@ struct StoryList: View {
     private var articleList: some View {
         PerformanceTrace.measure("StoryList.list") {
             let threshold = stories.entries.suffix(11).first?.id
+            let nextPage = stories.nextPage
             return List(selection: $stories.selection) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
@@ -152,7 +153,7 @@ struct StoryList: View {
                         storyLink(entry, icon: feedIcons[entry.feedId])
                             .onAppear {
                                 Diagnostics.listVisible()
-                                if row.id == threshold { loadNextPage() }
+                                if row.id == threshold { loadNextPage(nextPage) }
                             }
                     }
                 }
@@ -165,10 +166,9 @@ struct StoryList: View {
                                 Button("Retry") { Task { await load(replacing: false) } }
                             }
                         } else {
-                            // Also advance short pages, including pages hidden by queued reads.
+                            // The footer can appear while a replacement is still loading.
                             ProgressView("Loading more articles")
-                                .id(stories.continuation)
-                                .onAppear { loadNextPage() }
+                                .onChange(of: nextPage, initial: true) { _, page in loadNextPage(page) }
                         }
                     }
                     .listRowBackground(theme.panel)
@@ -355,9 +355,9 @@ struct StoryList: View {
             }
     }
 
-    private func loadNextPage() {
-        guard stories.hasMore, !stories.loading, stories.issue == nil else { return }
-        Task { await load(replacing: false) }
+    private func loadNextPage(_ page: StoryListModel.NextPage?) {
+        guard let page else { return }
+        Task { await stories.loadNextPage(page, api: api, offline: offline, filter: filter, onExpired: onExpired) }
     }
 
     private func load(replacing: Bool) async {
@@ -532,15 +532,18 @@ final class StoryListModel {
         }
         // Refresh only rows whose age changed. Publish the cache once per batch.
         var dates = reset ? [:] : rowDatesByID
+        var datesChanged = reset
         for entry in entries {
             if let existing = dates[entry.id], existing.timestamp == entry.timestamp,
                existing.readingMinutes == entry.readingMinutes, existing.refreshAt > now { continue }
             dates[entry.id] = StoryRowFormatters.dates(for: entry, now: now, grouped: grouped, timeZone: timeZone)
+            datesChanged = true
         }
         if dates.count > entries.count + 64 {
             dates = dates.filter { indexByID[$0.key] != nil }
+            datesChanged = true
         }
-        rowDatesByID = dates
+        if datesChanged { rowDatesByID = dates }
     }
 
     // Keep an in-flight read visible even when a page replaces the original row.
@@ -594,6 +597,22 @@ final class StoryListModel {
     }
 
     var hasMore: Bool { !continuation.isEmpty }
+    struct NextPage: Equatable {
+        fileprivate let loadID: UUID
+        fileprivate let continuation: String
+    }
+
+    var nextPage: NextPage? {
+        guard hasMore, !loading, issue == nil else { return nil }
+        return NextPage(loadID: loadID, continuation: continuation)
+    }
+
+    func loadNextPage(_ page: NextPage, api: any OfflineTransport, offline: OfflineLibrary, filter: StoryFilter,
+                      onExpired: @MainActor () -> Void) async {
+        guard page == nextPage else { return }
+        await load(api: api, offline: offline, filter: filter, replacing: false, onExpired: onExpired)
+    }
+
     var hasPrevious: Bool { selectedIndex.map { $0 > 0 } ?? false }
     var hasNext: Bool { selectedIndex.map { $0 + 1 < entries.count || hasMore } ?? false }
 
@@ -612,7 +631,7 @@ final class StoryListModel {
     }
 
     func reloadCurrent(api: any OfflineTransport, offline: OfflineLibrary, onExpired: @MainActor () -> Void) async {
-        guard let filter else { return }
+        guard let filter, !Task.isCancelled else { return }
         entries = entries.filter { $0.id == selection || filter.readFilter.includes(displayed($0)) }
         confirmedPage = false
         await load(api: api, offline: offline, filter: filter, replacing: true, onExpired: onExpired)
@@ -622,6 +641,7 @@ final class StoryListModel {
 
     func reset(to filter: StoryFilter, api: any OfflineTransport, offline: OfflineLibrary,
                onExpired: @MainActor () -> Void) async {
+        guard !Task.isCancelled else { return }
         await PerformanceTrace.measureAsync("StoryListModel.reset", timing: .listLoad) {
             if isCurrent(filter) {
                 await reloadCurrent(api: api, offline: offline, onExpired: onExpired)
@@ -649,18 +669,9 @@ final class StoryListModel {
         api: any OfflineTransport, offline: OfflineLibrary, filter: StoryFilter, replacing: Bool, debounce: Bool = false,
         onExpired: @MainActor () -> Void
     ) async {
-        guard self.filter == filter, replacing || (!loading && hasMore) else { return }
+        guard self.filter == filter, !Task.isCancelled, replacing || (!loading && hasMore) else { return }
         let loadTimer = PerformanceTrace.begin("StoryListModel.load", timing: .listLoad)
         defer { loadTimer?.finish() }
-        let preview = replacing && hasNoMatches
-        if offline.canList(filter), preview || !offline.canRequestServer || (!replacing && showingLocal && !offline.isOnline) {
-            let replaceLocal = replacing || !showingLocal
-            await loadLocal(offline, filter: filter, replacing: replaceLocal)
-            guard self.filter == filter, !Task.isCancelled else { return }
-            if !offline.canRequestServer || (!replacing && !offline.isOnline) { return }
-        }
-        // The live first page starts its own pagination, after the cached preview.
-        let replacing = replacing || showingLocal
         let id = UUID()
         loadID = id
         changesDuringLoad = [:]
@@ -673,6 +684,17 @@ final class StoryListModel {
                 changesDuringLoad = [:]
             }
         }
+
+        let preview = replacing && hasNoMatches
+        if offline.canList(filter), preview || !offline.canRequestServer || (!replacing && showingLocal && !offline.isOnline) {
+            await loadLocal(offline, filter: filter, replacing: replacing || !showingLocal, id: id)
+            guard loadID == id, !Task.isCancelled else { return }
+            if !offline.canRequestServer || (!replacing && !offline.isOnline) { return }
+            issue = nil
+        }
+        // The live first page starts its own pagination, after the cached preview.
+        let replacing = replacing || showingLocal
+        self.replacing = replacing
 
         do {
             if debounce { try await Task.sleep(for: .milliseconds(250)) }
@@ -707,10 +729,10 @@ final class StoryListModel {
         } catch is CancellationError {
             return
         } catch PaperError.unreachable {
-            if loadID == id {
+            if loadID == id, !Task.isCancelled {
                 offline.disconnected()
                 if offline.canList(filter), hasNoMatches {
-                    await loadLocal(offline, filter: filter, replacing: true)
+                    await loadLocal(offline, filter: filter, replacing: true, id: id)
                 } else if !showingLocal {
                     issue = "Available when online."
                 }
@@ -774,21 +796,9 @@ final class StoryListModel {
         }
     }
 
-    private func loadLocal(_ offline: OfflineLibrary, filter: StoryFilter, replacing: Bool) async {
-        let id = UUID()
-        loadID = id
-        loading = true
-        self.replacing = replacing
-        issue = nil
+    private func loadLocal(_ offline: OfflineLibrary, filter: StoryFilter, replacing: Bool, id: UUID) async {
         showingLocal = true
         confirmedPage = false
-        changesDuringLoad = [:]
-        defer {
-            if loadID == id {
-                loading = false
-                changesDuringLoad = [:]
-            }
-        }
         do {
             let page = try await offline.entries(in: filter.requestStream, limit: localPageSize + 1,
                                                  after: replacing ? nil : localCursor, readFilter: filter.readFilter)

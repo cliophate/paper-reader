@@ -543,8 +543,9 @@ class LibraryTestCase: XCTestCase {
     fileprivate func waitForLibrary(in app: XCUIApplication) {
         let all = app.segmentedControls["story-filter"].buttons["All"]
         XCTAssertTrue(all.wait(for: \.isSelected, toEqual: true, timeout: 30))
-        let loaded = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A new crossing")).firstMatch
-        XCTAssertTrue(loaded.waitForExistence(timeout: 30), "Expected the live fixture after the local preview")
+        let source = app.staticTexts["story-list-test-source"]
+        XCTAssertTrue(source.wait(for: \.label, toEqual: "Live stories ready", timeout: 30),
+                      "Expected the live first page")
     }
 
     @MainActor
@@ -707,7 +708,7 @@ class LibraryTestCase: XCTestCase {
             let matched = resized.waitForExistence(timeout: 15)
             let label = try XCTUnwrap(matched ? resized.label : nil, "Expected column width \(percent)%")
             let values = label.components(separatedBy: " | ")
-            guard values.count == 16 else { return XCTFail("Incomplete reader state: \(label)") }
+            guard values.count == 18 else { return XCTFail("Incomplete reader state: \(label)") }
             XCTAssertEqual(values.last, percent)
             let width = try XCTUnwrap(Double(values[13].replacingOccurrences(of: "px", with: "")))
             XCTAssertGreaterThan(width - previous, 20)
@@ -828,8 +829,14 @@ class LibraryTestCase: XCTestCase {
         app.terminate()
         app.launchArguments = ["-appearance", "Black", "--simulate-offline"]
         app.launch()
+        let source = app.staticTexts["story-list-test-source"]
+        guard source.wait(for: \.label, toEqual: "Offline stories ready", timeout: 15) else {
+            return XCTFail("Expected the saved offline list")
+        }
         let unread = harborStory(in: app, containing: ", Unread,")
-        XCTAssertTrue(unread.waitForExistence(timeout: 15))
+        guard unread.wait(for: \.isHittable, toEqual: true, timeout: 15) else {
+            return XCTFail("Expected the saved unread article")
+        }
         unread.tap()
         verifyArticleLoaded(in: app, headline: app.webViews.firstMatch.staticTexts["A map of the harbor"])
         verifyReadButton(in: app)
@@ -956,22 +963,32 @@ class LibraryTestCase: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(Double(after[9])), try XCTUnwrap(Double(before[9])), accuracy: 3)
 
         enterFocus(in: app)
-        let visibleY = 0..<Double(web.frame.height)
+        let viewportWidth = Int(web.frame.width.rounded())
         let top = readerState(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
-                              line: "1.8", scrolled: false)
+                              line: "1.8", scrolled: false, viewportWidth: viewportWidth)
         for _ in 0..<3 {
             if top.exists { break }
             web.swipeDown(velocity: .fast)
             if top.waitForExistence(timeout: 5) { break }
         }
-        let state = try waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
-                                            line: "1.8", scrolled: false)
-        XCTAssertTrue(visibleY.contains(try XCTUnwrap(Double(state[4]))), "Expected the test word to be visible")
-        let word = try coordinate(in: web, x: state[3], y: state[4])
-        word.press(forDuration: 1.2)
+        func selectWord(doubleTap: Bool = false) throws {
+            let state = try waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
+                                          line: "1.8", scrolled: false, viewportWidth: viewportWidth)
+            XCTAssertTrue((0..<Double(web.frame.height)).contains(try XCTUnwrap(Double(state[4]))),
+                          "Expected the test word to be visible")
+            let word = try coordinate(in: web, x: state[3], y: state[4])
+            if doubleTap { word.doubleTap() }
+            else { word.press(forDuration: 1.2) }
+        }
+
+        try selectWord()
+        let selection = readerState(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
+                                    line: "1.8", hasSelection: true)
+        if !selection.waitForExistence(timeout: 10) { try selectWord(doubleTap: true) }
+        let selected = selection.waitForExistence(timeout: 10)
+        _ = try XCTUnwrap(selected ? selection.label : nil, "Expected WebKit to select the fixture word")
         let highlight = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Highlight")).firstMatch
-        if !highlight.waitForExistence(timeout: 10) { word.press(forDuration: 1.2) }
-        XCTAssertTrue(highlight.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(highlight.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
         highlight.tap()
 
         _ = try waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 2)
@@ -1053,10 +1070,10 @@ class LibraryTestCase: XCTestCase {
     @MainActor
     fileprivate func readerState(
         in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil,
-        scrolled: Bool? = nil, passageVisible: Bool? = nil
+        scrolled: Bool? = nil, passageVisible: Bool? = nil, viewportWidth: Int? = nil, hasSelection: Bool? = nil
     ) -> XCUIElement {
         // Match the fields published by the WebKit fixture after fonts and scroll restoration finish.
-        var fields = Array(repeating: "[^|]*", count: 16)
+        var fields = Array(repeating: "[^|]*", count: 18)
         fields[0] = NSRegularExpression.escapedPattern(for: size)
         fields[1] = "[^|]*" + NSRegularExpression.escapedPattern(for: font) + "[^|]*"
         fields[2] = String(highlights)
@@ -1064,6 +1081,8 @@ class LibraryTestCase: XCTestCase {
         if let line { fields[7] = NSRegularExpression.escapedPattern(for: line) }
         if let scrolled { fields[10] = scrolled ? #"[0-9.]*[1-9][0-9.]*"# : #"0(?:\.0+)?"# }
         if let passageVisible { fields[14] = String(passageVisible) }
+        if let viewportWidth { fields[15] = String(viewportWidth) }
+        if let hasSelection { fields[16] = String(hasSelection) }
         return app.staticTexts.matching(NSPredicate(
             format: "identifier == %@ AND label MATCHES %@", "reader-test-state", fields.joined(separator: #" \| "#)
         )).firstMatch
@@ -1072,11 +1091,11 @@ class LibraryTestCase: XCTestCase {
     @MainActor
     fileprivate func waitForReader(
         in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil,
-        scrolled: Bool? = nil, passageVisible: Bool? = nil
+        scrolled: Bool? = nil, passageVisible: Bool? = nil, viewportWidth: Int? = nil
     ) throws -> [String] {
         let diagnostic = app.staticTexts["reader-test-state"]
         let ready = readerState(in: app, size: size, font: font, highlights: highlights, line: line,
-                                scrolled: scrolled, passageVisible: passageVisible)
+                                scrolled: scrolled, passageVisible: passageVisible, viewportWidth: viewportWidth)
         let matched = ready.waitForExistence(timeout: 45)
         let label = try XCTUnwrap(matched ? ready.label : nil, "Expected \(size), \(font) and \(highlights) highlights, got \(diagnostic.label)")
         return label.components(separatedBy: " | ")
