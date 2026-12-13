@@ -177,6 +177,9 @@ final class LibraryLayoutTests: LibraryTestCase {
         field.typeText("fjksmo")
         XCTAssertEqual(field.value as? String, "fjksmo")
         XCTAssertTrue(app.staticTexts["Today"].waitForNonExistence(timeout: 10))
+        let source = app.staticTexts["story-list-test-source"]
+        XCTAssertTrue(source.wait(for: \.label, toEqual: "Live stories ready", timeout: 15))
+        XCTAssertEqual(field.value as? String, "fjksmo")
         cancelSearch(in: app)
         XCTAssertTrue(app.staticTexts["Today"].waitForExistence(timeout: 10))
     }
@@ -830,6 +833,8 @@ class LibraryTestCase: XCTestCase {
         XCTAssertTrue(marked.waitForExistence(timeout: 10))
         let undo = app.buttons["Undo"].firstMatch
         XCTAssertTrue(undo.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        XCTAssertEqual(undo.identifier, "Undo")
+        XCTAssertEqual(undo.label, "Undo")
         undo.tap()
         XCTAssertTrue(marked.waitForNonExistence(timeout: 10))
         first.tap()
@@ -863,7 +868,8 @@ class LibraryTestCase: XCTestCase {
         XCTAssertTrue(app.staticTexts["All caught up"].exists)
         XCTAssertTrue(app.staticTexts["0 unread"].exists)
         attachScreenshot(in: app, name: "iPad mini Landscape Light caught up")
-        XCTAssertTrue(undo.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        XCTAssertTrue(undo.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertTrue(undo.isEnabled)
         undo.tap()
         XCTAssertTrue(undo.waitForNonExistence(timeout: 10))
         app.buttons["Show all"].tap()

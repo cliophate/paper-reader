@@ -55,7 +55,7 @@ struct StoryList: View {
                     do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 }
             }
-            .navigationTitle(titleVisible ? "" : title)
+            .navigationTitle(stories.searchPresented || titleVisible ? "" : title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { moreMenu }
@@ -716,13 +716,12 @@ final class StoryListModel {
             localCursor = nil
             continuation = ""
             showingLocal = false
-            await load(api: api, offline: offline, filter: filter, replacing: true,
-                       debounce: !filter.query.isEmpty, onExpired: onExpired)
+            await load(api: api, offline: offline, filter: filter, replacing: true, onExpired: onExpired)
         }
     }
 
     func load(
-        api: any OfflineTransport, offline: OfflineLibrary, filter: StoryFilter, replacing: Bool, debounce: Bool = false,
+        api: any OfflineTransport, offline: OfflineLibrary, filter: StoryFilter, replacing: Bool,
         onExpired: @MainActor () -> Void
     ) async {
         guard self.filter == filter, !Task.isCancelled, replacing || (!loading && hasMore) else { return }
@@ -753,7 +752,6 @@ final class StoryListModel {
         self.replacing = replacing
 
         do {
-            if debounce { try await Task.sleep(for: .milliseconds(250)) }
             guard offline.canRequestServer else { throw PaperError.unreachable }
             let cursor = replacing ? "" : continuation
             let page = try await api.entries(in: filter.requestStream, matching: filter.searchQuery,

@@ -29,9 +29,16 @@ struct StoryFilters: View {
                         Text(receipt.count == 0 ? "Nothing to mark read" : "Marked \(receipt.count) read")
                         Spacer()
                         if let token = receipt.undoToken, receipt.count > 0 {
-                            Button("Undo") { Task { await undo(token) } }
-                                .tint(theme.signal)
-                                .disabled(stories.markingRead || disabledReason != nil)
+                            Button {
+                                Task { await undo(token) }
+                            } label: {
+                                Text("Undo")
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("Undo")
+                            .tint(theme.signal)
+                            .disabled(stories.markingRead || disabledReason != nil)
                         }
                         Button("Dismiss", systemImage: "xmark") { stories.receipt = nil }
                             .labelStyle(.iconOnly)
@@ -44,6 +51,11 @@ struct StoryFilters: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 6)
                     .modifier(ReceiptTransition())
+                    // Start the countdown when the destination list shows the receipt.
+                    .task(id: receipt.id) {
+                        do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                        if stories.receipt?.id == receipt.id { stories.receipt = nil }
+                    }
                 }
                 ColumnBar {
                     markAllButton
@@ -54,11 +66,8 @@ struct StoryFilters: View {
                         .frame(minWidth: 0, maxWidth: 285)
                         .layoutPriority(1)
                     Spacer(minLength: 0)
-                    // Scope the native search session to Cancel so the List stays mounted.
                     if stories.searchPresented {
-                        CancelSearchButton(isPresented: $stories.searchPresented)
-                            .searchable(text: $stories.search, isPresented: $stories.searchPresented,
-                                        placement: .navigationBarDrawer(displayMode: .always), prompt: "Search articles")
+                        StorySearchSession(stories: stories)
                     } else {
                         Button {
                             stories.searchPresented = true
@@ -78,11 +87,6 @@ struct StoryFilters: View {
             .onChange(of: filter) {
                 confirming = false
                 preview = nil
-            }
-            .task(id: stories.receipt?.id) {
-                guard let receipt = stories.receipt else { return }
-                do { try await Task.sleep(for: .seconds(receipt.ids == nil ? 5 : 15)) } catch { return }
-                if stories.receipt?.id == receipt.id { stories.receipt = nil }
             }
         }
     }
@@ -180,6 +184,32 @@ struct StoryFilters: View {
         } catch {
             stories.actionIssue = error.localizedDescription
         }
+    }
+}
+
+// Keep keystrokes local. Publishing a query replaces the list's sections and updates
+// the navigation bar that hosts the search field.
+private struct StorySearchSession: View {
+    @Bindable var stories: StoryListModel
+    @State private var draft: String
+
+    init(stories: StoryListModel) {
+        self.stories = stories
+        _draft = State(initialValue: stories.search)
+    }
+
+    var body: some View {
+        CancelSearchButton(isPresented: $stories.searchPresented)
+            .searchable(text: $draft, isPresented: $stories.searchPresented,
+                        placement: .navigationBarDrawer(displayMode: .always), prompt: "Search articles")
+            .task(id: draft) { [draft] in
+                guard draft != stories.search else { return }
+                if !draft.isEmpty {
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                }
+                guard !Task.isCancelled, stories.searchPresented else { return }
+                stories.search = draft
+            }
     }
 }
 
