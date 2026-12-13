@@ -18,6 +18,7 @@ struct ReaderAppearanceButton: View {
     var body: some View {
         Button {
             isPresented = true
+            Diagnostics.record(.appearanceOpened)
         } label: {
             Text("Aa").font(.inter(18, .semibold))
         }
@@ -116,7 +117,7 @@ struct ArticleReader: View {
                         if state == .ready, pull != .ready { thresholdFeedback += 1 }
                         pull = state
                     },
-                    advance: { if stories.selection == article.summary.id { move(by: 1) } },
+                    advance: { if stories.selection == article.summary.id { move(by: 1, pull: true) } },
                     highlights: highlights.highlights(for: article.summary.id),
                     addHighlight: addHighlight, removeHighlight: requestRemoval,
                     highlightError: { highlightingIssue = $0 },
@@ -324,7 +325,7 @@ struct ArticleReader: View {
         defer { if extraction == request { extraction = nil } }
         guard let source = article, source.summary.id == request.id, !Task.isCancelled else { return }
         do {
-            let full = try await api.fullArticle(source, refresh: request.refresh)
+            let full = try await Diagnostics.fullFetch { try await api.fullArticle(source, refresh: request.refresh) }
             guard !Task.isCancelled, extraction == request, stories.selection == request.id else { return }
             buffer.replace(full)
             article = full
@@ -459,7 +460,7 @@ struct ArticleReader: View {
 
     private func addHighlight(_ anchor: PassageAnchor) {
         guard article?.summary.id == entry.id, stories.selection == entry.id else { return }
-        highlights.add(anchor, to: entry.id)
+        if highlights.add(anchor, to: entry.id) { Diagnostics.record(.highlightCreated) }
     }
 
     private func requestRemoval(_ id: String) {
@@ -470,7 +471,9 @@ struct ArticleReader: View {
 
     private func removeHighlight(_ id: String, offerUndo: Bool = false) {
         let anchor = highlights.highlights(for: entry.id).first { $0.id == id }?.anchor
-        if highlights.remove(id, from: entry.id), offerUndo, let anchor {
+        guard highlights.remove(id, from: entry.id) else { return }
+        Diagnostics.record(.highlightRemoved)
+        if offerUndo, let anchor {
             removedHighlight = RemovedHighlight(highlightID: id, anchor: anchor)
         }
     }
@@ -513,6 +516,7 @@ struct ArticleReader: View {
 
     private var shareButton: some View {
         Button("Share article", systemImage: "square.and.arrow.up") {
+            Diagnostics.record(.shareUsed)
             if let original = originalURL { presentation.share = BrowserLink(url: original) }
         }
         .disabled(originalURL == nil)
@@ -520,6 +524,7 @@ struct ArticleReader: View {
 
     private var safariButton: some View {
         Button("Open in Safari", systemImage: "safari") {
+            Diagnostics.record(.openedInSafari)
             if let original = originalURL { openURL(original) }
         }
         .keyboardShortcut(shortcut("o"))
@@ -540,7 +545,8 @@ struct ArticleReader: View {
         stories.searchPresented ? nil : KeyboardShortcut(key, modifiers: [])
     }
 
-    private func move(by step: Int) {
+    private func move(by step: Int, pull: Bool = false) {
+        Diagnostics.record(pull ? .pullToNext : step > 0 ? .nextButton : .previousButton)
         Task { await stories.move(by: step, api: api, offline: offline, filter: filter, onExpired: onExpired) }
     }
 
@@ -549,6 +555,7 @@ struct ArticleReader: View {
         Task {
             guard await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired)
             else { return }
+            Diagnostics.changed(operation, automatic: automatic)
             if !automatic { readerFeedback += 1 }
             if offline.supported != true { await onUpdate() }
         }

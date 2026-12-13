@@ -99,6 +99,7 @@ struct LibraryScreen: View {
         let navigation = columns.modifier(LibraryFeatureNavigation(
             routes: features,
             onDestination: {
+                if features.destination == .highlights { Diagnostics.record(.highlightsScreenOpened) }
                 reader.showingAppearance = false
                 reader.share = nil
                 if portrait, features.destination == nil {
@@ -112,6 +113,8 @@ struct LibraryScreen: View {
                 }
             },
             onReader: {
+                if case .briefing = features.reader { Diagnostics.record(.briefingOpened) }
+                if case .article(let target) = features.reader { Diagnostics.select(target.id.uuidString) }
                 reader.showingAppearance = false
                 reader.share = nil
                 if !portrait, features.reader != nil {
@@ -120,6 +123,8 @@ struct LibraryScreen: View {
                 }
             }
         ))
+        .onChange(of: columnVisibility == .all || portraitListVisibility == .all) { if $1 { Diagnostics.record(.sidebarOpened) } }
+        .onChange(of: readFilter) { Diagnostics.filter(readFilter) }
         .onChange(of: stream) {
             stories.search = ""
             stories.searchPresented = false
@@ -147,6 +152,7 @@ struct LibraryScreen: View {
             }
         }
         .onChange(of: model.offline.isOnline) { _, online in
+            Diagnostics.connect(model)
             if online {
                 Task { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
             }
@@ -670,6 +676,7 @@ struct LibraryScreen: View {
     }
 
     private func toggleFocus() {
+        if columnVisibility != .detailOnly { Diagnostics.record(.focusEntered) }
         choose(columnVisibility == .detailOnly ? .list : .article)
     }
 

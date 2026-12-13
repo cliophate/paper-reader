@@ -381,9 +381,9 @@ class LibraryTestCase: XCTestCase {
     }
 
     @MainActor
-    fileprivate func launchLibrary(landscape: Bool = false, connect: Bool = false, harborRead: Bool = false,
-                                    longList: Bool = false, features: Bool = false,
-                                    illustrated: Bool = false) throws -> XCUIApplication {
+    func launchLibrary(landscape: Bool = false, connect: Bool = false, harborRead: Bool = false,
+                       longList: Bool = false, features: Bool = false, illustrated: Bool = false,
+                       waitForStories: Bool = true) throws -> XCUIApplication {
         var entries = try fixture("entries")
         // The filter test returns to a previously read story after switching streams.
         if harborRead {
@@ -535,7 +535,7 @@ class LibraryTestCase: XCTestCase {
 
         XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
         app.launch()
-        if !connect { waitForLibrary(in: app) }
+        if !connect && waitForStories { waitForLibrary(in: app) }
         return app
     }
 
@@ -859,7 +859,7 @@ class LibraryTestCase: XCTestCase {
     }
 
     @MainActor
-    fileprivate func openSettings(in app: XCUIApplication) {
+    func openSettings(in app: XCUIApplication) {
         showSidebar(in: app)
         app.buttons["library-settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15))

@@ -13,7 +13,7 @@ struct PaperApp: App {
             MainActorHeartbeat.shared.start()
         }
         #endif
-        PerformanceTrace.mark("PaperApp.init")
+        Diagnostics.launch()
     }
 
     var body: some Scene {
@@ -63,13 +63,17 @@ private struct PaperRoot: View {
             }
         }
         .task { await restore() }
+        .onChange(of: library.map(ObjectIdentifier.init)) { Diagnostics.connect(library) }
         .onChange(of: scenePhase) {
             switch scenePhase {
             case .background:
+                Diagnostics.background()
                 wasBackgrounded = true
                 foregroundCheck = nil
                 if library != nil { PaperBackground.schedule() }
             case .active where wasBackgrounded:
+                Diagnostics.record(.appForegrounded)
+                Diagnostics.connect(library)
                 wasBackgrounded = false
                 if library != nil { foregroundCheck = UUID() }
             default:
@@ -109,6 +113,7 @@ private struct PaperRoot: View {
                         disconnectButton
                     }
                     .listRowBackground(theme.panel)
+                    DiagnosticsSettings().listRowBackground(theme.panel)
                     if let issue {
                         Text(issue)
                             .foregroundStyle(theme.signal)
@@ -378,6 +383,7 @@ private struct PaperRoot: View {
         do {
             try SessionKeychain.remove()
             library?.offline.stop()
+            Diagnostics.disconnect()
             library = nil
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: PaperBackground.identifier)
             hasSavedSession = false

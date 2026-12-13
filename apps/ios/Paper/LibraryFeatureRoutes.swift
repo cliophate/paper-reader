@@ -218,7 +218,7 @@ private struct LinkedArticleReader: View {
             if target.passage?.body == .full, !loaded.fullText {
                 do {
                     guard model.offline.canRequestServer else { throw PaperError.unreachable }
-                    loaded = try await model.api.fullArticle(loaded, refresh: false)
+                    loaded = try await Diagnostics.fullFetch { try await model.api.fullArticle(loaded, refresh: false) }
                     try Task.checkCancellation()
                     await model.offline.recordOpened(loaded)
                 } catch PaperError.expiredSignIn {
@@ -230,6 +230,7 @@ private struct LinkedArticleReader: View {
             try Task.checkCancellation()
             loaded.summary = await model.offline.projected([loaded.summary])[0]
             try Task.checkCancellation()
+            Diagnostics.resolvedLink(target.id, to: loaded.summary.id)
             stories = StoryListModel(article: loaded.summary)
             article = loaded
         } catch PaperError.expiredSignIn {
