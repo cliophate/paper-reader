@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Paper API", "version": "1.4"},
+  "info": {"title": "Paper API", "version": "1.5"},
   "servers": [{"url": "/"}],
   "security": [{"bearer": []}, {"session": []}],
   "paths": {
@@ -82,6 +82,47 @@
       "get": {
         "operationId": "getStatus",
         "responses": {"200": {"description": "Server version, backend, and available features.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Status"}}}}, "default": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/diagnostics/reports": {
+      "post": {
+        "operationId": "uploadDiagnosticReports",
+        "description": "Upload MetricKit JSON to this Paper server. Paper limits the JSON body to 2 MiB while accepting diagnostics.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DiagnosticReportUpload"}}}},
+        "responses": {"202": {"description": "Number of reports accepted, including any identical retries.", "content": {"application/json": {"schema": {"type": "object", "required": ["accepted"], "properties": {"accepted": {"type": "integer", "minimum": 0}}}}}}, "204": {"description": "Paper has turned off diagnostic uploads."}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"}, "415": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      },
+      "get": {
+        "operationId": "listDiagnosticReports",
+        "parameters": [{"in": "query", "name": "kind", "schema": {"type": "string", "enum": ["diagnostic"], "default": "diagnostic"}}, {"in": "query", "name": "limit", "schema": {"type": "integer", "minimum": 1, "maximum": 50, "default": 50}, "description": "Maximum number of uploads."}, {"in": "query", "name": "includeStacks", "schema": {"type": "boolean", "default": true}, "description": "Include call stacks. For a full list without the stack response size limit, pass false."}, {"in": "query", "name": "id", "schema": {"type": "integer", "minimum": 1}, "description": "Return only the upload with this ID if it is still available."}],
+        "responses": {"200": {"description": "Recent diagnostic uploads. Paper may return fewer results when stacks are large.", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/DiagnosticReport"}}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/diagnostics/usage": {
+      "post": {
+        "operationId": "uploadDiagnosticUsage",
+        "description": "Replace the submitted local days for this installation. Paper ignores unknown event and timing names and limits the JSON body to 2 MiB while accepting diagnostics.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DiagnosticUsageUpload"}}}},
+        "responses": {"202": {"description": "Usage days saved."}, "204": {"description": "Paper has turned off diagnostic uploads."}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"}, "415": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/diagnostics/summary": {
+      "get": {
+        "operationId": "summarizeDiagnostics",
+        "parameters": [{"in": "query", "name": "days", "schema": {"type": "integer", "enum": [7, 30, 90], "default": 30}}],
+        "responses": {"200": {"description": "Daily usage, incidents by day and version, and version rollups.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DiagnosticsSummary"}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/api/settings/diagnostics": {
+      "get": {
+        "operationId": "getDiagnosticsSettings",
+        "security": [{"session": []}],
+        "responses": {"200": {"description": "Current diagnostics intake setting.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DiagnosticsSettings"}}}}, "401": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+      },
+      "put": {
+        "operationId": "setDiagnosticsSettings",
+        "security": [{"session": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DiagnosticsSettings"}}}},
+        "responses": {"200": {"description": "Saved diagnostics intake setting.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DiagnosticsSettings"}}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
       }
     },
     "/api/openapi.json": {
@@ -577,6 +618,15 @@
           "scope": {"type": "string", "enum": ["paper-app"]}
         }
       },
+      "DiagnosticClient": {"type": "object", "required": ["platform", "appVersion", "build", "os", "model", "installId"], "properties": {"platform": {"type": "string", "const": "ipados"}, "appVersion": {"type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9.+_,-]{0,63}$"}, "build": {"type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9.+_,-]{0,63}$"}, "os": {"type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9.+_,-]{0,63}$"}, "model": {"type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9.+_,-]{0,63}$"}, "installId": {"type": "string", "format": "uuid"}}},
+      "DiagnosticReportUpload": {"type": "object", "required": ["client", "reports"], "properties": {"client": {"$ref": "#/components/schemas/DiagnosticClient"}, "reports": {"type": "array", "items": {"type": "object", "required": ["kind", "receivedAt", "payload"], "properties": {"kind": {"type": "string", "enum": ["metric", "diagnostic"]}, "receivedAt": {"type": "string", "format": "date-time"}, "payload": {"type": "object", "description": "Raw MetricKit payload."}}}, "maxItems": 100}}},
+      "DiagnosticUsageUpload": {"type": "object", "required": ["client", "days"], "properties": {"client": {"$ref": "#/components/schemas/DiagnosticClient"}, "days": {"type": "array", "items": {"type": "object", "required": ["day", "counts", "timings"], "properties": {"day": {"type": "string", "format": "date"}, "counts": {"type": "object", "maxProperties": 100, "properties": {"articleOpened": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "articleReadAuto": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "articleMarkedRead": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "articleMarkedUnread": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "starred": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "unstarred": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "markAllRead": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "markAboveRead": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "markBelowRead": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "filterUnread": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "filterStarred": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "filterAll": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "searchUsed": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "focusEntered": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "sidebarOpened": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "fullArticleLoaded": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "fullArticleFailed": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "appearanceOpened": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "highlightCreated": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "highlightCreatedPencil": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "highlightRemoved": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "noteEdited": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "highlightsExported": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "kirbyNoteCreated": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "discussOpened": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "briefingOpened": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "highlightsScreenOpened": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "pullToNext": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "nextButton": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "previousButton": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "shareUsed": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "openedInSafari": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "offlineSession": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "syncFailed": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "syncSucceeded": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "appLaunched": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "appForegrounded": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}}}, "timings": {"type": "object", "maxProperties": 100, "properties": {"launchToList": {"$ref": "#/components/schemas/DiagnosticTiming"}, "articleOpen": {"$ref": "#/components/schemas/DiagnosticTiming"}, "listLoad": {"$ref": "#/components/schemas/DiagnosticTiming"}, "syncDuration": {"$ref": "#/components/schemas/DiagnosticTiming"}, "fullArticleFetch": {"$ref": "#/components/schemas/DiagnosticTiming"}}}}}, "maxItems": 100}}},
+      "DiagnosticsSettings": {"type": "object", "required": ["acceptAppDiagnostics"], "properties": {"acceptAppDiagnostics": {"type": "boolean", "default": true}}},
+      "DiagnosticTiming": {"type": "object", "required": ["count", "p50Ms", "p90Ms", "maxMs"], "properties": {"count": {"type": "integer", "minimum": 0}, "p50Ms": {"type": "number", "minimum": 0}, "p90Ms": {"type": "number", "minimum": 0}, "maxMs": {"type": "number", "minimum": 0}}},
+      "DiagnosticCounts": {"type": "object", "required": ["crash", "hang", "diskWrite", "cpuException"], "properties": {"crash": {"type": "integer", "minimum": 0}, "hang": {"type": "integer", "minimum": 0}, "diskWrite": {"type": "integer", "minimum": 0}, "cpuException": {"type": "integer", "minimum": 0}}},
+      "DiagnosticReport": {"type": "object", "required": ["id", "receivedAt", "incidents"], "properties": {"id": {"type": "integer", "minimum": 1}, "receivedAt": {"type": "string", "format": "date-time"}, "incidents": {"type": "array", "items": {"type": "object", "required": ["type", "appVersion", "build", "os", "model"], "properties": {"type": {"type": "string", "enum": ["crash", "hang", "diskWrite", "cpuException"]}, "appVersion": {"type": "string"}, "build": {"type": "string"}, "os": {"type": "string"}, "model": {"type": "string"}, "callStackTree": {"type": ["object", "null"], "description": "Raw MetricKit stack tree. Omitted from metadata-only responses."}}}}}},
+      "DiagnosticsSummary": {"type": "object", "required": ["days", "usage", "diagnostics", "versions"], "properties": {"days": {"type": "integer", "enum": [7, 30, 90]}, "usage": {"type": "array", "items": {"type": "object", "required": ["day", "counts", "timings"], "properties": {"day": {"type": "string", "format": "date"}, "counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}, "timings": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/DiagnosticTiming"}}}}}, "diagnostics": {"type": "array", "items": {"type": "object", "required": ["day", "appVersion", "counts"], "properties": {"day": {"type": "string", "format": "date"}, "appVersion": {"type": "string"}, "counts": {"$ref": "#/components/schemas/DiagnosticCounts"}}}}, "versions": {"type": "array", "items": {"type": "object", "required": ["appVersion", "lastSeen", "timings", "diagnostics", "metrics"], "properties": {"appVersion": {"type": "string"}, "lastSeen": {"type": "string", "format": "date-time"}, "timings": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/DiagnosticTiming"}}, "diagnostics": {"$ref": "#/components/schemas/DiagnosticCounts"}, "metrics": {"$ref": "#/components/schemas/MetricHighlights"}}}}}},
+      "MetricHighlights": {"type": "object", "properties": {"launchP50Ms": {"type": "number", "minimum": 0}, "launchP90Ms": {"type": "number", "minimum": 0}, "hangRateMsPerSecond": {"type": "number", "minimum": 0}, "scrollHitchMsPerSecond": {"type": "number", "minimum": 0}, "peakMemoryBytes": {"type": "number", "minimum": 0}, "cpuTimeMs": {"type": "number", "minimum": 0}, "gpuTimeMs": {"type": "number", "minimum": 0}}},
       "Status": {
         "type": "object",
         "required": ["apiVersion", "serverVersion", "backend", "backendInstance", "publicUrl", "auth", "features", "unreadBriefings"],
@@ -588,7 +638,7 @@
           "publicUrl": {"type": "string"},
           "unreadBriefings": {"type": "integer", "minimum": 0, "description": "Number of briefings that have yet to be marked read."},
           "auth": {"type": "object", "required": ["enabled", "bearerTokens", "pkceDeviceFlow"], "properties": {"enabled": {"type": "boolean"}, "bearerTokens": {"type": "boolean"}, "pkceDeviceFlow": {"type": "boolean"}}},
-          "features": {"type": "object", "required": ["pulse", "briefings", "discussions", "retention", "feedChecks", "articleLabels", "readerApi"], "properties": {"pulse": {"type": "boolean"}, "briefings": {"type": "boolean"}, "discussions": {"type": "boolean"}, "retention": {"type": "boolean"}, "feedChecks": {"type": "boolean"}, "articleLabels": {"type": "boolean"}, "readerApi": {"type": "boolean"}, "saveLibraryUrl": {"type": "boolean"}}}
+          "features": {"type": "object", "required": ["pulse", "briefings", "discussions", "retention", "diagnostics", "feedChecks", "articleLabels", "readerApi"], "properties": {"pulse": {"type": "boolean"}, "briefings": {"type": "boolean"}, "discussions": {"type": "boolean"}, "retention": {"type": "boolean"}, "diagnostics": {"type": "boolean", "description": "True while Paper accepts native app diagnostics."}, "feedChecks": {"type": "boolean"}, "articleLabels": {"type": "boolean"}, "readerApi": {"type": "boolean"}, "saveLibraryUrl": {"type": "boolean"}}}
         }
       },
       "Changes": {

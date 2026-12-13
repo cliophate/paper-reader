@@ -105,7 +105,7 @@ it('discovers capabilities and serves the spec only after authentication', async
   expect((await fetch(base + '/api/openapi.json')).status).toBe(401)
   const spec = await json(request('/api/openapi.json'))
   expect(spec.openapi).toBe('3.1.0')
-  expect(spec.info.version).toBe('1.4')
+  expect(spec.info.version).toBe('1.5')
   for (const route of ['/api/fulltext', '/api/save/library', '/api/save/{destination}']) {
     expect(spec.paths[route].post.requestBody.content['application/json'].schema).toBeDefined()
     expect(spec.paths[route].post.responses['200'].content['application/json'].schema).toBeDefined()
@@ -119,7 +119,7 @@ it('discovers capabilities and serves the spec only after authentication', async
     apiVersion: 1, serverVersion: JSON.parse(fs.readFileSync('package.json', 'utf8')).version,
     unreadBriefings: 1,
     auth: { enabled: true, bearerTokens: true, pkceDeviceFlow: true },
-    features: { pulse: false, briefings: false, discussions: false, retention: true, feedChecks: true, articleLabels: true, readerApi: false },
+    features: { pulse: false, briefings: false, discussions: false, retention: true, diagnostics: true, feedChecks: true, articleLabels: true, readerApi: false },
   })
 })
 

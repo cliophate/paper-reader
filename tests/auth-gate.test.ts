@@ -23,6 +23,8 @@ const files = [
   ['src/server/index.ts', 'app', ''], ['src/server/auth-routes.ts', 'router', '/api/auth'],
   ['src/server/webhook-routes.ts', 'router', '/api/settings/connections/webhooks'],
   ['src/server/readwise-sync-routes.ts', 'router', '/api/settings/readwise'],
+  ['src/server/diagnostics-routes.ts', 'router', '/api/diagnostics'],
+  ['src/server/diagnostics-routes.ts', 'settingsRouter', '/api/settings/diagnostics'],
   ['src/server/retention-routes.ts', 'router', '/api/retention'],
   ['src/server/subscription-tools-routes.ts', 'router', '/api/subscription-tools'],
   ['src/server/feed-check-routes.ts', 'router', '/api/feed-checks'], ['src/server/organization-routes.ts', 'router', '/api/organization'],
@@ -32,7 +34,7 @@ function inventory(extra = '') {
   for (const [file, receiver, prefix] of files) {
     let inlineCount = 0
     const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8') + (receiver === 'app' ? extra : ''), ts.ScriptTarget.Latest, true)
-    const middleware = new Set(['preventFraming', 'requireAllowedHost', 'requireSameOrigin', 'authGate', 'compression', 'express.json', 'express.urlencoded', 'json'])
+    const middleware = new Set(['preventFraming', 'requireAllowedHost', 'requireSameOrigin', 'authGate', 'compression', 'express.json', 'express.urlencoded', 'json', 'privateResponse', 'diagnosticError'])
     const fail = (node: ts.Node): never => { throw new Error(`Unclassified Express declaration in ${file}: ${node.getText(source)}`) }
     const rootedAtReceiver = (node: ts.Node): boolean => {
       if (ts.isIdentifier(node)) return node.text === receiver
@@ -154,10 +156,18 @@ it('accepts Paper app tokens on native API routes and preserves cookie-only mana
     expect(navigation.headers.get('cache-control')).toBe('private, no-cache')
     expect((await fetch(base + '/API/SETTINGS/READING/', { headers })).status).toBe(200)
     expect(await (await fetch(base + '/api/push/devices', { headers: { cookie } })).json()).toEqual({ devices: [] })
+    expect(await (await fetch(base + '/api/status', { headers })).json()).toMatchObject({ features: { diagnostics: true } })
+    for (const [pathname, field] of [['/api/diagnostics/reports', 'reports'], ['/api/diagnostics/usage', 'days']]) {
+      const client = { platform: 'ipados', appVersion: '0.1.3', build: '10502', os: '26.2', model: 'iPad16,1',
+        installId: '00000000-0000-4000-8000-000000000001' }
+      expect((await fetch(base + pathname, { method: 'POST', headers, body: JSON.stringify({ client, [field]: [] }) })).status).toBe(202)
+    }
+    expect((await fetch(base + '/api/settings/diagnostics', { method: 'PUT', headers,
+      body: JSON.stringify({ acceptAppDiagnostics: false }) })).status).toBe(401)
     expect((await fetch(base + '/api/discussion/stop', { method: 'POST', headers, body: '{}' })).status).toBe(200)
     expect((await fetch(base + '/api/discussion/stop', { method: 'POST', headers: { ...headers, Origin: 'https://other.example.test' }, body: '{}' })).status).toBe(403)
     for (const pathname of ['/api/auth/access', '/API/AUTH/ACCESS/', '/api/settings/connections', '/api/settings/ai/activity',
-      '/api/settings/source', '/api/feed-overrides/fixture']) {
+      '/api/settings/source', '/api/settings/diagnostics', '/api/feed-overrides/fixture']) {
       expect((await fetch(base + pathname, { headers })).status, pathname).toBe(401)
     }
     expect((await fetch(base + '/api/internal/briefings/generate', { method: 'POST', headers, body: '{}' })).status).toBe(401)

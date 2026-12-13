@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
 import { afterEach, expect, it, vi } from 'vitest'
 import { authGate } from '../src/server/auth-routes'
+import { DATABASE_VERSION, NATIVE_SYNC_VERSION, READWISE_SYNC_VERSION } from '../src/server/auth-schema'
 import { PaperDatabase } from '../src/server/db'
 import type { ReadwiseHighlight } from '../src/server/readwise-outbox'
 import { ReadwiseSync } from '../src/server/readwise-sync'
@@ -297,14 +298,31 @@ it('keeps tokens out of settings responses, parser errors and logs, and requires
   expect(await go('', 'GET', undefined, { Cookie: `paper_session=${session}` })).toMatchObject({ status: 200 })
 })
 
-it('migrates schema 39 with a backup and preserves existing highlights', async () => {
+it('upgrades v39 through Readwise v40 and diagnostics v41 and preserves highlights', async () => {
   const f = fixture()
   const id = f.highlight('A highlight saved before the upgrade')
-  f.db.greaderDatabase.exec('DROP TABLE readwise_sync; DROP TABLE readwise_outbox; PRAGMA user_version = 39')
+  f.db.greaderDatabase.exec(`
+    DROP TABLE diagnostics_reports;
+    DROP TABLE diagnostics_usage;
+    DROP TABLE readwise_sync;
+    DROP TABLE readwise_outbox;
+    PRAGMA user_version = ${NATIVE_SYNC_VERSION};
+  `)
   await f.restart()
-  expect(f.db.greaderDatabase.prepare('PRAGMA user_version').get()?.user_version).toBe(40)
+  expect(f.db.greaderDatabase.prepare('PRAGMA user_version').get()?.user_version).toBe(DATABASE_VERSION)
+  expect(f.db.greaderDatabase.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok')
+  expect(f.db.diagnostics.accepting()).toBe(true)
   expect(f.db.annotations.list().items[0]).toMatchObject({ id })
-  const backup = new DatabaseSync(f.databasePath + '.before-readwise-sync-v40', { readOnly: true })
-  try { expect(backup.prepare('PRAGMA user_version').get()?.user_version).toBe(39) }
-  finally { backup.close() }
+  const beforeReadwise = new DatabaseSync(`${f.databasePath}.before-readwise-sync-v${READWISE_SYNC_VERSION}`, { readOnly: true })
+  const beforeDiagnostics = new DatabaseSync(`${f.databasePath}.before-diagnostics-v${DATABASE_VERSION}`, { readOnly: true })
+  try {
+    expect(beforeReadwise.prepare('PRAGMA user_version').get()?.user_version).toBe(NATIVE_SYNC_VERSION)
+    expect(beforeReadwise.prepare("SELECT name FROM sqlite_schema WHERE name = 'readwise_sync'").get()).toBeUndefined()
+    expect(beforeDiagnostics.prepare('PRAGMA user_version').get()?.user_version).toBe(READWISE_SYNC_VERSION)
+    expect(beforeDiagnostics.prepare('SELECT enabled FROM readwise_sync WHERE id = 1').get()?.enabled).toBe(0)
+    expect(beforeDiagnostics.prepare("SELECT name FROM sqlite_schema WHERE name = 'diagnostics_reports'").get()).toBeUndefined()
+  } finally {
+    beforeDiagnostics.close()
+    beforeReadwise.close()
+  }
 })

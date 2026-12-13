@@ -1,0 +1,70 @@
+.diagnostics-settings { font-variant-numeric: tabular-nums; }
+.diagnostics-switch { display: flex; align-items: center; gap: 9px; width: fit-content; min-height: 36px; cursor: pointer; font-size: 13px; font-weight: 650; }
+.diagnostics-switch input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.diagnostics-section { margin-top: 21px; padding-top: 17px; border-top: 1px solid var(--line); }
+.diagnostics-section h4 { margin: 0; font-size: 15px; }
+.diagnostics-section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.diagnostics-range { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.diagnostics-range button { border: 0; border-radius: 5px; background: transparent; color: var(--muted); min-height: 32px; padding: 4px 9px; cursor: pointer; font: inherit; font-size: 12px; }
+.diagnostics-range button[aria-pressed='true'] { background: var(--selected); color: var(--signal); font-weight: 650; }
+.diagnostics-range button:hover { color: var(--ink); }
+.diagnostics-empty { color: var(--muted); margin: 8px 0 0; font-size: 12px; }
+.diagnostics-usage { display: grid; grid-template-columns: minmax(0, 140px) minmax(0, 1fr) minmax(36px, max-content); column-gap: 12px; row-gap: 8px; margin: 12px 0; }
+.diagnostics-usage-row { display: contents; }
+.diagnostics-usage-row > * { align-self: center; }
+.diagnostics-usage-row > span { grid-column: 1; font-size: 12px; overflow-wrap: anywhere; }
+.diagnostics-usage-row strong { grid-column: 3; text-align: right; font-size: 12px; }
+.diagnostics-usage-axis { display: flex; grid-column: 2; justify-content: space-between; color: var(--muted); font-size: 11px; }
+.diagnostics-usage svg { grid-column: 2; display: block; width: 100%; height: 26px; color: var(--signal); }
+.diagnostics-usage svg line { stroke: var(--line); }
+.diagnostics-usage svg rect { fill: currentColor; }
+.diagnostics-daily, .diagnostics-table-scroll { font-size: 12px; }
+.diagnostics-daily summary { width: fit-content; padding: 7px 0; color: var(--muted); cursor: pointer; }
+.diagnostics-table-scroll { overflow: auto; margin: 5px 0; }
+.diagnostics-table-scroll table { width: 100%; border-collapse: collapse; text-align: right; }
+.diagnostics-table-scroll th, .diagnostics-table-scroll td { min-width: 62px; padding: 7px 9px; border-bottom: 1px solid var(--line); }
+.diagnostics-table-scroll th:first-child { text-align: left; }
+.diagnostics-report { border-bottom: 1px solid var(--line); }
+.diagnostics-report:first-of-type { margin-top: 8px; }
+.diagnostics-report > button { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; padding: 10px 6px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.diagnostics-report > button:hover, .diagnostics-report > button[aria-expanded='true'] { background: var(--hover); }
+.diagnostics-report > button[aria-expanded='true'] > svg { transform: rotate(90deg); }
+.diagnostics-report > button > svg { width: 15px; height: 15px; color: var(--muted); }
+.diagnostics-report-name, .diagnostics-report-meta { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
+.diagnostics-report-name strong { color: var(--ink); font-size: 13px; }
+.diagnostics-report-meta { text-align: right; }
+.diagnostics-report > .diagnostics-empty, .diagnostics-stack-error { margin: 8px 6px 12px; }
+.diagnostics-stacks { display: grid; gap: 5px; margin: 8px 3px 12px; }
+.diagnostics-stacks button span { color: var(--signal); }
+.diagnostics-frame-tree { display: grid; gap: 4px; list-style: none; margin: 6px 0 0; padding: 0; }
+.diagnostics-frame-tree .diagnostics-frame-tree { padding-inline-start: 10px; margin-inline-start: 2px; border-inline-start: 1px solid var(--line); }
+.diagnostics-frame-tree .diagnostics-frame-tree.compact { padding-inline-start: 0; margin-inline-start: 0; border: 0; }
+.diagnostics-binary { min-width: 0; padding: 6px 8px; border-inline-start: 2px solid var(--line); background: var(--panel); color: var(--muted); overflow-wrap: anywhere; }
+.diagnostics-binary.own { border-color: var(--signal); background: var(--selected); color: var(--ink); }
+.diagnostics-binary > strong { display: block; font-size: 11px; }
+.diagnostics-binary strong span { margin-inline-start: 8px; color: var(--signal); font-weight: 600; }
+.diagnostics-binary ol { margin: 3px 0 0; padding: 0; list-style: none; line-height: 1.6; }
+.diagnostics-binary code { font-size: 11px; }
+.diagnostics-versions { margin-top: 8px; }
+.diagnostics-version { padding: 10px 0 13px; }
+.diagnostics-version + .diagnostics-version { border-top: 1px solid var(--line); }
+.diagnostics-version > header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.diagnostics-version h5 { margin: 0; overflow-wrap: anywhere; font-size: 14px; }
+.diagnostics-version header span { color: var(--muted); font-size: 11px; }
+.diagnostics-version h6 { margin: 0 0 7px; font-size: 12px; }
+.diagnostics-version-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); gap: 10px 18px; margin-top: 11px; }
+.diagnostics-version dl { margin: 0; }
+.diagnostics-version dl > div { display: grid; grid-template-columns: minmax(0, 1fr) max-content; column-gap: 6px; margin: 0 0 8px; font-size: 11px; }
+.diagnostics-version dt { min-width: 0; overflow-wrap: anywhere; }
+.diagnostics-version dd { display: contents; }
+.diagnostics-version dd > :first-child { color: var(--muted); text-align: right; }
+.diagnostics-version dd strong { color: var(--ink); }
+.diagnostics-bar { position: relative; grid-column: 1 / -1; height: 4px; overflow: hidden; margin-top: 3px; border-radius: 4px; background: var(--soft); }
+.diagnostics-bar span { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--signal) 50%, var(--panel)); }
+.diagnostics-bar .diagnostics-bar-inner { background: var(--signal); }
+.diagnostics-settings :focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+@media (max-width: 560px) {
+  .diagnostics-usage { grid-template-columns: minmax(0, 102px) minmax(0, 1fr) minmax(30px, max-content); column-gap: 6px; }
+  .diagnostics-usage-row > span { font-size: 11px; }
+  .diagnostics-version-grid { grid-template-columns: minmax(0, 1fr); }
+}

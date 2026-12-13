@@ -216,6 +216,11 @@ export class RetentionService {
         }
       }
     }
+    const lastDiagnosticsSweep = Number(this.db.getSyncValue('retention_diagnostics_sweep') || 0)
+    if (force || now - lastDiagnosticsSweep >= DAY) {
+      while (!this.stopped && this.db.diagnostics.expire(now)) await yieldTurn()
+      if (!this.stopped) this.db.setSyncValue('retention_diagnostics_sweep', String(now))
+    }
     if (!this.stopped && this.db.getSyncValue('retention_pending') === 'true') this.db.setSyncValue('retention_pending', 'false')
     this.db.checkpointWalIfLarge(0)
     this.error = ''
