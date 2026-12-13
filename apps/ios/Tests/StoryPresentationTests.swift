@@ -53,17 +53,17 @@ final class StoryPresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testRowTimeAndReadingDuration() {
+    func testRowTimeOmitsReadingDuration() {
         let row = story("a", Date(timeIntervalSince1970: 43200))
         func details(_ age: Double, grouped: Bool = true) -> String {
             StoryRowFormatters.details(row, now: row.date.addingTimeInterval(age), grouped: grouped, timeZone: .gmt)
         }
-        XCTAssertEqual(details(420), "7m · 4 min")
-        XCTAssertEqual(details(3599), "59m · 4 min")
+        XCTAssertEqual(details(420), "7m")
+        XCTAssertEqual(details(3599), "59m")
         let time = row.date.formatted(Date.FormatStyle(timeZone: .gmt).hour().minute())
-        XCTAssertEqual(details(3600), "\(time) · 4 min")
-        XCTAssertEqual(details(86400), "\(time) · 4 min")
-        XCTAssertEqual(details(3600, grouped: false), "1h · 4 min")
+        XCTAssertEqual(details(3600), time)
+        XCTAssertEqual(details(86400), time)
+        XCTAssertEqual(details(3600, grouped: false), "1h")
     }
 
     @MainActor
@@ -73,12 +73,12 @@ final class StoryPresentationTests: XCTestCase {
         let model = StoryListModel(article: entry)
         model.refreshDates(now: midnight.addingTimeInterval(-60), timeZone: .gmt)
         XCTAssertEqual(model.days.first?.heading, "Today")
-        XCTAssertEqual(model.rowDates(for: entry).details, "1m · 4 min")
+        XCTAssertEqual(model.rowDates(for: entry).details, "1m")
         model.refreshDates(now: midnight, timeZone: .gmt)
         XCTAssertEqual(model.days.first?.heading, "Yesterday")
-        XCTAssertEqual(model.rowDates(for: entry).details, "2m · 4 min")
+        XCTAssertEqual(model.rowDates(for: entry).details, "2m")
         model.refreshDates(now: midnight.addingTimeInterval(60), timeZone: .gmt)
-        XCTAssertEqual(model.rowDates(for: entry).details, "3m · 4 min")
+        XCTAssertEqual(model.rowDates(for: entry).details, "3m")
         model.refreshDates(now: midnight, timeZone: try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles")))
         XCTAssertEqual(model.days.first?.heading, "Today")
         model.applyRead(true, to: [entry.id])
@@ -112,7 +112,7 @@ final class StoryPresentationTests: XCTestCase {
         XCTAssertNotEqual(withThumbnail, row(illustrated, images: true))
         XCTAssertNotEqual(original, row(story("a", now, title: "Revised")))
         XCTAssertNotEqual(original, row(story("a", now, feed: "Notes")))
-        XCTAssertNotEqual(original, row(story("a", now, feedURL: "https://elsewhere.example.org")))
+        XCTAssertEqual(original, row(story("a", now, feedURL: "https://elsewhere.example.org")))
         XCTAssertNotEqual(original, row(story("a", now.addingTimeInterval(-60))))
         func changed(_ edit: (inout Entry) -> Void) -> StoryRowDisplay {
             var entry = base
@@ -121,7 +121,7 @@ final class StoryPresentationTests: XCTestCase {
         }
         XCTAssertNotEqual(original, changed { $0.read = true })
         XCTAssertNotEqual(original, changed { $0.starred = true })
-        XCTAssertNotEqual(original, changed { $0.readingMinutes = 5 })
+        XCTAssertEqual(original, changed { $0.readingMinutes = 5 })
         XCTAssertNotEqual(original, changed { $0.excerpt = "New excerpt" })
         XCTAssertEqual(original, changed { $0.stateRevision = 42 })
     }

@@ -20,7 +20,7 @@ struct ReaderAppearanceButton: View {
             isPresented = true
             Diagnostics.record(.appearanceOpened)
         } label: {
-            Text("Aa").font(.inter(18, .semibold))
+            Text("Aa").font(.inter(17))
         }
         .accessibilityLabel("Appearance")
         .accessibilityIdentifier("reader-appearance")
@@ -403,6 +403,8 @@ struct ArticleReader: View {
             Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.fill" : "star") {
                 change(entry.starred ? .unstar : .star)
             }
+            .modifier(StarBounce(filled: entry.starred))
+            .id(entry.id)
             .foregroundStyle(entry.starred ? theme.accent : theme.muted)
             .keyboardShortcut(shortcut("s"))
             .disabled(updating)
@@ -435,13 +437,14 @@ struct ArticleReader: View {
             if extraction != nil {
                 ProgressView()
             } else {
-                Image(systemName: active ? "doc.richtext.fill" : "doc.richtext")
+                Image(systemName: "doc.plaintext")
             }
         }
         .accessibilityLabel(title)
         .accessibilityHint(offline.isOnline ? "" : "Connect to load the full article.")
         .accessibilityIdentifier("reader-full-article")
-        .foregroundStyle(active ? theme.accent : theme.muted)
+        .foregroundStyle(active ? theme.signal : theme.muted)
+        .buttonStyle(ColumnButtonStyle(active: active))
         .disabled(!fullTextAvailable || active || !offline.isOnline || extraction != nil)
     }
 
@@ -604,6 +607,7 @@ struct ArticleReader: View {
         .background(theme.panel, in: .capsule)
         .overlay { Capsule().strokeBorder(theme.line) }
         .padding(.bottom, 12)
+        .modifier(ReceiptTransition())
         .task(id: removal.id) {
             do { try await Task.sleep(for: .seconds(15)) }
             catch { return }
