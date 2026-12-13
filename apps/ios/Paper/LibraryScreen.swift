@@ -81,7 +81,7 @@ struct LibraryScreen: View {
             }
             .overlay(alignment: .topTrailing) {
                 #if DEBUG && targetEnvironment(simulator)
-                if PaperAPI.simulatorFixtures != nil {
+                if PaperAPI.hasSimulatorFixtures {
                     MainActorHeartbeatProbe()
                         .frame(width: 1, height: 1)
                         .allowsHitTesting(false)
@@ -170,7 +170,11 @@ struct LibraryScreen: View {
             if scenePhase == .active { await model.offline.syncWhileActive(api: model.api, onExpired: onExpired) }
         }
         .task(id: scenePhase) {
-            if scenePhase == .active { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
+            if scenePhase == .active {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired)
+            }
         }
         .task(id: scenePhase) {
             if scenePhase == .active {
@@ -254,10 +258,12 @@ struct LibraryScreen: View {
             .background {
                 if width >= 900 {
                     InitialColumnVisibility { splitView in
-                        setInitialColumns = true
-                        restoreColumns()
-                        if columnVisibility == .doubleColumn {
-                            UIView.performWithoutAnimation { splitView?.hide(.primary) }
+                        PerformanceTrace.measure("InitialColumnVisibility.apply") {
+                            setInitialColumns = true
+                            restoreColumns()
+                            if columnVisibility == .doubleColumn {
+                                UIView.performWithoutAnimation { splitView?.hide(.primary) }
+                            }
                         }
                     }
                     .allowsHitTesting(false)

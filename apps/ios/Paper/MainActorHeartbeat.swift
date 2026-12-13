@@ -22,12 +22,26 @@ enum PerformanceTrace {
         return try await body()
         #endif
     }
+
+    @MainActor
+    static func mark(_ name: StaticString) {
+        #if DEBUG
+        MainActorHeartbeat.shared.mark(name)
+        #endif
+    }
 }
 
 #if DEBUG
 private func heartbeatMilliseconds(_ duration: Duration) -> Int {
     let (seconds, attoseconds) = duration.components
     return max(0, Int(seconds * 1_000 + attoseconds / 1_000_000_000_000_000))
+}
+
+private func resolveHeartbeatPhase(_ metrics: MainActorHeartbeat.Metrics) -> String {
+    if metrics.inFlightStartPhase != "idle" { return metrics.inFlightStartPhase }
+    if metrics.inFlightActivePhase != "idle" { return metrics.inFlightActivePhase }
+    if metrics.activePhase != "idle" { return metrics.activePhase }
+    return "idle(\(metrics.lastPhase))"
 }
 
 private func makeHeartbeatTimer(
@@ -49,17 +63,19 @@ private func makeHeartbeatTimer(
     source.setEventHandler {
         let tick: Tick = sharedState.withLock { metrics in
             if let since = metrics.inFlightSince {
-                if metrics.activePhase != "idle" { metrics.inFlightPhase = metrics.activePhase }
+                if metrics.inFlightActivePhase == "idle", metrics.activePhase != "idle" {
+                    metrics.inFlightActivePhase = metrics.activePhase
+                }
                 let waited = heartbeatMilliseconds(since.duration(to: .now))
                 if waited >= 250, !metrics.loggedStall {
                     metrics.loggedStall = true
-                    let phase = metrics.inFlightPhase != "idle" ? metrics.inFlightPhase : metrics.activePhase
-                    return .stalled(ms: waited, phase: phase)
+                    return .stalled(ms: waited, phase: resolveHeartbeatPhase(metrics))
                 }
                 return .waiting
             }
             metrics.inFlightSince = .now
-            metrics.inFlightPhase = metrics.activePhase
+            metrics.inFlightStartPhase = metrics.activePhase
+            metrics.inFlightActivePhase = metrics.activePhase
             metrics.loggedStall = false
             return .send
         }
@@ -74,9 +90,10 @@ private func makeHeartbeatTimer(
                 let now = ContinuousClock.now
                 let recorded: (ms: Int, phase: String)? = sharedState.withLock { metrics in
                     guard let since = metrics.inFlightSince else { return nil }
-                    let phase = metrics.inFlightPhase != "idle" ? metrics.inFlightPhase : metrics.activePhase
+                    let phase = resolveHeartbeatPhase(metrics)
                     metrics.inFlightSince = nil
-                    metrics.inFlightPhase = "idle"
+                    metrics.inFlightStartPhase = "idle"
+                    metrics.inFlightActivePhase = "idle"
                     metrics.loggedStall = false
                     let ms = heartbeatMilliseconds(since.duration(to: now))
                     metrics.samples += 1
@@ -111,7 +128,9 @@ final class MainActorHeartbeat {
         var maxSelfMs = 0
         var slowestSelfPhase = "none"
         var activePhase = "idle"
-        var inFlightPhase = "idle"
+        var lastPhase = "launch"
+        var inFlightStartPhase = "idle"
+        var inFlightActivePhase = "idle"
         var inFlightSince: ContinuousClock.Instant?
         var loggedStall = false
         var recent: [(ms: Int, phase: String)] = []
@@ -132,13 +151,20 @@ final class MainActorHeartbeat {
     private let queue = DispatchQueue(label: "io.github.cliophate.paper.heartbeat", qos: .utility)
     private let sharedState = OSAllocatedUnfairLock(initialState: Metrics())
     private var timer: (any DispatchSourceTimer)?
+    private var activeIntervalMs = 0
     private var activeClients = 0
 
     func start(interval: Duration = .milliseconds(150)) {
         activeClients += 1
-        guard timer == nil else { return }
-        reset()
         let intervalMs = max(10, heartbeatMilliseconds(interval))
+        if timer != nil {
+            guard intervalMs < activeIntervalMs else { return }
+            timer?.cancel()
+            timer = nil
+        } else {
+            reset()
+        }
+        activeIntervalMs = intervalMs
         let source = makeHeartbeatTimer(queue: queue, intervalMs: intervalMs,
                                         sharedState: sharedState, logger: logger)
         timer = source
@@ -150,9 +176,11 @@ final class MainActorHeartbeat {
         guard activeClients == 0 else { return }
         timer?.cancel()
         timer = nil
+        activeIntervalMs = 0
         sharedState.withLock { metrics in
             metrics.inFlightSince = nil
-            metrics.inFlightPhase = "idle"
+            metrics.inFlightStartPhase = "idle"
+            metrics.inFlightActivePhase = "idle"
             metrics.loggedStall = false
         }
     }
@@ -164,10 +192,23 @@ final class MainActorHeartbeat {
             metrics.worstPhase = "none"
             metrics.maxSelfMs = 0
             metrics.slowestSelfPhase = "none"
+            metrics.lastPhase = "launch"
             metrics.inFlightSince = nil
-            metrics.inFlightPhase = "idle"
+            metrics.inFlightStartPhase = "idle"
+            metrics.inFlightActivePhase = "idle"
             metrics.loggedStall = false
             metrics.recent.removeAll(keepingCapacity: true)
+        }
+    }
+
+    func mark(_ name: StaticString) {
+        signposter.emitEvent(name)
+        let phase = String(describing: name)
+        sharedState.withLock { metrics in
+            metrics.lastPhase = phase
+            if metrics.inFlightSince != nil, metrics.inFlightActivePhase == "idle" {
+                metrics.inFlightActivePhase = phase
+            }
         }
     }
 
@@ -178,6 +219,10 @@ final class MainActorHeartbeat {
         let previous = sharedState.withLock { metrics -> String in
             let prior = metrics.activePhase
             metrics.activePhase = phase
+            metrics.lastPhase = phase
+            if metrics.inFlightSince != nil, metrics.inFlightActivePhase == "idle" {
+                metrics.inFlightActivePhase = phase
+            }
             return prior
         }
         defer {
@@ -197,7 +242,16 @@ final class MainActorHeartbeat {
     func measureAsync<T>(_ name: StaticString, _ body: @MainActor () async throws -> T) async rethrows -> T {
         let id = signposter.makeSignpostID()
         let interval = signposter.beginInterval(name, id: id)
-        defer { signposter.endInterval(name, interval) }
+        let phase = String(describing: name)
+        sharedState.withLock { metrics in
+            metrics.lastPhase = "\(phase).begin"
+        }
+        defer {
+            sharedState.withLock { metrics in
+                metrics.lastPhase = "\(phase).end"
+            }
+            signposter.endInterval(name, interval)
+        }
         return try await body()
     }
 
@@ -213,7 +267,7 @@ final class MainActorHeartbeat {
             }
             if let since = metrics.inFlightSince {
                 let live = heartbeatMilliseconds(since.duration(to: .now))
-                let livePhase = metrics.inFlightPhase != "idle" ? metrics.inFlightPhase : metrics.activePhase
+                let livePhase = resolveHeartbeatPhase(metrics)
                 if live > maxMs {
                     maxMs = live
                     phase = livePhase

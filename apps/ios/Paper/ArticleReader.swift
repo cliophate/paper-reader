@@ -186,7 +186,7 @@ struct ArticleReader: View {
         }
         .overlay(alignment: .bottomTrailing) {
             #if DEBUG && targetEnvironment(simulator)
-            if PaperAPI.simulatorFixtures != nil {
+            if PaperAPI.hasSimulatorFixtures {
                 VStack {
                     Text(readerTestState).accessibilityIdentifier("reader-test-state")
                     if let id = highlights.testLastClientID {

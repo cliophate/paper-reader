@@ -1,10 +1,20 @@
 import AuthenticationServices
 import BackgroundTasks
+import Foundation
 import SwiftUI
 
 @main
 struct PaperApp: App {
     @State private var library: LibraryModel?
+
+    init() {
+        #if DEBUG
+        if NSClassFromString("XCTestCase") == nil {
+            MainActorHeartbeat.shared.start()
+        }
+        #endif
+        PerformanceTrace.mark("PaperApp.init")
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -16,7 +26,7 @@ struct PaperApp: App {
     }
 
     @MainActor private func refreshInBackground() async {
-        guard let session = try? SessionKeychain.load(),
+        guard let session = try? await SessionKeychain.loadAsync(),
               let server = try? PaperServer(session.server.absoluteString) else { return }
         PaperBackground.schedule()
         let model = library ?? LibraryModel(api: PaperAPI(server: server, token: session.token))
@@ -197,68 +207,88 @@ private struct PaperRoot: View {
         }
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    @concurrent
+    private nonisolated static func removeDirectoryIfExists(_ directory: URL) async throws {
+        if FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
+            try FileManager.default.removeItem(at: directory)
+        }
+    }
+    #endif
+
     @MainActor private func restore() async {
         if library != nil { return }
-        isWorking = true
-        issue = nil
-        defer { isWorking = false }
-        do {
-            #if DEBUG && targetEnvironment(simulator)
-            let startTestSession = ProcessInfo.processInfo.arguments.contains("--start-test-session")
-            if PaperAPI.simulatorFixtures != nil,
-               startTestSession || ProcessInfo.processInfo.arguments.contains("--clear-test-session") {
-                try SessionKeychain.remove()
-                UserDefaults.standard.removeObject(forKey: "storyReadFilter")
-                UserDefaults.standard.removeObject(forKey: "readerPortraitLevel")
-                UserDefaults.standard.removeObject(forKey: "readerLandscapeLevel")
-                UserDefaults.standard.removeObject(forKey: "readerTextSize")
-                UserDefaults.standard.removeObject(forKey: "offlineArticleCap")
-                if let directory = HighlightStore.simulatorQueueDirectory,
-                   FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
-                    try FileManager.default.removeItem(at: directory)
+        await PerformanceTrace.measureAsync("PaperRoot.restore") {
+            isWorking = true
+            issue = nil
+            defer { isWorking = false }
+            do {
+                #if DEBUG && targetEnvironment(simulator)
+                let startTestSession = ProcessInfo.processInfo.arguments.contains("--start-test-session")
+                if PaperAPI.hasSimulatorFixtures,
+                   startTestSession || ProcessInfo.processInfo.arguments.contains("--clear-test-session") {
+                    try await SessionKeychain.removeAsync()
+                    PerformanceTrace.measure("PaperRoot.restore.defaults") {
+                        UserDefaults.standard.removeObject(forKey: "storyReadFilter")
+                        UserDefaults.standard.removeObject(forKey: "readerPortraitLevel")
+                        UserDefaults.standard.removeObject(forKey: "readerLandscapeLevel")
+                        UserDefaults.standard.removeObject(forKey: "readerTextSize")
+                        UserDefaults.standard.removeObject(forKey: "offlineArticleCap")
+                        if startTestSession {
+                            UserDefaults.standard.set(ReadFilter.all.rawValue, forKey: "storyReadFilter")
+                        }
+                    }
+                    if let directory = HighlightStore.simulatorQueueDirectory {
+                        try await Self.removeDirectoryIfExists(directory)
+                    }
+                    if startTestSession {
+                        let server = try PaperServer("https://paper.example.org")
+                        try await SessionKeychain.saveAsync(.init(server: server.url, token: nil))
+                    }
                 }
-                if startTestSession {
-                    let server = try PaperServer("https://paper.example.org")
-                    try SessionKeychain.save(.init(server: server.url, token: nil))
-                    UserDefaults.standard.set(ReadFilter.all.rawValue, forKey: "storyReadFilter")
+                #endif
+                PerformanceTrace.mark("PaperRoot.restore.keychain")
+                guard let saved = try await SessionKeychain.loadAsync() else {
+                    hasSavedSession = false
+                    return
                 }
-            }
-            #endif
-            guard let saved = try SessionKeychain.load() else {
-                hasSavedSession = false
-                return
-            }
-            hasSavedSession = true
-            savedSessionHasToken = saved.token != nil
-            address = saved.server.absoluteString
-            var api = PaperAPI(server: try PaperServer(address), token: saved.token)
-            let savedLibrary = LibraryModel(api: api)
-            await savedLibrary.offline.open()
-            try Task.checkCancellation()
-            if savedLibrary.offline.hasSavedLibrary {
-                library = savedLibrary
+                hasSavedSession = true
+                savedSessionHasToken = saved.token != nil
+                address = saved.server.absoluteString
+                var api = PaperAPI(server: try PaperServer(address), token: saved.token)
+                let savedLibrary = PerformanceTrace.measure("PaperRoot.libraryInit") {
+                    LibraryModel(api: api)
+                }
+                async let openOffline: Void = savedLibrary.offline.open()
+                async let loadHighlights: Void = savedLibrary.highlights.loadIfNeeded()
+                _ = await (openOffline, loadHighlights)
+                try Task.checkCancellation()
+                if savedLibrary.offline.hasSavedLibrary {
+                    library = savedLibrary
+                    PaperBackground.schedule()
+                    await recheckSignInMode()
+                    return
+                }
+                PerformanceTrace.mark("PaperRoot.restore.signInMode")
+                let mode = try await api.signInMode()
+                try Task.checkCancellation()
+                if mode == .tokenless, api.token != nil {
+                    api.token = nil
+                    try await SessionKeychain.saveAsync(.init(server: api.server.url, token: nil))
+                    savedSessionHasToken = false
+                    showingNoLoginNote = true
+                } else if mode == .deviceFlow, api.token == nil {
+                    throw PaperError.expiredSignIn
+                }
+                library = api.token == saved.token ? savedLibrary : LibraryModel(api: api)
                 PaperBackground.schedule()
-                await recheckSignInMode()
+            } catch PaperError.expiredSignIn {
+                signOut(message: PaperError.expiredSignIn.localizedDescription)
+            } catch is CancellationError {
                 return
+            } catch {
+                issue = error.localizedDescription
             }
-            let mode = try await api.signInMode()
-            try Task.checkCancellation()
-            if mode == .tokenless, api.token != nil {
-                api.token = nil
-                try SessionKeychain.save(.init(server: api.server.url, token: nil))
-                savedSessionHasToken = false
-                showingNoLoginNote = true
-            } else if mode == .deviceFlow, api.token == nil {
-                throw PaperError.expiredSignIn
-            }
-            library = api.token == saved.token ? savedLibrary : LibraryModel(api: api)
-            PaperBackground.schedule()
-        } catch PaperError.expiredSignIn {
-            signOut(message: PaperError.expiredSignIn.localizedDescription)
-        } catch is CancellationError {
-            return
-        } catch {
-            issue = error.localizedDescription
         }
     }
 
@@ -284,7 +314,7 @@ private struct PaperRoot: View {
                 if try await api.signInMode() == .tokenless { api.token = nil }
             }
             try Task.checkCancellation()
-            try SessionKeychain.save(.init(server: server.url, token: api.token))
+            try await SessionKeychain.saveAsync(.init(server: server.url, token: api.token))
             hasSavedSession = true
             savedSessionHasToken = api.token != nil
             library = LibraryModel(api: api)
@@ -308,7 +338,7 @@ private struct PaperRoot: View {
             guard self.library === library else { return }
             if mode == .tokenless {
                 if savedSessionHasToken {
-                    try SessionKeychain.save(.init(server: api.server.url, token: nil))
+                    try await SessionKeychain.saveAsync(.init(server: api.server.url, token: nil))
                     library.offline.stop()
                     self.library = LibraryModel(api: PaperAPI(server: api.server))
                     savedSessionHasToken = false
@@ -397,18 +427,20 @@ final class LibraryModel {
         guard let navigation else { return [:] }
         let key = IconCacheKey(offline: offline.navigationRevision, online: onlineNavigationRevision, server: api.server.url)
         if cachedIconsKey == key { return cachedFeedIcons }
-        var urls: [String: URL] = [:]
-        for folder in navigation.folders {
-            for feed in folder.feeds {
+        return PerformanceTrace.measure("LibraryModel.feedIcons") {
+            var urls: [String: URL] = [:]
+            for folder in navigation.folders {
+                for feed in folder.feeds {
+                    if let icon = api.server.iconURL(feed.iconUrl) { urls[feed.id] = icon }
+                }
+            }
+            for feed in navigation.uncategorized {
                 if let icon = api.server.iconURL(feed.iconUrl) { urls[feed.id] = icon }
             }
+            cachedIconsKey = key
+            cachedFeedIcons = urls
+            return urls
         }
-        for feed in navigation.uncategorized {
-            if let icon = api.server.iconURL(feed.iconUrl) { urls[feed.id] = icon }
-        }
-        cachedIconsKey = key
-        cachedFeedIcons = urls
-        return urls
     }
 
     init(api: PaperAPI) {
@@ -418,31 +450,33 @@ final class LibraryModel {
     }
 
     func refresh(onExpired: @escaping @MainActor () -> Void) async {
-        let id = UUID()
-        let api = self.api
-        refreshID = id
-        do {
-            let navigation = try await offline.refreshNavigation(api: api)
-            try Task.checkCancellation()
-            guard refreshID == id else { return }
-            if let navigation, onlineNavigation != navigation {
-                onlineNavigation = navigation
-                onlineNavigationRevision += 1
+        await PerformanceTrace.measureAsync("LibraryModel.refresh") {
+            let id = UUID()
+            let api = self.api
+            refreshID = id
+            do {
+                let navigation = try await offline.refreshNavigation(api: api)
+                try Task.checkCancellation()
+                guard refreshID == id else { return }
+                if let navigation, onlineNavigation != navigation {
+                    onlineNavigation = navigation
+                    onlineNavigationRevision += 1
+                }
+                navigationError = nil
+            } catch PaperError.expiredSignIn {
+                if !Task.isCancelled, self.api.token == api.token { onExpired() }
+                return
+            } catch PaperError.unreachable {
+                offline.disconnected()
+                if navigation == nil, refreshID == id { navigationError = PaperError.unreachable.localizedDescription }
+            } catch is CancellationError {
+                return
+            } catch {
+                if refreshID == id { navigationError = error.localizedDescription }
             }
-            navigationError = nil
-        } catch PaperError.expiredSignIn {
-            if !Task.isCancelled, self.api.token == api.token { onExpired() }
-            return
-        } catch PaperError.unreachable {
-            offline.disconnected()
-            if navigation == nil, refreshID == id { navigationError = PaperError.unreachable.localizedDescription }
-        } catch is CancellationError {
-            return
-        } catch {
-            if refreshID == id { navigationError = error.localizedDescription }
+            guard !Task.isCancelled, refreshID == id else { return }
+            await offline.refresh(api: api, expedite: true, onExpired: onExpired)
         }
-        guard !Task.isCancelled, refreshID == id else { return }
-        await offline.refresh(api: api, expedite: true, onExpired: onExpired)
     }
 }
 
@@ -454,7 +488,7 @@ private enum PaperBackground {
 
     @MainActor static func schedule() {
         #if DEBUG && targetEnvironment(simulator)
-        if PaperAPI.simulatorFixtures != nil { return }
+        if PaperAPI.hasSimulatorFixtures { return }
         #endif
         let request = BGAppRefreshTaskRequest(identifier: identifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)

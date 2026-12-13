@@ -30,41 +30,43 @@ struct ReaderWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
-        let configuration = Self.configuration(coordinator: context.coordinator,
-                                              scripts: ["ReaderPassage", "ReaderHighlights", "ReaderAppearance"])
-        configuration.allowsInlineMediaPlayback = true
-        #if DEBUG && targetEnvironment(simulator)
-        if PaperAPI.simulatorFixtures != nil {
-            configuration.userContentController.addUserScript(WKUserScript(source: """
-                (() => {
-                    let timer;
-                    function reportViewport() {
-                        clearTimeout(timer);
-                        timer = setTimeout(() => webkit.messageHandlers.readerHighlights.postMessage({kind: "scroll"}), 80);
-                    }
-                    addEventListener("scroll", reportViewport, { passive: true });
-                    addEventListener("resize", reportViewport);
-                })();
-                """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Coordinator.world))
+        PerformanceTrace.measure("ReaderWebView.makeUIView") {
+            let configuration = Self.configuration(coordinator: context.coordinator,
+                                                  scripts: ["ReaderPassage", "ReaderHighlights", "ReaderAppearance"])
+            configuration.allowsInlineMediaPlayback = true
+            #if DEBUG && targetEnvironment(simulator)
+            if PaperAPI.hasSimulatorFixtures {
+                configuration.userContentController.addUserScript(WKUserScript(source: """
+                    (() => {
+                        let timer;
+                        function reportViewport() {
+                            clearTimeout(timer);
+                            timer = setTimeout(() => webkit.messageHandlers.readerHighlights.postMessage({kind: "scroll"}), 80);
+                        }
+                        addEventListener("scroll", reportViewport, { passive: true });
+                        addEventListener("resize", reportViewport);
+                    })();
+                    """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Coordinator.world))
+            }
+            #endif
+            let view = SelectionWebView(frame: .zero, configuration: configuration)
+            view.isOpaque = false
+            view.allowsLinkPreview = false
+            view.scrollView.topEdgeEffect.style = .hard
+            view.scrollView.bottomEdgeEffect.style = .hard
+            context.coordinator.pull.attach(to: view)
+            view.navigationDelegate = context.coordinator
+            view.uiDelegate = context.coordinator
+            view.highlightSelection = { [weak view, weak coordinator = context.coordinator] in
+                guard let view else { return }
+                coordinator?.highlightSelection(in: view)
+            }
+            let highlightMenu = UIEditMenuInteraction(delegate: context.coordinator)
+            view.addInteraction(highlightMenu)
+            context.coordinator.highlightMenu = highlightMenu
+            view.accessibilityIdentifier = "article-web-view"
+            return view
         }
-        #endif
-        let view = SelectionWebView(frame: .zero, configuration: configuration)
-        view.isOpaque = false
-        view.allowsLinkPreview = false
-        view.scrollView.topEdgeEffect.style = .hard
-        view.scrollView.bottomEdgeEffect.style = .hard
-        context.coordinator.pull.attach(to: view)
-        view.navigationDelegate = context.coordinator
-        view.uiDelegate = context.coordinator
-        view.highlightSelection = { [weak view, weak coordinator = context.coordinator] in
-            guard let view else { return }
-            coordinator?.highlightSelection(in: view)
-        }
-        let highlightMenu = UIEditMenuInteraction(delegate: context.coordinator)
-        view.addInteraction(highlightMenu)
-        context.coordinator.highlightMenu = highlightMenu
-        view.accessibilityIdentifier = "article-web-view"
-        return view
     }
 
     static func configuration(coordinator: Coordinator, scripts: [String]) -> WKWebViewConfiguration {
@@ -568,7 +570,7 @@ struct ReaderWebView: UIViewRepresentable {
 
         #if DEBUG && targetEnvironment(simulator)
         private func readTestState(in view: WKWebView, url: URL) {
-            guard PaperAPI.simulatorFixtures != nil else { return }
+            guard PaperAPI.hasSimulatorFixtures else { return }
             let request = UUID()
             diagnosticID = request
             view.callAsyncJavaScript(

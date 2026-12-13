@@ -651,16 +651,27 @@ final class PaperTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(baseline.samples, 1)
 
         MainActorHeartbeat.shared.reset()
-        PerformanceTrace.measure("test.syntheticStall") {
-            Thread.sleep(forTimeInterval: 0.10)
+        PerformanceTrace.measure("test.stallStart") {
+            Thread.sleep(forTimeInterval: 0.08)
+        }
+        PerformanceTrace.measure("test.stallFollowup") {
+            Thread.sleep(forTimeInterval: 0.04)
         }
         try await Task.sleep(for: .milliseconds(60))
         let after = MainActorHeartbeat.shared.snapshot()
         XCTAssertGreaterThanOrEqual(after.samples, 1)
         XCTAssertGreaterThanOrEqual(after.maxMs, 40)
-        XCTAssertEqual(after.phase, "test.syntheticStall")
-        XCTAssertGreaterThanOrEqual(after.selfMaxMs, 80)
-        XCTAssertEqual(after.selfPhase, "test.syntheticStall")
+        XCTAssertEqual(after.phase, "test.stallStart")
+        XCTAssertGreaterThanOrEqual(after.selfMaxMs, 70)
+        XCTAssertEqual(after.selfPhase, "test.stallStart")
+
+        MainActorHeartbeat.shared.reset()
+        PerformanceTrace.mark("test.beforeIdleStall")
+        Thread.sleep(forTimeInterval: 0.08)
+        try await Task.sleep(for: .milliseconds(60))
+        let idleStall = MainActorHeartbeat.shared.snapshot()
+        XCTAssertGreaterThanOrEqual(idleStall.samples, 1)
+        XCTAssertEqual(idleStall.phase, "idle(test.beforeIdleStall)")
     }
     #endif
 

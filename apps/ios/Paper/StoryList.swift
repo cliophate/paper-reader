@@ -557,24 +557,26 @@ final class StoryListModel {
 
     func reset(to filter: StoryFilter, api: any OfflineTransport, offline: OfflineLibrary,
                onExpired: @MainActor () -> Void) async {
-        if isCurrent(filter) {
-            await reloadCurrent(api: api, offline: offline, onExpired: onExpired)
-            return
+        await PerformanceTrace.measureAsync("StoryListModel.reset") {
+            if isCurrent(filter) {
+                await reloadCurrent(api: api, offline: offline, onExpired: onExpired)
+                return
+            }
+            if receiptFilter != filter { receipt = nil }
+            if self.filter?.stream != filter.stream { selection = nil }
+            // Keep the raw row mounted while the new filter loads. displayed(_:) still
+            // projects any pending read and can roll it back if the write fails.
+            entries = entries.filter { $0.id == selection }
+            pinnedID = entries.first?.id
+            self.filter = filter
+            confirmedPage = false
+            order = nil
+            localCursor = nil
+            continuation = ""
+            showingLocal = false
+            await load(api: api, offline: offline, filter: filter, replacing: true,
+                       debounce: !filter.query.isEmpty, onExpired: onExpired)
         }
-        if receiptFilter != filter { receipt = nil }
-        if self.filter?.stream != filter.stream { selection = nil }
-        // Keep the raw row mounted while the new filter loads. displayed(_:) still
-        // projects any pending read and can roll it back if the write fails.
-        entries = entries.filter { $0.id == selection }
-        pinnedID = entries.first?.id
-        self.filter = filter
-        confirmedPage = false
-        order = nil
-        localCursor = nil
-        continuation = ""
-        showingLocal = false
-        await load(api: api, offline: offline, filter: filter, replacing: true,
-                   debounce: !filter.query.isEmpty, onExpired: onExpired)
     }
 
     func load(
@@ -614,22 +616,24 @@ final class StoryListModel {
             let projected = await offline.projected(page.items)
             try Task.checkCancellation()
             guard loadID == id else { return }
-            offline.reachedServer()
-            var result: [Entry] = replacing ? [] : entries
-            var known = Set(result.map(\.id))
-            for var entry in projected {
-                for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
-                let matches = filter.readFilter.includes(entry)
-                if entry.id == pinnedID && matches { pinnedID = nil }
-                if (entry.id == selection || matches), known.insert(entry.id).inserted { result.append(entry) }
+            try PerformanceTrace.measure("StoryListModel.applyPage") {
+                offline.reachedServer()
+                var result: [Entry] = replacing ? [] : entries
+                var known = Set(result.map(\.id))
+                for var entry in projected {
+                    for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
+                    let matches = filter.readFilter.includes(entry)
+                    if entry.id == pinnedID && matches { pinnedID = nil }
+                    if (entry.id == selection || matches), known.insert(entry.id).inserted { result.append(entry) }
+                }
+                guard cursor.isEmpty || cursor != page.continuation else { throw PaperError.invalidResponse }
+                entries = replacing ? retainingOpenRows(in: result, filter: filter) : result
+                localCursor = nil
+                continuation = page.continuation
+                if replacing { order = page.order }
+                confirmedPage = true
+                showingLocal = false
             }
-            guard cursor.isEmpty || cursor != page.continuation else { throw PaperError.invalidResponse }
-            entries = replacing ? retainingOpenRows(in: result, filter: filter) : result
-            localCursor = nil
-            continuation = page.continuation
-            if replacing { order = page.order }
-            confirmedPage = true
-            showingLocal = false
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch is CancellationError {

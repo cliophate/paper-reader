@@ -218,6 +218,22 @@ final class HighlightTests: XCTestCase {
         XCTAssertNotEqual(creates.first?.clientId, creates.last?.clientId)
     }
 
+    @MainActor
+    func testDeferredLoadReadsQueueOffMainActor() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let file = directory.appending(path: "queue.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = HighlightStore(file: file)
+        XCTAssertTrue(writer.add(anchor, to: "fixture"))
+        let saved = try XCTUnwrap(writer.highlights(for: "fixture").first)
+
+        let deferred = HighlightStore(file: file, loadImmediately: false)
+        XCTAssertFalse(deferred.hasPending)
+        await deferred.loadIfNeeded()
+        XCTAssertTrue(deferred.hasPending)
+        XCTAssertEqual(deferred.highlights(for: "fixture"), [saved])
+    }
+
     private var anchor: PassageAnchor {
         PassageAnchor(body: .feed, quote: .init(exact: "bird", prefix: "Blue ", suffix: "."),
                       position: .init(start: 5, end: 9))

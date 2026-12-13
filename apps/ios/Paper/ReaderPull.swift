@@ -63,7 +63,7 @@ final class ReaderPullObserver: NSObject {
 
     func attach(to view: WKWebView) {
         #if DEBUG && targetEnvironment(simulator)
-        if PaperAPI.simulatorFixtures != nil { fixtureView = view }
+        if PaperAPI.hasSimulatorFixtures { fixtureView = view }
         #endif
         let scroll = view.scrollView
         scroll.alwaysBounceVertical = true

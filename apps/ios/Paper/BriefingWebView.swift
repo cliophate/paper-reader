@@ -23,17 +23,19 @@ struct BriefingWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
-        let reader = context.coordinator.reader
-        let config = ReaderWebView.configuration(coordinator: reader, scripts: ["ReaderAppearance"])
-        let view = WKWebView(frame: .zero, configuration: config)
-        view.isOpaque = false
-        view.allowsLinkPreview = false
-        view.navigationDelegate = reader
-        view.uiDelegate = reader
-        view.scrollView.topEdgeEffect.style = .hard
-        view.scrollView.bottomEdgeEffect.style = .hard
-        view.accessibilityIdentifier = "briefing-web-view"
-        return view
+        PerformanceTrace.measure("BriefingWebView.makeUIView") {
+            let reader = context.coordinator.reader
+            let config = ReaderWebView.configuration(coordinator: reader, scripts: ["ReaderAppearance"])
+            let view = WKWebView(frame: .zero, configuration: config)
+            view.isOpaque = false
+            view.allowsLinkPreview = false
+            view.navigationDelegate = reader
+            view.uiDelegate = reader
+            view.scrollView.topEdgeEffect.style = .hard
+            view.scrollView.bottomEdgeEffect.style = .hard
+            view.accessibilityIdentifier = "briefing-web-view"
+            return view
+        }
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {

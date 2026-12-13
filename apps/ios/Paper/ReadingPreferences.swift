@@ -225,69 +225,71 @@ final class ReadingSettings {
 
     func sync(api: PaperAPI, refresh: Bool = false, onExpired: @MainActor () -> Void) async {
         guard !syncing else { return }
-        syncing = true
-        if !pending.isEmpty { issue = nil }
-        defer { syncing = false }
+        await PerformanceTrace.measureAsync("ReadingSettings.sync") {
+            syncing = true
+            if !pending.isEmpty { issue = nil }
+            defer { syncing = false }
 
-        do {
-            if !loaded || (refresh && pending.isEmpty) {
-                let initial = !loaded
-                snapshot = try await api.readingPreferences()
-                loaded = true
-                if initial {
-                    for key in pending.keys { bases[key] = snapshot.setting(key)?.token ?? "none" }
+            do {
+                if !loaded || (refresh && pending.isEmpty) {
+                    let initial = !loaded
+                    snapshot = try await api.readingPreferences()
+                    loaded = true
+                    if initial {
+                        for key in pending.keys { bases[key] = snapshot.setting(key)?.token ?? "none" }
+                    }
                 }
-            }
 
-            while !pending.isEmpty {
-                let attempted = pending
-                sequence += 1
-                let base = Dictionary(uniqueKeysWithValues: attempted.keys.map { ($0.rawValue, bases[$0] ?? "none") })
-                let values = Dictionary(uniqueKeysWithValues: attempted.map { ($0.key.rawValue, $0.value) })
-                let write = ReadingPreferenceWrite(snapshot: snapshot, device: Self.device, writer: writer,
-                                                   sequence: sequence, base: base, values: values)
-                do {
-                    let result = try await api.writeReadingPreferences(write)
-                    if result.storeId != snapshot.storeId || result.generation != snapshot.generation {
-                        pending.removeAll()
-                        bases.removeAll()
-                        issue = "Shared reading preferences changed. Paper loaded the current settings."
-                    } else {
-                        for (key, value) in attempted {
-                            if pending[key] == value {
-                                pending[key] = nil
-                                bases[key] = nil
-                            } else if let token = result.appliedTokens?[key.rawValue] {
-                                bases[key] = token
+                while !pending.isEmpty {
+                    let attempted = pending
+                    sequence += 1
+                    let base = Dictionary(uniqueKeysWithValues: attempted.keys.map { ($0.rawValue, bases[$0] ?? "none") })
+                    let values = Dictionary(uniqueKeysWithValues: attempted.map { ($0.key.rawValue, $0.value) })
+                    let write = ReadingPreferenceWrite(snapshot: snapshot, device: Self.device, writer: writer,
+                                                       sequence: sequence, base: base, values: values)
+                    do {
+                        let result = try await api.writeReadingPreferences(write)
+                        if result.storeId != snapshot.storeId || result.generation != snapshot.generation {
+                            pending.removeAll()
+                            bases.removeAll()
+                            issue = "Shared reading preferences changed. Paper loaded the current settings."
+                        } else {
+                            for (key, value) in attempted {
+                                if pending[key] == value {
+                                    pending[key] = nil
+                                    bases[key] = nil
+                                } else if let token = result.appliedTokens?[key.rawValue] {
+                                    bases[key] = token
+                                }
                             }
                         }
+                        snapshot = result
+                    } catch let conflict as ReadingPreferenceConflict {
+                        let current: ReadingPreferences
+                        if let supplied = conflict.snapshot { current = supplied }
+                        else { current = try await api.readingPreferences() }
+                        let reset = conflict.code == "reading-restored" || current.storeId != snapshot.storeId ||
+                            current.generation != snapshot.generation || current.revision < snapshot.revision
+                        for key in pending.keys where reset || (current.setting(key)?.token ?? "none") != bases[key] {
+                            pending[key] = nil
+                            bases[key] = nil
+                        }
+                        // Older servers can return a 409 without a matching conflict token.
+                        if pending == attempted {
+                            pending.removeAll()
+                            bases.removeAll()
+                        }
+                        snapshot = current
+                        issue = conflict.message
                     }
-                    snapshot = result
-                } catch let conflict as ReadingPreferenceConflict {
-                    let current: ReadingPreferences
-                    if let supplied = conflict.snapshot { current = supplied }
-                    else { current = try await api.readingPreferences() }
-                    let reset = conflict.code == "reading-restored" || current.storeId != snapshot.storeId ||
-                        current.generation != snapshot.generation || current.revision < snapshot.revision
-                    for key in pending.keys where reset || (current.setting(key)?.token ?? "none") != bases[key] {
-                        pending[key] = nil
-                        bases[key] = nil
-                    }
-                    // Older servers can return a 409 without a matching conflict token.
-                    if pending == attempted {
-                        pending.removeAll()
-                        bases.removeAll()
-                    }
-                    snapshot = current
-                    issue = conflict.message
                 }
+            } catch PaperError.expiredSignIn {
+                onExpired()
+            } catch is CancellationError {
+                return
+            } catch {
+                if !pending.isEmpty { issue = "Couldn't save reader settings. \(error.localizedDescription)" }
             }
-        } catch PaperError.expiredSignIn {
-            onExpired()
-        } catch is CancellationError {
-            return
-        } catch {
-            if !pending.isEmpty { issue = "Couldn't save reader settings. \(error.localizedDescription)" }
         }
     }
 }
