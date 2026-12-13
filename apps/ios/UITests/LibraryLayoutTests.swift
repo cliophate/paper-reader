@@ -348,6 +348,7 @@ final class HighlightActionTests: LibraryTestCase {
         save.tap()
         let marker = app.webViews.firstMatch.buttons["Edit note"]
         XCTAssertTrue(marker.wait(for: \.isHittable, toEqual: true, timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.webViews.firstMatch.buttons["1 highlight, 1 note"].waitForExistence(timeout: 10))
         attachScreenshot(in: app, name: "iPad mini Portrait Black noted highlight")
         marker.tap()
         XCTAssertTrue(editor.waitForExistence(timeout: 15))
@@ -401,9 +402,13 @@ final class HighlightActionTests: LibraryTestCase {
         let state = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
         let word = try coordinate(in: app.webViews.firstMatch, x: state[3], y: state[4])
         word.press(forDuration: 1.2)
+        let highlight = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Highlight")).firstMatch
+        if !highlight.waitForExistence(timeout: 10) { word.tap() }
+        XCTAssertTrue(highlight.waitForExistence(timeout: 10), app.debugDescription)
         let action = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Create Kirby note")).firstMatch
-        if !action.waitForExistence(timeout: 10) { word.press(forDuration: 1.2) }
-        XCTAssertTrue(action.waitForExistence(timeout: 15), app.debugDescription)
+        let more = app.menus.descendants(matching: .any)["More"].firstMatch
+        if !action.exists || !action.isHittable, more.exists, more.isHittable { more.tap() }
+        XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
         XCTAssertFalse(app.menuItems["Discuss"].exists)
         action.tap()
         XCTAssertTrue(app.staticTexts["Kirby note draft created"].waitForExistence(timeout: 15))
@@ -1109,6 +1114,7 @@ class LibraryTestCase: XCTestCase {
         highlight.tap()
 
         _ = try waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 2)
+        XCTAssertTrue(web.buttons["2 highlights"].waitForExistence(timeout: 10))
         let post = app.staticTexts["reader-test-client-id"]
         XCTAssertTrue(post.waitForExistence(timeout: 15))
         XCTAssertNotNil(UUID(uuidString: post.label), post.label)

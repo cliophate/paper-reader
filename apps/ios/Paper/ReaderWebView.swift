@@ -160,25 +160,34 @@ struct ReaderWebView: UIViewRepresentable {
 
     private final class SelectionWebView: WKWebView {
         var highlightSelection: ((PassageAction) -> Void)?
-        var services = ReaderServices() {
-            didSet { if oldValue != services { UIMenuSystem.context.setNeedsRebuild() } }
-        }
-        var hasPassageSelection = false {
-            didSet {
-                if oldValue != hasPassageSelection { UIMenuSystem.context.setNeedsRebuild() }
-            }
-        }
+        var services = ReaderServices()
+        var hasPassageSelection = false
 
         override func buildMenu(with builder: any UIMenuBuilder) {
             super.buildMenu(with: builder)
-            guard builder.system == .context, hasPassageSelection else { return }
-            let actions = ([PassageAction.highlight] + services.actions).map { action in
+            guard builder.system == .context else { return }
+            // UIKit can build this menu before WebKit delivers selectionchange.
+            // Resolve the current range and service flags each time the menu opens.
+            let actions = UIDeferredMenuElement.uncached { [weak self] complete in
+                Task { @MainActor in
+                    guard let self else { complete([]); return }
+                    let available = try? await self.callAsyncJavaScript(
+                        "return paperHighlights.selectionState().available;",
+                        arguments: [:], in: nil, in: Coordinator.world
+                    )
+                    complete(available as? Bool == true ? self.selectionActions() : [])
+                }
+            }
+            let menu = UIMenu(title: "", options: .displayInline, children: [actions])
+            builder.insertChild(menu, atStartOfMenu: .root)
+        }
+
+        private func selectionActions() -> [UIMenuElement] {
+            ([PassageAction.highlight] + services.actions).map { action in
                 UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { [weak self] _ in
                     self?.highlightSelection?(action)
                 }
             }
-            let menu = UIMenu(title: "", options: .displayInline, children: actions)
-            builder.insertChild(menu, atStartOfMenu: .root)
         }
 
         override var keyCommands: [UIKeyCommand]? {

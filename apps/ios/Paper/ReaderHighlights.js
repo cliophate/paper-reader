@@ -97,13 +97,18 @@
         return anchorPassage(projection.text, position, body);
     }
 
-    let lastSelected;
-    let lastAvailable;
-    document.addEventListener("selectionchange", () => {
+    function selectionState() {
         const selection = getSelection();
         const selected = Boolean(selection?.rangeCount && !selection.isCollapsed);
         const available = Boolean(selected && root.dataset.passageBody &&
             root.contains(selection.getRangeAt(0).commonAncestorContainer));
+        return { selected, available };
+    }
+
+    let lastSelected;
+    let lastAvailable;
+    document.addEventListener("selectionchange", () => {
+        const { selected, available } = selectionState();
         if (selected === lastSelected && available === lastAvailable) return;
         lastSelected = selected;
         lastAvailable = available;
@@ -132,7 +137,7 @@
     }, true);
 
     globalThis.paperHighlights = {
-        pencil, snapWords, positionMarkers,
+        pencil, snapWords, positionMarkers, selectionState,
         preview(start, end) {
             const range = start && strokeRange(start, end);
             if (range) CSS.highlights.set("paper-pencil", new Highlight(range));
@@ -173,7 +178,10 @@
             firstID = null;
             if (chip?.parentElement) {
                 chip.parentElement.hidden = !items.length;
-                chip.textContent = items.length === 1 ? "1 highlight" : items.length + " highlights";
+                const notes = items.reduce((count, item) => count + (item.noteCount ?? 0), 0);
+                let label = items.length === 1 ? "1 highlight" : items.length + " highlights";
+                if (notes) label += notes === 1 ? ", 1 note" : ", " + notes + " notes";
+                chip.textContent = label;
             }
             let firstStart = Infinity;
             if (!items.length) {
@@ -182,12 +190,12 @@
             }
             const projection = passageText(root);
             const index = passageIndex(projection.text);
-            for (const { id, anchor, hasNotes } of items) {
+            for (const { id, anchor, noteCount } of items) {
                 const position = locatePassage(index, root.dataset.passageBody, anchor);
                 const range = position && projection.range(position);
                 if (!range) continue;
                 ranges.set(id, range);
-                if (hasNotes) addMarker(id);
+                if (noteCount > 0) addMarker(id);
                 if (position.start < firstStart) {
                     firstStart = position.start;
                     firstID = id;

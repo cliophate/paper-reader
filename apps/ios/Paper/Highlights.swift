@@ -92,7 +92,8 @@ protocol HighlightTransport: Sendable {
 struct ReaderHighlight: Encodable, Identifiable, Equatable, Sendable {
     let id: String
     let anchor: PassageAnchor
-    let hasNotes: Bool
+    let noteCount: Int
+    var hasNotes: Bool { noteCount > 0 }
 }
 
 struct HighlightRetry: Codable, Equatable, Sendable {
@@ -318,14 +319,18 @@ final class HighlightStore {
 
     func highlights(for entryId: String) -> [ReaderHighlight] {
         let items = rows(for: entryId)
-        let noted = Set(items.compactMap(\.parentId))
+        var noteCounts: [Int: Int] = [:]
+        for item in items {
+            if let parent = item.parentId { noteCounts[parent, default: 0] += 1 }
+        }
         var localIDs = [Int: String]()
         for edit in pending where edit.entryId == entryId {
             if case .create = edit.action { localIDs[edit.localID] = edit.id.uuidString }
         }
         return items.compactMap { item in
             guard let anchor = item.anchor, item.parentId == nil else { return nil }
-            return ReaderHighlight(id: localIDs[item.id] ?? String(item.id), anchor: anchor, hasNotes: noted.contains(item.id))
+            return ReaderHighlight(id: localIDs[item.id] ?? String(item.id), anchor: anchor,
+                                   noteCount: noteCounts[item.id, default: 0])
         }
     }
 

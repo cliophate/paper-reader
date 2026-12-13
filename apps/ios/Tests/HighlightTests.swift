@@ -32,7 +32,9 @@ final class HighlightTests: XCTestCase {
         """)
         context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
         XCTAssertEqual(context.evaluateScript("changed(); message.selected && !message.available")?.toBool(), true)
-        XCTAssertEqual(context.evaluateScript("inside = true; changed(); message.selected && message.available")?.toBool(), true)
+        // UIKit can request the menu before WebKit posts selectionchange.
+        XCTAssertEqual(context.evaluateScript("inside = true; paperHighlights.selectionState().available")?.toBool(), true)
+        XCTAssertEqual(context.evaluateScript("changed(); message.selected && message.available")?.toBool(), true)
         XCTAssertEqual(context.evaluateScript("selection.isCollapsed = true; changed(); message.selected")?.toBool(), false)
         // The fallback excerpt has no passage body, even when selected inside the article.
         context.evaluateScript("document.querySelector = () => ({ dataset: {}, contains: () => true }); selection.isCollapsed = false")
@@ -82,13 +84,18 @@ final class HighlightTests: XCTestCase {
         context.evaluateScript("""
         let tap, message;
         const chip = { parentElement: {}, addEventListener(name, callback) { tap = callback; } };
+        const innerWidth = 744, scrollY = 0;
+        const article = { dataset: { passageBody: "feed" }, getBoundingClientRect: () => ({ right: 660 }) };
+        const markers = new Set();
         const document = {
-            querySelector(selector) { return selector.includes("button") ? chip : { dataset: { passageBody: "feed" } }; },
+            querySelector(selector) { return selector.includes("button") ? chip : article; },
+            createElement() { return { style: {}, setAttribute() {}, addEventListener() {}, remove() { markers.delete(this); } }; },
+            body: { append(marker) { markers.add(marker); } },
             addEventListener() {}
         };
         const window = { webkit: { messageHandlers: { readerHighlights: { postMessage(value) { message = value; } } } } };
         globalThis.paperPassage = {
-            passageText() { return { text: "chart", range: position => position }; },
+            passageText() { return { text: "chart", range: () => ({ getClientRects: () => [{ top: 10, height: 20 }] }) }; },
             passageIndex: text => text, locatePassage: (index, body, anchor) => anchor
         };
         globalThis.CSS = { highlights: new Map() };
@@ -100,7 +107,15 @@ final class HighlightTests: XCTestCase {
         XCTAssertTrue(context.evaluateScript("!message && !chip.parentElement.hidden")?.toBool() == true)
         XCTAssertEqual(context.evaluateScript("chip.textContent")?.toString(), "2 highlights")
         XCTAssertEqual(context.evaluateScript("tap({ isTrusted: true }); message.id")?.toString(), "a")
+        context.evaluateScript("last.noteCount = 1; paperHighlights.render([last, first])")
+        XCTAssertEqual(context.evaluateScript("chip.textContent")?.toString(), "2 highlights, 1 note")
+        XCTAssertEqual(context.evaluateScript("tap({ isTrusted: true }); message.id")?.toString(), "a")
+        context.evaluateScript("last.noteCount = 2; paperHighlights.render([last])")
+        XCTAssertEqual(context.evaluateScript("chip.textContent")?.toString(), "1 highlight, 2 notes")
+        XCTAssertEqual(context.evaluateScript("markers.size")?.toInt32(), 1)
+        context.evaluateScript("last.noteCount = 0")
         XCTAssertEqual(context.evaluateScript("paperHighlights.render([last]); chip.textContent")?.toString(), "1 highlight")
+        XCTAssertEqual(context.evaluateScript("markers.size")?.toInt32(), 0)
         XCTAssertEqual(context.evaluateScript("paperHighlights.render([]); chip.parentElement.hidden")?.toBool(), true)
         XCTAssertNil(context.exception?.toString())
     }
@@ -343,10 +358,15 @@ final class HighlightTests: XCTestCase {
         XCTAssertEqual(plain.anchor, marked.anchor)
         XCTAssertNotEqual(plain, marked)
         XCTAssertTrue(marked.hasNotes)
+        XCTAssertEqual(marked.noteCount, 1)
+        XCTAssertTrue(store.saveNote("Second note", target: target, editing: nil))
+        let updated = try XCTUnwrap(store.highlights(for: "fixture").first)
+        XCTAssertNotEqual(marked, updated)
+        XCTAssertEqual(updated.noteCount, 2)
 
         let restored = HighlightStore(file: file, loadImmediately: false)
         await restored.loadIfNeeded()
-        XCTAssertEqual(restored.highlights(for: "fixture"), [marked])
+        XCTAssertEqual(restored.highlights(for: "fixture"), [updated])
     }
 
     @MainActor
