@@ -222,6 +222,36 @@ final class PaperTests: XCTestCase {
     }
 
     @MainActor
+    func testPullAdvancesOnceOnReleaseEvenIfWebKitAlreadyBouncedBack() {
+        var pull = ReaderPullGesture()
+        XCTAssertFalse(pull.update(.began, allowed: true, overscroll: -100))
+        XCTAssertFalse(pull.update(.changed, allowed: true, overscroll: 83))
+        XCTAssertEqual(pull.phase, .ready)
+        XCTAssertTrue(pull.update(.ended, allowed: true, overscroll: 0))
+        XCTAssertEqual(pull.phase, .idle)
+        XCTAssertFalse(pull.update(.ended, allowed: true, overscroll: 83))
+
+        // A fast pull may cross the threshold on the release sample.
+        XCTAssertFalse(pull.update(.began, allowed: true, overscroll: 0))
+        XCTAssertTrue(pull.update(.ended, allowed: true, overscroll: 64))
+    }
+
+    @MainActor
+    func testPullCanBeWithdrawnCancelledOrInterruptedBySelection() {
+        var pull = ReaderPullGesture()
+        XCTAssertFalse(pull.update(.began, allowed: true, overscroll: 80))
+        XCTAssertFalse(pull.update(.changed, allowed: true, overscroll: 25))
+        XCTAssertFalse(pull.update(.ended, allowed: true, overscroll: 20))
+        XCTAssertFalse(pull.update(.began, allowed: true, overscroll: 80))
+        XCTAssertFalse(pull.update(.cancelled, allowed: true, overscroll: 80))
+        XCTAssertFalse(pull.update(.began, allowed: true, overscroll: 0))
+        XCTAssertFalse(pull.update(.changed, allowed: false, overscroll: 80))
+        XCTAssertFalse(pull.update(.ended, allowed: true, overscroll: 80))
+        XCTAssertFalse(pull.update(.began, allowed: false, overscroll: 0))
+        XCTAssertFalse(pull.update(.ended, allowed: true, overscroll: 80))
+    }
+
+    @MainActor
     func testLevelsAndEndOfArticle() throws {
         XCTAssertEqual(ReaderLevel.article.visible(hasSelection: false), .doubleColumn)
         XCTAssertEqual(ReaderLevel.article.visible(hasSelection: true), .detailOnly)

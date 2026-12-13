@@ -189,6 +189,9 @@ struct ArticleReader: View {
             SafariSheet(url: link.url)
                 .ignoresSafeArea()
         }
+        .overlay(alignment: .bottom) {
+            if let removedHighlight { undoToast(removedHighlight) }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let fullTextIssue {
                 HStack {
@@ -206,15 +209,6 @@ struct ArticleReader: View {
             if let message = highlights.issue(for: entry.id) {
                 highlightStatus(message)
             }
-        }
-        .overlay(alignment: .bottom) {
-            if let removedHighlight { undoToast(removedHighlight) }
-        }
-        .task(id: removedHighlight?.id) {
-            guard removedHighlight != nil else { return }
-            do { try await Task.sleep(for: .seconds(8)) }
-            catch { return }
-            removedHighlight = nil
         }
         .overlay(alignment: .bottomTrailing) {
             #if DEBUG && targetEnvironment(simulator)
@@ -478,10 +472,14 @@ struct ArticleReader: View {
     private func undoToast(_ removal: RemovedHighlight) -> some View {
         HStack(spacing: 12) {
             Text("Highlight removed")
-            Button("Undo") {
+            Button {
                 if highlights.undoRemoval(removal.highlightID, anchor: removal.anchor, in: entry.id) {
                     removedHighlight = nil
                 }
+            } label: {
+                Text("Undo")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .foregroundStyle(theme.signal)
             .accessibilityIdentifier("reader-undo-highlight")
@@ -491,6 +489,11 @@ struct ArticleReader: View {
         .background(theme.panel, in: .capsule)
         .overlay { Capsule().strokeBorder(theme.line) }
         .padding(.bottom, 12)
+        .task(id: removal.id) {
+            do { try await Task.sleep(for: .seconds(15)) }
+            catch { return }
+            if removedHighlight?.id == removal.id { removedHighlight = nil }
+        }
     }
 
     private var compactActions: Bool {

@@ -97,11 +97,12 @@ final class LibraryLayoutTests: XCTestCase {
         attachScreenshot(in: app, name: "iPad mini Portrait Black highlights")
         relaunchLandscape(in: app)
         openHarbor(in: app)
-        _ = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+        // The text size persists locally. The fixture server still supplies Literata.
+        let restored = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
         let replayed = app.staticTexts["reader-test-client-id"]
         XCTAssertTrue(replayed.waitForExistence(timeout: 15))
         XCTAssertEqual(replayed.label, queuedClientID, "Expected replay with the same clientId")
-        try await verifyRemoveAndUndo(in: app)
+        try await verifyRemoveAndUndo(in: app, state: restored)
         openAppearance(in: app)
         attachScreenshot(in: app, name: "iPad mini Landscape Light Appearance")
         closeAppearance(in: app)
@@ -335,8 +336,8 @@ final class LibraryLayoutTests: XCTestCase {
         attachScreenshot(in: app, name: "iPad mini Landscape Light next article")
         let start = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
         let end = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-        XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 20))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 20), web.debugDescription)
     }
 
     @MainActor
@@ -583,17 +584,17 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func verifyRemoveAndUndo(in app: XCUIApplication) async throws {
-        let state = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+    private func verifyRemoveAndUndo(in app: XCUIApplication, state: [String]) async throws {
         let mark = try coordinate(in: app.webViews.firstMatch, x: state[11], y: state[12])
         mark.tap()
         let remove = app.menuItems["Remove"]
         XCTAssertTrue(remove.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertTrue(app.menuItems["Copy"].exists)
         remove.tap()
+        let removed = readerState(in: app, size: "20px", font: "Literata Variable", highlights: 1)
+        XCTAssertTrue(removed.waitForExistence(timeout: 10), app.debugDescription)
         let undo = app.buttons["reader-undo-highlight"]
-        XCTAssertTrue(undo.waitForExistence(timeout: 5), app.debugDescription)
-        _ = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 1)
+        XCTAssertTrue(undo.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
         undo.tap()
         _ = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
     }
@@ -640,11 +641,9 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func waitForReader(
+    private func readerState(
         in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil, scrolled: Bool? = nil
-    ) async throws -> [String] {
-        let diagnostic = app.staticTexts["reader-test-state"]
-        XCTAssertTrue(diagnostic.waitForExistence(timeout: 45), app.debugDescription)
+    ) -> XCUIElement {
         // Match the fields published by the WebKit fixture after fonts and scroll restoration finish.
         var fields = Array(repeating: "[^|]*", count: 15)
         fields[0] = NSRegularExpression.escapedPattern(for: size)
@@ -653,10 +652,18 @@ final class LibraryLayoutTests: XCTestCase {
         fields[5] = "true"
         if let line { fields[7] = NSRegularExpression.escapedPattern(for: line) }
         if let scrolled { fields[10] = scrolled ? #"[0-9.]*[1-9][0-9.]*"# : #"0(?:\.0+)?"# }
-        let ready = app.staticTexts.matching(NSPredicate(
+        return app.staticTexts.matching(NSPredicate(
             format: "identifier == %@ AND label MATCHES %@", "reader-test-state", fields.joined(separator: #" \| "#)
         )).firstMatch
-        let matched = ready.waitForExistence(timeout: 30)
+    }
+
+    @MainActor
+    private func waitForReader(
+        in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil, scrolled: Bool? = nil
+    ) async throws -> [String] {
+        let diagnostic = app.staticTexts["reader-test-state"]
+        let ready = readerState(in: app, size: size, font: font, highlights: highlights, line: line, scrolled: scrolled)
+        let matched = ready.waitForExistence(timeout: 45)
         let label = try XCTUnwrap(matched ? ready.label : nil, "Expected \(size), \(font) and \(highlights) highlights, got \(diagnostic.label)")
         return label.components(separatedBy: " | ")
     }

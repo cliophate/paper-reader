@@ -118,6 +118,7 @@ struct ReaderWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.pull.detach(from: view)
         coordinator.visit?.flush()
         coordinator.readyFallback?.cancel()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "readerHighlights",
