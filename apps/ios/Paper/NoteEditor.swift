@@ -99,6 +99,7 @@ struct NoteEditor: View {
             failure = "Paper couldn't save this note on your iPad. Try again."
             return
         }
+        if target.newHighlight != nil { Diagnostics.record(.highlightCreated) }
         Diagnostics.record(.noteEdited)
         dismiss()
     }

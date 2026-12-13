@@ -204,8 +204,10 @@ final class ReaderLayoutTests: LibraryTestCase {
         verifyColumns(in: app, width: 744, orientation: "Portrait", appearance: "Black")
         openSettings(in: app)
         XCTAssertTrue(app.staticTexts[message].exists)
-        XCTAssertTrue(app.buttons["Disconnect"].exists)
         verifyDownload(in: app)
+        let disconnect = app.buttons["Disconnect"]
+        if !disconnect.exists || !disconnect.isHittable { app.swipeUp() }
+        XCTAssertTrue(disconnect.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
         closeSettings(in: app)
         openHarbor(in: app)
         let web = app.webViews.firstMatch
@@ -404,12 +406,13 @@ final class HighlightActionTests: LibraryTestCase {
 
     @MainActor
     func testConfiguredKirbyFromSelection() throws {
-        let app = try launchLibrary(kirby: true)
+        let app = try launchLibrary(kirby: true, discussion: true)
         openHarbor(in: app)
         try selectReaderWord(in: app, size: "19px", font: "Literata Variable")
         _ = selectionAction("Highlight", in: app)
+        _ = selectionAction("Note", in: app)
         let action = selectionAction("Create Kirby note", in: app)
-        XCTAssertFalse(app.menuItems["Discuss"].exists)
+        _ = selectionAction("Discuss", in: app)
         action.tap()
         XCTAssertTrue(app.staticTexts["Kirby note draft created"].waitForExistence(timeout: 15))
     }
@@ -1087,12 +1090,6 @@ class LibraryTestCase: XCTestCase {
     @MainActor
     fileprivate func selectionAction(_ name: String, in app: XCUIApplication) -> XCUIElement {
         let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
-        // On iPad mini the system actions can fill the first page of the edit menu.
-        let forward = app.buttons["Forward"]
-        if !item.wait(for: \.isHittable, toEqual: true, timeout: 3),
-           forward.wait(for: \.isHittable, toEqual: true, timeout: 5) {
-            forward.tap()
-        }
         XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
         return item
     }
@@ -1129,7 +1126,10 @@ class LibraryTestCase: XCTestCase {
             if top.waitForExistence(timeout: 5) { break }
         }
         try selectReaderWord(in: app, size: "21px", font: "Newsreader Variable", line: "1.8")
-        selectionAction("Highlight", in: app).tap()
+        let highlight = selectionAction("Highlight", in: app)
+        XCTAssertFalse(app.menuItems["Create Kirby note"].exists)
+        XCTAssertFalse(app.menuItems["Discuss"].exists)
+        highlight.tap()
 
         _ = try waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 2)
         XCTAssertTrue(web.buttons["2 highlights"].waitForExistence(timeout: 10))

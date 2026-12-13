@@ -96,8 +96,6 @@ private struct PaperRoot: View {
                         ForEach(Appearance.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .listRowBackground(theme.panel)
-                    Toggle("Pencil highlights text", isOn: $pencilHighlights)
-                        .listRowBackground(theme.panel)
                     if let library {
                         OfflineSettings(library: library) {
                             if self.library === library { signOut(message: PaperError.expiredSignIn.localizedDescription) }
@@ -117,6 +115,8 @@ private struct PaperRoot: View {
                     }
                     .listRowBackground(theme.panel)
                     DiagnosticsSettings().listRowBackground(theme.panel)
+                    Toggle("Pencil highlights text", isOn: $pencilHighlights)
+                        .listRowBackground(theme.panel)
                     if let issue {
                         Text(issue)
                             .foregroundStyle(theme.signal)

@@ -70,6 +70,7 @@ struct NoteTarget: Identifiable, Sendable {
     let anchor: PassageAnchor
     let source: LibraryAnnotation
     let notes: [LibraryAnnotation]
+    var newHighlight: HighlightCreate? = nil
 }
 
 struct HighlightCreate: Codable, Equatable, Sendable {
@@ -352,6 +353,20 @@ final class HighlightStore {
         return NoteTarget(parent: parent, anchor: anchor, source: row, notes: items.filter { $0.parentId == parent })
     }
 
+    func noteTarget(for anchor: PassageAnchor, in article: Article) -> NoteTarget {
+        let entryId = article.summary.id
+        let items = rows(for: entryId)
+        if let row = items.first(where: { $0.parentId == nil && $0.anchor == anchor }) {
+            return NoteTarget(parent: row.id, anchor: anchor, source: row, notes: items.filter { $0.parentId == row.id })
+        }
+        let create = HighlightCreate(entryId: entryId, anchor: anchor, clientId: UUID())
+        var row = source(for: article)
+        row.id = Self.localID(create.clientId)
+        row.anchor = anchor
+        row.revision = 1
+        return NoteTarget(parent: row.id, anchor: anchor, source: row, notes: [], newHighlight: create)
+    }
+
     func saveNote(_ text: String, target: NoteTarget, editing note: LibraryAnnotation?) -> Bool {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, text.utf16.count <= 32_000 else { return false }
@@ -376,6 +391,12 @@ final class HighlightStore {
         }
         parent.id = receipts[target.parent] ?? target.parent
         let edit = Pending(id: UUID(), entryId: entryId, action: .note(item, create: note == nil), source: parent)
+        // A selection becomes a highlight only when the note is saved. Persist
+        // both together so cancelling the editor never leaves an empty highlight.
+        if let create = target.newHighlight {
+            let mark = Pending(id: create.clientId, entryId: entryId, action: .create(create, remove: false), source: parent)
+            return enqueue(pending + [mark, edit])
+        }
         return enqueue(pending + [edit])
     }
 
@@ -395,14 +416,16 @@ final class HighlightStore {
         target(id, in: entryId)?.notes.isEmpty == false
     }
 
+    private func source(for article: Article) -> LibraryAnnotation {
+        LibraryAnnotation(id: 0, entryId: article.summary.id, parentId: nil, anchor: nil, note: "",
+                          createdAt: Date.now.ISO8601Format(), title: article.summary.title, author: article.author,
+                          publishedAt: article.summary.date.ISO8601Format(), url: article.url)
+    }
+
     @discardableResult
     func add(_ anchor: PassageAnchor, to entryId: String, article: Article? = nil, clientId: UUID = UUID()) -> Bool {
         let create = HighlightCreate(entryId: entryId, anchor: anchor, clientId: clientId)
-        let source = article.map {
-            LibraryAnnotation(id: 0, entryId: entryId, parentId: nil, anchor: nil, note: "",
-                              createdAt: Date.now.ISO8601Format(), title: $0.summary.title, author: $0.author,
-                              publishedAt: $0.summary.date.ISO8601Format(), url: $0.url)
-        }
+        let source = article.map { self.source(for: $0) }
         return enqueue(pending + [Pending(id: clientId, entryId: entryId, action: .create(create, remove: false), source: source)])
     }
 

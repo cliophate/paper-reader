@@ -537,6 +537,8 @@ struct ArticleReader: View {
             if action == .pencil {
                 highlightUndo = HighlightUndo(highlightID: client.uuidString, anchor: anchor, added: true)
             }
+        case .note:
+            editor = highlights.noteTarget(for: anchor, in: article)
         case .discuss:
             guard offline.isOnline, services.discussionConfigured == true else { return }
             discussion = DiscussionTarget(entryId: entry.id, fullText: article.fullText, quote: anchor.quote.exact)

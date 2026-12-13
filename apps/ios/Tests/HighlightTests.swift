@@ -4,6 +4,14 @@ import XCTest
 @testable import Paper
 
 final class HighlightTests: XCTestCase {
+    func testSelectionMenuOrdersPaperActionsAndFiltersServices() {
+        let both = ReaderServices(kirbyConfigured: true, discussionConfigured: true)
+        XCTAssertEqual(both.selectionActions.map(\.title), ["Highlight", "Note", "Create Kirby note", "Discuss"])
+        XCTAssertEqual(ReaderServices(kirbyConfigured: true).selectionActions, [.highlight, .note, .kirby])
+        XCTAssertEqual(ReaderServices(discussionConfigured: true).selectionActions, [.highlight, .note, .discuss])
+        XCTAssertEqual(ReaderServices().selectionActions, [.highlight, .note])
+    }
+
     func testPassageAnchorUsesWebJSONAndUTF16Offsets() throws {
         // Emoji and paragraph fixture from tests/annotations.test.ts.
         let json = #"{"body":"full","quote":{"exact":"lue bird.\nTwo\nbird","prefix":"A 🪶 b","suffix":"s."},"position":{"start":6,"end":24}}"#
@@ -367,6 +375,39 @@ final class HighlightTests: XCTestCase {
         let restored = HighlightStore(file: file, loadImmediately: false)
         await restored.loadIfNeeded()
         XCTAssertEqual(restored.highlights(for: "fixture"), [updated])
+    }
+
+    @MainActor
+    func testSelectionNoteOnlyCreatesItsHighlightOnSaveAndReusesItAfterReplay() async throws {
+        struct Item: Decodable { let entry: Article }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "article-harbor", withExtension: "json"))
+        let article = try JSONDecoder().decode(Item.self, from: Data(contentsOf: url)).entry
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "queue.json")
+        let store = HighlightStore(file: file)
+        let draft = store.noteTarget(for: anchor, in: article)
+        XCTAssertNotNil(draft.newHighlight)
+        XCTAssertFalse(store.hasPending)
+        XCTAssertFalse(store.saveNote(" ", target: draft, editing: nil))
+        XCTAssertFalse(store.hasPending)
+        XCTAssertTrue(store.saveNote("Check chart", target: draft, editing: nil))
+
+        let restored = HighlightStore(file: file, loadImmediately: false)
+        await restored.loadIfNeeded()
+        let entryId = article.summary.id
+        XCTAssertEqual(restored.highlights(for: entryId).map(\.noteCount), [1])
+        XCTAssertNil(restored.noteTarget(for: anchor, in: article).newHighlight)
+        let transport = TestHighlightTransport()
+        await restored.replay(using: transport)
+        await restored.replay(using: transport, expedite: true)
+        XCTAssertFalse(restored.hasPending)
+        let creates = await transport.creates
+        XCTAssertEqual(creates, [try XCTUnwrap(draft.newHighlight)])
+        let existing = restored.noteTarget(for: anchor, in: article)
+        XCTAssertNil(existing.newHighlight)
+        XCTAssertEqual(existing.parent, 42)
+        XCTAssertEqual(existing.notes.map(\.note), ["Check chart"])
     }
 
     @MainActor

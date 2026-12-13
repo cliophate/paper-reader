@@ -4,6 +4,8 @@ struct ReaderServices: Decodable, Equatable, Sendable {
     var kirbyConfigured: Bool?
     var discussionConfigured: Bool?
 
+    var selectionActions: [PassageAction] { [.highlight, .note] + actions }
+
     var actions: [PassageAction] {
         var items: [PassageAction] = []
         if kirbyConfigured == true { items.append(.kirby) }
