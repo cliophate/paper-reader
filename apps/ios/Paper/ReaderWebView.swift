@@ -358,6 +358,7 @@ struct ReaderWebView: UIViewRepresentable {
         }
 
         private func uncover() {
+            Diagnostics.visible(articleID)
             guard let snapshot = cover else { return }
             cover = nil
             if reduceMotion {

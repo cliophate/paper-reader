@@ -462,6 +462,8 @@ final class OfflineLibrary {
     private func sync(api: any OfflineTransport, expedite: Bool, onExpired: @MainActor () -> Void) async -> Bool {
         syncing = true
         issue = nil
+        let syncTimer = PerformanceTrace.begin("syncDuration", timing: .syncDuration)
+        defer { syncTimer?.finish(.syncFailed) }
         defer { syncing = false }
         do {
             try await store.sync(api: api, cap: cap, expedite: expedite, cleared: cleared) { [weak self] snapshot in
@@ -473,6 +475,7 @@ final class OfflineLibrary {
             try await publish(contentChanged: true)
             reachedServer()
             lastUpdated = .now
+            syncTimer?.finish(.syncSucceeded)
             return true
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }

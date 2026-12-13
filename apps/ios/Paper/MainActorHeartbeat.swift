@@ -15,12 +15,14 @@ enum PerformanceTrace {
     }
 
     @MainActor
-    static func measureAsync<T>(_ name: StaticString, _ body: @MainActor () async throws -> T) async rethrows -> T {
-        #if DEBUG
-        return try await MainActorHeartbeat.shared.measureAsync(name, body)
-        #else
+    static func measureAsync<T>(_ name: StaticString, timing: InsightTiming? = nil,
+                                _ body: @MainActor () async throws -> T) async rethrows -> T {
+        let interval = begin(name, timing: timing)
+        defer { interval?.finish() }
+        if let timing {
+            return try await $activeTiming.withValue(timing) { try await body() }
+        }
         return try await body()
-        #endif
     }
 
     @MainActor
@@ -146,7 +148,7 @@ final class MainActorHeartbeat {
         let selfPhase: String
     }
 
-    private let signposter = OSSignposter(subsystem: "io.github.cliophate.paper", category: "MainActor")
+    let signposter = OSSignposter(subsystem: "io.github.cliophate.paper", category: "MainActor")
     private let logger = Logger(subsystem: "io.github.cliophate.paper", category: "MainActor")
     private let queue = DispatchQueue(label: "io.github.cliophate.paper.heartbeat", qos: .utility)
     private let sharedState = OSAllocatedUnfairLock(initialState: Metrics())
@@ -239,20 +241,11 @@ final class MainActorHeartbeat {
         return try body()
     }
 
-    func measureAsync<T>(_ name: StaticString, _ body: @MainActor () async throws -> T) async rethrows -> T {
-        let id = signposter.makeSignpostID()
-        let interval = signposter.beginInterval(name, id: id)
+    func asyncPhase(_ name: StaticString, started: Bool) {
         let phase = String(describing: name)
         sharedState.withLock { metrics in
-            metrics.lastPhase = "\(phase).begin"
+            metrics.lastPhase = started ? "\(phase).begin" : "\(phase).end"
         }
-        defer {
-            sharedState.withLock { metrics in
-                metrics.lastPhase = "\(phase).end"
-            }
-            signposter.endInterval(name, interval)
-        }
-        return try await body()
     }
 
     nonisolated func snapshot() -> Snapshot {

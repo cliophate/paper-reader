@@ -58,6 +58,7 @@ struct StoryFilters: View {
                     } else {
                         Button {
                             stories.searchPresented = true
+                            Diagnostics.record(.searchUsed)
                         } label: {
                             Image(systemName: "magnifyingglass")
                                 .frame(width: 44, height: 44)
@@ -136,6 +137,7 @@ struct StoryFilters: View {
             } else {
                 receipt = try await api.markStreamRead(filter.requestStream)
             }
+            Diagnostics.record(.markAllRead)
             await onUpdate()
             guard stories.isCurrent(filter) else { return }
             completedMarks += 1

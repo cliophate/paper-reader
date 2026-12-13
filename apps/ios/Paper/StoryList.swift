@@ -151,6 +151,7 @@ struct StoryList: View {
                         let entry = stories.displayed(row)
                         storyLink(entry, icon: feedIcons[entry.feedId])
                             .onAppear {
+                                Diagnostics.listVisible()
                                 if row.id == threshold { loadNextPage() }
                             }
                     }
@@ -178,6 +179,7 @@ struct StoryList: View {
                         .listRowBackground(theme.panel)
                 }
             }
+            .onChange(of: stories.loading) { if !stories.loading && stories.entries.isEmpty { Diagnostics.listVisible() } }
             .overlay {
                 if stories.hasNoMatches && !stories.hasMore {
                     if stories.loading {
@@ -298,7 +300,8 @@ struct StoryList: View {
                 Section {
                     Button("Copy link", systemImage: "link") { UIPasteboard.general.url = url }
                     ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
-                    Button("Open in Safari", systemImage: "safari") { openURL(url) }
+                        .simultaneousGesture(TapGesture().onEnded { Diagnostics.record(.shareUsed) })
+                    Button("Open in Safari", systemImage: "safari") { Diagnostics.record(.openedInSafari); openURL(url) }
                 }
             }
         }
@@ -331,6 +334,7 @@ struct StoryList: View {
             let request = try PaperAPI.RelativeRead(filter: filter, order: stories.order, entries: matches,
                                                     anchorId: entry.id, direction: direction)
             let receipt = try await api.markRelativeRead(request)
+            Diagnostics.record(direction == .above ? .markAboveRead : .markBelowRead)
             if stories.isCurrent(filter) {
                 guard let ids = receipt.ids else { throw PaperError.invalidResponse }
                 stories.applyRead(true, to: ids)
@@ -368,6 +372,7 @@ struct StoryList: View {
     private func update(_ entry: Entry, operation: ArticleOperation, swipe: Bool) async {
         guard await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired)
         else { return }
+        Diagnostics.changed(operation)
         if swipe { completedSwipe += 1 }
         if offline.supported != true { await onUpdate() }
     }
@@ -441,6 +446,7 @@ final class StoryListModel {
     var selection: String? {
         didSet {
             guard oldValue != selection else { return }
+            Diagnostics.select(selection)
             if let pinnedID {
                 entries.removeAll { $0.id == pinnedID }
                 self.pinnedID = nil
@@ -616,7 +622,7 @@ final class StoryListModel {
 
     func reset(to filter: StoryFilter, api: any OfflineTransport, offline: OfflineLibrary,
                onExpired: @MainActor () -> Void) async {
-        await PerformanceTrace.measureAsync("StoryListModel.reset") {
+        await PerformanceTrace.measureAsync("StoryListModel.reset", timing: .listLoad) {
             if isCurrent(filter) {
                 await reloadCurrent(api: api, offline: offline, onExpired: onExpired)
                 return
@@ -644,6 +650,8 @@ final class StoryListModel {
         onExpired: @MainActor () -> Void
     ) async {
         guard self.filter == filter, replacing || (!loading && hasMore) else { return }
+        let loadTimer = PerformanceTrace.begin("StoryListModel.load", timing: .listLoad)
+        defer { loadTimer?.finish() }
         let preview = replacing && hasNoMatches
         if offline.canList(filter), preview || !offline.canRequestServer || (!replacing && showingLocal && !offline.isOnline) {
             let replaceLocal = replacing || !showingLocal
