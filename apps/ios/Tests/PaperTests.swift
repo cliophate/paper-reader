@@ -679,6 +679,7 @@ final class PaperTests: XCTestCase {
     }
     #endif
 
+    #if DEBUG
     @MainActor
     private static func heartbeatSample() async throws -> MainActorHeartbeat.Snapshot {
         var snapshot = MainActorHeartbeat.shared.snapshot()
@@ -689,6 +690,7 @@ final class PaperTests: XCTestCase {
         }
         return snapshot
     }
+    #endif
 
     private static func blockCurrentThread(for seconds: TimeInterval) {
         Thread.sleep(forTimeInterval: seconds)
