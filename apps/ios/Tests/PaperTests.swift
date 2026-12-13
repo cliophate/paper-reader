@@ -646,8 +646,13 @@ final class PaperTests: XCTestCase {
         MainActorHeartbeat.shared.start(interval: .milliseconds(25))
         defer { MainActorHeartbeat.shared.stop() }
 
-        try await Task.sleep(for: .milliseconds(90))
-        let baseline = MainActorHeartbeat.shared.snapshot()
+        // CI simulators can delay the first timer tick; wait for a sample instead of a fixed time.
+        var baseline = MainActorHeartbeat.shared.snapshot()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while baseline.samples < 1, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+            baseline = MainActorHeartbeat.shared.snapshot()
+        }
         XCTAssertGreaterThanOrEqual(baseline.samples, 1)
 
         MainActorHeartbeat.shared.reset()
@@ -657,8 +662,7 @@ final class PaperTests: XCTestCase {
         PerformanceTrace.measure("test.stallFollowup") {
             Thread.sleep(forTimeInterval: 0.04)
         }
-        try await Task.sleep(for: .milliseconds(60))
-        let after = MainActorHeartbeat.shared.snapshot()
+        let after = try await Self.heartbeatSample()
         XCTAssertGreaterThanOrEqual(after.samples, 1)
         XCTAssertGreaterThanOrEqual(after.maxMs, 40)
         XCTAssertEqual(after.phase, "test.stallStart")
@@ -669,12 +673,22 @@ final class PaperTests: XCTestCase {
         PerformanceTrace.mark("test.beforeIdleStall")
         // Block the main actor synchronously; `Thread.sleep` is unavailable directly in async contexts.
         Self.blockCurrentThread(for: 0.08)
-        try await Task.sleep(for: .milliseconds(60))
-        let idleStall = MainActorHeartbeat.shared.snapshot()
+        let idleStall = try await Self.heartbeatSample()
         XCTAssertGreaterThanOrEqual(idleStall.samples, 1)
         XCTAssertEqual(idleStall.phase, "idle(test.beforeIdleStall)")
     }
     #endif
+
+    @MainActor
+    private static func heartbeatSample() async throws -> MainActorHeartbeat.Snapshot {
+        var snapshot = MainActorHeartbeat.shared.snapshot()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while snapshot.samples < 1, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+            snapshot = MainActorHeartbeat.shared.snapshot()
+        }
+        return snapshot
+    }
 
     private static func blockCurrentThread(for seconds: TimeInterval) {
         Thread.sleep(forTimeInterval: seconds)
