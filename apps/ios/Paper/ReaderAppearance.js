@@ -34,7 +34,10 @@
     restoreFraction();
     const initialLayout = document.fonts.ready.then(() => {
         restoreFraction();
-        requestAnimationFrame(() => bridge.postMessage({ kind: "ready" }));
+        return new Promise(resolve => requestAnimationFrame(() => {
+            bridge.postMessage({ kind: "ready" });
+            resolve();
+        }));
     });
 
     function readingPosition() {
@@ -55,7 +58,11 @@
     }
 
     globalThis.paperAppearance = {
-        releaseRestoration: release,
+        initialLayout,
+        releaseRestoration() {
+            release();
+            ++revision;
+        },
         async replaceBody(html, source, metadata) {
             await initialLayout;
             release();

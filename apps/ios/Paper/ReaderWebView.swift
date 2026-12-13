@@ -505,11 +505,13 @@ struct ReaderWebView: UIViewRepresentable {
                     range.setEnd(marked, 3);
                 }
                 const mark = range.getBoundingClientRect();
+                const targetBounds = document.querySelector("#fixture-highlight-target")?.getBoundingClientRect();
+                const targetVisible = Boolean(targetBounds && targetBounds.top >= 0 && targetBounds.top < innerHeight);
                 return [font.fontSize, font.fontFamily, CSS.highlights.get("paper-passages")?.size ?? 0,
                         rect.x + rect.width / 2, rect.y + rect.height / 2, loaded, location.pathname,
                         font.getPropertyValue("--reader-line").trim(), visible, top, scrollY,
                         mark.x + mark.width / 2, mark.y + mark.height / 2, font.width,
-                        font.getPropertyValue("--reader-percent").trim()].join(" | ");
+                        targetVisible, font.getPropertyValue("--reader-percent").trim()].join(" | ");
                 """,
                 arguments: [:], in: nil, in: Self.world
             ) { [weak self] result in

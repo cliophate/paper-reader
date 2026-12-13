@@ -91,7 +91,6 @@ final class LibraryLayoutTests: XCTestCase {
     func testHighlightLinksOpenSafari() async throws {
         let app = try launchLibrary()
         openHarbor(in: app)
-        exitFocus(in: app)
         try await verifyLinkInsideHighlight(in: app)
     }
 
@@ -136,8 +135,8 @@ final class LibraryLayoutTests: XCTestCase {
 
         highlight.tap()
         XCTAssertTrue(app.webViews["article-web-view"].waitForExistence(timeout: 60), app.debugDescription)
-        let state = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 2, scrolled: true)
-        XCTAssertGreaterThan(Int(state[8]) ?? 0, 5, "Expected the reader to jump to the last section")
+        _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 2,
+                                    scrolled: true, passageVisible: true)
     }
 
     @MainActor
@@ -235,6 +234,11 @@ final class LibraryLayoutTests: XCTestCase {
         }
         if features {
             let highlights = try fixture("highlight-library")
+            let article = try fixture("article-harbor").replacingOccurrences(
+                of: #""kind": "article","#,
+                with: #""kind": "article", "readingPosition": 0.04, "lastReadAt": "2026-09-11T12:00:00.000Z","#
+            )
+            fixtures["/api/entries/item:synthetic-entry-12"] = article
             fixtures["/api/annotations"] = highlights
             fixtures["/api/annotations:synthetic-entry-12"] = highlights
             fixtures["/api/briefings"] = try fixture("briefing-list")
@@ -356,7 +360,7 @@ final class LibraryLayoutTests: XCTestCase {
             let matched = resized.waitForExistence(timeout: 15)
             let label = try XCTUnwrap(matched ? resized.label : nil, "Expected column width \(percent)%")
             let values = label.components(separatedBy: " | ")
-            guard values.count == 15 else { return XCTFail("Incomplete reader state: \(label)") }
+            guard values.count == 16 else { return XCTFail("Incomplete reader state: \(label)") }
             XCTAssertEqual(values.last, percent)
             let width = try XCTUnwrap(Double(values[13].replacingOccurrences(of: "px", with: "")))
             XCTAssertGreaterThan(width - previous, 20)
@@ -717,16 +721,18 @@ final class LibraryLayoutTests: XCTestCase {
 
     @MainActor
     private func readerState(
-        in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil, scrolled: Bool? = nil
+        in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil,
+        scrolled: Bool? = nil, passageVisible: Bool? = nil
     ) -> XCUIElement {
         // Match the fields published by the WebKit fixture after fonts and scroll restoration finish.
-        var fields = Array(repeating: "[^|]*", count: 15)
+        var fields = Array(repeating: "[^|]*", count: 16)
         fields[0] = NSRegularExpression.escapedPattern(for: size)
         fields[1] = "[^|]*" + NSRegularExpression.escapedPattern(for: font) + "[^|]*"
         fields[2] = String(highlights)
         fields[5] = "true"
         if let line { fields[7] = NSRegularExpression.escapedPattern(for: line) }
         if let scrolled { fields[10] = scrolled ? #"[0-9.]*[1-9][0-9.]*"# : #"0(?:\.0+)?"# }
+        if let passageVisible { fields[14] = String(passageVisible) }
         return app.staticTexts.matching(NSPredicate(
             format: "identifier == %@ AND label MATCHES %@", "reader-test-state", fields.joined(separator: #" \| "#)
         )).firstMatch
@@ -734,10 +740,12 @@ final class LibraryLayoutTests: XCTestCase {
 
     @MainActor
     private func waitForReader(
-        in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil, scrolled: Bool? = nil
+        in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil,
+        scrolled: Bool? = nil, passageVisible: Bool? = nil
     ) async throws -> [String] {
         let diagnostic = app.staticTexts["reader-test-state"]
-        let ready = readerState(in: app, size: size, font: font, highlights: highlights, line: line, scrolled: scrolled)
+        let ready = readerState(in: app, size: size, font: font, highlights: highlights, line: line,
+                                scrolled: scrolled, passageVisible: passageVisible)
         let matched = ready.waitForExistence(timeout: 45)
         let label = try XCTUnwrap(matched ? ready.label : nil, "Expected \(size), \(font) and \(highlights) highlights, got \(diagnostic.label)")
         return label.components(separatedBy: " | ")
