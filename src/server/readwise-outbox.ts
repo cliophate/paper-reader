@@ -79,17 +79,16 @@ export class ReadwiseOutbox {
     return this.db.prepare('SELECT * FROM readwise_sync WHERE id = 1').get() as unknown as SyncState
   }
 
-  status(tokenHash: string, now: number): ReadwiseSyncStatus {
+  status(now: number): ReadwiseSyncStatus {
     const state = this.state()
-    const tokenConfigured = Boolean(tokenHash)
-    const tokenVerified = tokenConfigured && state.token_hash === tokenHash && Boolean(state.verified)
+    const tokenConfigured = Boolean(state.token_hash)
     const counts = this.db.prepare(`SELECT COUNT(*) AS pending, COUNT(*) FILTER (WHERE backfill = 1) AS backfill
       FROM readwise_outbox WHERE pending = 1`).get()!
     return {
-      tokenConfigured, tokenVerified, enabled: tokenVerified && Boolean(state.enabled),
+      tokenConfigured, enabled: tokenConfigured && Boolean(state.verified && state.enabled),
       pending: Number(counts.pending),
       lastSyncedAt: state.last_synced_at === null ? null : new Date(state.last_synced_at).toISOString(),
-      lastError: state.token_hash !== tokenHash ? 'Verify and save a Readwise token to resume sync.' : state.last_error,
+      lastError: state.last_error,
       retryAt: state.retry_at > now ? new Date(state.retry_at).toISOString() : null,
       backfill: state.backfill_total === null ? null : {
         total: state.backfill_total, completed: state.backfill_total - Number(counts.backfill),
@@ -99,18 +98,20 @@ export class ReadwiseOutbox {
 
   configure(tokenHash: string) {
     transaction(this.db, () => {
-      // The auth endpoint does not identify the account. Never reuse remote IDs with a different token.
-      if (this.state().token_hash !== tokenHash) {
-        this.db.exec('DELETE FROM readwise_outbox')
-        this.db.prepare(`UPDATE readwise_sync SET token_hash = ?, enabled = 0, retry_at = 0,
-          last_synced_at = NULL, last_error = NULL, backfill_total = NULL WHERE id = 1`).run(tokenHash)
-      }
-      this.db.prepare('UPDATE readwise_sync SET verified = ?, last_error = NULL WHERE id = 1').run(Number(Boolean(tokenHash)))
+      // The token is the only account identifier. Keep remote IDs tied to it.
+      if (this.state().token_hash === tokenHash) return
+      this.db.exec('DELETE FROM readwise_outbox')
+      this.db.prepare(`UPDATE readwise_sync SET token_hash = ?, enabled = 0, verified = 0, retry_at = 0,
+        last_synced_at = NULL, last_error = NULL, backfill_total = NULL WHERE id = 1`).run(tokenHash)
     })
   }
 
   setEnabled(enabled: boolean) {
     this.db.prepare('UPDATE readwise_sync SET enabled = ? WHERE id = 1').run(Number(enabled))
+  }
+
+  enableVerified() {
+    this.db.prepare('UPDATE readwise_sync SET verified = 1, enabled = 1, last_error = NULL WHERE id = 1').run()
   }
 
   enqueue(annotationId: number, deleted = false) {

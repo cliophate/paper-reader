@@ -2,9 +2,8 @@ import { useEffect, useState } from 'react'
 import type { ReadwiseSyncStatus } from '../../shared/readwise'
 import { ApiError, api } from '../api'
 
-export function ReadwiseSettings() {
+export function ReadwiseSettings({ onOpenConnections }: { onOpenConnections: () => void }) {
   const [status, setStatus] = useState<ReadwiseSyncStatus>()
-  const [token, setToken] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [loadFailed, setLoadFailed] = useState(false)
@@ -30,12 +29,11 @@ export function ReadwiseSettings() {
     return () => { active = false; clearTimeout(timer) }
   }, [busy])
 
-  async function change(action: () => Promise<ReadwiseSyncStatus>, clearInput = false) {
+  async function change(action: () => Promise<ReadwiseSyncStatus>) {
     setBusy(true)
     setError('')
     try {
       setStatus(await action())
-      if (clearInput) setToken('')
     } catch (error) {
       setError(error instanceof ApiError ? error.message : 'Could not update Readwise settings.')
     } finally { setBusy(false) }
@@ -46,23 +44,13 @@ export function ReadwiseSettings() {
   return <section className="connection-settings" aria-label="Readwise highlights">
     <h3>Readwise</h3>
     <p className="settings-intro">Send Paper highlights and their attached notes to your Readwise library.</p>
-    <form className="connection-card" onSubmit={event => {
-      event.preventDefault()
-      void change(() => api.verifyReadwise(token), true)
-    }}>
+    <div className="connection-card">
+      {status && <p className="connection-help">{status.tokenConfigured ? 'Readwise connection token configured.' : <>
+        Readwise connection token required. <button type="button" onClick={onOpenConnections}>Open connection settings</button>
+      </>}</p>}
       <fieldset disabled={busy || !status}>
-        <p className="connection-help">Paste your <a href="https://readwise.io/access_token" target="_blank" rel="noreferrer">Readwise access token</a>. Verify checks it and saves it on this server.</p>
-        <label className="connection-field">Access token
-          <input type="password" autoComplete="new-password" spellCheck={false} maxLength={4096}
-            autoCapitalize="none" value={token} onChange={event => setToken(event.target.value)} />
-        </label>
-        <button type="submit" disabled={!token.trim()}>Verify</button>
-        {status?.tokenConfigured && <p className="connection-help">
-          {status.tokenVerified ? 'Token verified and saved.' : 'The saved token needs verification.'}{' '}
-          <button type="button" onClick={() => void change(api.clearReadwiseToken, true)}>Remove token</button>
-        </p>}
         <label className="connection-toggle">
-          <input type="checkbox" checked={status?.enabled ?? false} disabled={!status?.tokenVerified}
+          <input type="checkbox" checked={status?.enabled ?? false} disabled={!status?.tokenConfigured}
             onChange={event => void change(() => api.setReadwiseSync(event.target.checked))} />
           <span>Send highlights to Readwise</span>
         </label>
@@ -77,6 +65,6 @@ export function ReadwiseSettings() {
       {error && <p role="alert">{error}</p>}
       {loadFailed && <p role="alert">Could not load Readwise settings.</p>}
       {status?.lastError && status.lastError !== error && <p role="alert">{status.lastError}</p>}
-    </form>
+    </div>
   </section>
 }

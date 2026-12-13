@@ -1,11 +1,11 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Paper API", "version": "1.5"},
+  "info": {"title": "Paper API", "version": "1.6"},
   "servers": [{"url": "/"}],
   "security": [{"bearer": []}, {"session": []}],
   "paths": {
     "/api/settings/readwise": {
-      "description": "Readwise highlight sync settings. Requires the owner session when Paper login is enabled.",
+      "description": "Readwise highlight sync uses the shared Readwise connection token. Requires the owner session when Paper login is enabled.",
       "get": {
         "operationId": "getReadwiseSync",
         "security": [{"session": []}, {}],
@@ -15,20 +15,7 @@
         "operationId": "setReadwiseSync",
         "security": [{"session": []}, {}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["enabled"], "properties": {"enabled": {"type": "boolean"}}}}}},
-        "responses": {"200": {"$ref": "#/components/responses/ReadwiseSync"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
-      },
-      "delete": {
-        "operationId": "removeReadwiseToken",
-        "security": [{"session": []}, {}],
-        "responses": {"200": {"$ref": "#/components/responses/ReadwiseSync"}, "default": {"$ref": "#/components/responses/Error"}}
-      }
-    },
-    "/api/settings/readwise/verify": {
-      "post": {
-        "operationId": "verifyAndSaveReadwiseToken",
-        "security": [{"session": []}, {}],
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true, "minLength": 1, "maxLength": 4096}}}}}},
-        "responses": {"200": {"$ref": "#/components/responses/ReadwiseSync"}, "400": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+        "responses": {"200": {"$ref": "#/components/responses/ReadwiseSync"}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
       }
     },
     "/api/settings/readwise/backfill": {
@@ -513,10 +500,9 @@
     "schemas": {
       "ReadwiseSync": {
         "type": "object",
-        "required": ["tokenConfigured", "tokenVerified", "enabled", "pending", "lastSyncedAt", "lastError", "retryAt", "backfill"],
+        "required": ["tokenConfigured", "enabled", "pending", "lastSyncedAt", "lastError", "retryAt", "backfill"],
         "properties": {
           "tokenConfigured": {"type": "boolean"},
-          "tokenVerified": {"type": "boolean"},
           "enabled": {"type": "boolean"},
           "pending": {"type": "integer", "minimum": 0},
           "lastSyncedAt": {"type": ["string", "null"], "format": "date-time"},
