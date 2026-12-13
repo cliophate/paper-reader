@@ -6,7 +6,8 @@
     const saved = Math.max(0, Math.min(1, Number(main.dataset.position) || 0));
     const maximum = () => Math.max(0, document.documentElement.scrollHeight - innerHeight);
     let restoredTop = 0;
-    let restoring = true;
+    let restoring = saved > 0;
+    const releaseEvents = ["pointerdown", "touchstart", "wheel", "keydown"];
 
     function restoreFraction() {
         if (!restoring) return;
@@ -14,23 +15,73 @@
         restoredTop = scrollY;
     }
 
-    const layout = new ResizeObserver(restoreFraction);
-    layout.observe(main);
+    const layout = restoring ? new ResizeObserver(restoreFraction) : null;
+    if (layout) layout.observe(main);
     function release() {
+        if (!restoring) return;
         restoring = false;
-        layout.disconnect();
+        layout?.disconnect();
+        if (typeof removeEventListener === "function") {
+            for (const type of releaseEvents) {
+                removeEventListener(type, release, { capture: true });
+            }
+        }
     }
-    for (const type of ["pointerdown", "touchstart", "wheel", "keydown"]) {
-        addEventListener(type, release, { capture: true, passive: true, once: true });
+    if (restoring) {
+        for (const type of releaseEvents) {
+            addEventListener(type, release, { capture: true, passive: true, once: true });
+        }
     }
+
+    let lastSentPosition = null;
+    let pendingPosition = null;
+    let positionTimer = null;
+    function postPosition(value) {
+        if (value === lastSentPosition) return;
+        lastSentPosition = value;
+        bridge.postMessage({ kind: "position", value });
+    }
+    function flushPosition() {
+        if (positionTimer !== null) {
+            clearTimeout(positionTimer);
+            positionTimer = null;
+        }
+        if (pendingPosition !== null) {
+            const value = pendingPosition;
+            pendingPosition = null;
+            postPosition(value);
+        }
+    }
+    function schedulePosition(value) {
+        if (typeof setTimeout !== "function") {
+            postPosition(value);
+            return;
+        }
+        if (positionTimer === null) {
+            postPosition(value);
+            positionTimer = setTimeout(() => {
+                positionTimer = null;
+                if (pendingPosition !== null) {
+                    const next = pendingPosition;
+                    pendingPosition = null;
+                    postPosition(next);
+                }
+            }, 120);
+        } else {
+            pendingPosition = value;
+        }
+    }
+
     addEventListener("scroll", () => {
         if (restoring && Math.abs(scrollY - restoredTop) <= 1) return;
         release();
         const height = maximum();
         if (height > 0) {
-            bridge.postMessage({ kind: "position", value: Math.max(0, Math.min(1, scrollY / height)) });
+            schedulePosition(Math.max(0, Math.min(1, scrollY / height)));
         }
     }, { passive: true });
+    addEventListener("scrollend", flushPosition, { passive: true });
+    addEventListener("pagehide", flushPosition, { passive: true });
     restoreFraction();
     const initialLayout = document.fonts.ready.then(() => {
         restoreFraction();
@@ -78,7 +129,15 @@
             if (source) root.dataset.passageBody = source;
             else delete root.dataset.passageBody;
             main.querySelector("header .metadata").innerHTML = metadata;
-            const match = quote && Array.from(blocks()).find(node => text(node) === quote);
+            let match = null;
+            if (quote) {
+                for (const node of blocks()) {
+                    if (text(node) === quote) {
+                        match = node;
+                        break;
+                    }
+                }
+            }
             if (match) restore({ element: match, top: position.top });
             else scrollTo({ top: y === 0 ? 0 : fraction * maximum(), behavior: "instant" });
         },

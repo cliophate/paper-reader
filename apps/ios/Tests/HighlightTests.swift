@@ -42,6 +42,40 @@ final class HighlightTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectionChangeDeduplicatesAndEmptyRenderSkipsDOMWalk() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderHighlights", withExtension: "js"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        let passageCalls = 0;
+        globalThis.paperPassage = {
+            passageText() { passageCalls += 1; return { text: "", selection: () => null, range: () => null }; },
+            passageIndex() { return { text: "", offsets: [] }; },
+            locatePassage() { return null; },
+            anchorPassage() { return null; }
+        };
+        const cssHighlights = new Map();
+        globalThis.CSS = { highlights: cssHighlights };
+        globalThis.Highlight = class { constructor(...ranges) { this.size = ranges.length; } };
+        let changed;
+        const messages = [];
+        const window = { webkit: { messageHandlers: { readerHighlights: { postMessage(value) { messages.push(value); } } } } };
+        const selection = { rangeCount: 1, isCollapsed: false, getRangeAt: () => ({}) };
+        function getSelection() { return selection; }
+        let inside = false;
+        const document = {
+            querySelector() { return { dataset: { passageBody: "feed" }, contains: () => inside }; },
+            addEventListener(name, callback) { if (name === "selectionchange") changed = callback; }
+        };
+        """)
+        context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        XCTAssertEqual(context.evaluateScript("changed(); changed(); changed(); messages.length")?.toInt32(), 1)
+        XCTAssertEqual(context.evaluateScript("inside = true; changed(); changed(); messages.length")?.toInt32(), 2)
+        XCTAssertEqual(context.evaluateScript("paperHighlights.render([])")?.toInt32(), 0)
+        XCTAssertEqual(context.evaluateScript("passageCalls")?.toInt32(), 0)
+        XCTAssertNil(context.exception?.toString())
+    }
+
+    @MainActor
     func testNativeScriptUsesWebQuoteContextAndLeavesTiesUnmarked() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderPassage", withExtension: "js"))
         let context = try XCTUnwrap(JSContext())
@@ -182,6 +216,22 @@ final class HighlightTests: XCTestCase {
         XCTAssertEqual(deletes, ["42:1"])
         XCTAssertEqual(creates.map(\.anchor), [anchor, anchor])
         XCTAssertNotEqual(creates.first?.clientId, creates.last?.clientId)
+    }
+
+    @MainActor
+    func testDeferredLoadReadsQueueOffMainActor() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let file = directory.appending(path: "queue.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = HighlightStore(file: file)
+        XCTAssertTrue(writer.add(anchor, to: "fixture"))
+        let saved = try XCTUnwrap(writer.highlights(for: "fixture").first)
+
+        let deferred = HighlightStore(file: file, loadImmediately: false)
+        XCTAssertFalse(deferred.hasPending)
+        await deferred.loadIfNeeded()
+        XCTAssertTrue(deferred.hasPending)
+        XCTAssertEqual(deferred.highlights(for: "fixture"), [saved])
     }
 
     private var anchor: PassageAnchor {

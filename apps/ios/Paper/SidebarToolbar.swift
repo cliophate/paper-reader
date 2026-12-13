@@ -34,7 +34,7 @@ struct SidebarToolbar: View {
                 } else if offline.syncing {
                     Text("Updating…")
                 } else if let date = offline.lastUpdated {
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                    TimelineView(.periodic(from: date, by: 60)) { context in
                         Text(updated(date, now: context.date))
                     }
                 } else {

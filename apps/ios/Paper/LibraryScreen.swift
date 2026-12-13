@@ -44,6 +44,11 @@ struct LibraryScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("readerPortraitLevel") private var portraitLevel: ReaderLevel = .article
     @AppStorage("readerLandscapeLevel") private var landscapeLevel: ReaderLevel = .list
+    // Collapsed folders survive hiding the sidebar and relaunching the app.
+    @AppStorage("collapsedFolders") private var collapsedFolders = ""
+    @State private var collapsedFolderIDs: Set<String> = []
+    @State private var lastViewScope: ViewScope?
+    @State private var lastStarScope: StarScope?
     @State private var portrait = false
 
     let model: LibraryModel
@@ -52,19 +57,45 @@ struct LibraryScreen: View {
 
     var body: some View {
         GeometryReader { geometry in
-            library(width: geometry.size.width)
-                .onChange(of: geometry.size.height > geometry.size.width, initial: true) { previous, current in
-                    portrait = current
-                    if previous != current || setInitialColumns { restoreColumns() }
+            let isPortrait = geometry.size.height > geometry.size.width
+            PerformanceTrace.measure("LibraryScreen.body") {
+                library(width: geometry.size.width, portrait: isPortrait)
+            }
+            .onChange(of: isPortrait, initial: true) { previous, current in
+                portrait = current
+                if previous != current || setInitialColumns { restoreColumns(portrait: current) }
+            }
+            .onChange(of: collapsedFolders, initial: true) { _, raw in
+                let parsed = Set(raw.split(separator: "\n").map(String.init))
+                if collapsedFolderIDs != parsed { collapsedFolderIDs = parsed }
+            }
+            .onAppear {
+                #if DEBUG
+                MainActorHeartbeat.shared.start()
+                #endif
+            }
+            .onDisappear {
+                #if DEBUG
+                MainActorHeartbeat.shared.stop()
+                #endif
+            }
+            .overlay(alignment: .topTrailing) {
+                #if DEBUG && targetEnvironment(simulator)
+                if PaperAPI.hasSimulatorFixtures {
+                    MainActorHeartbeatProbe()
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
                 }
+                #endif
+            }
         }
     }
 
-    private func library(width: CGFloat) -> some View {
+    private func library(width: CGFloat, portrait: Bool) -> some View {
         let active = stream ?? .all
         let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines),
                                  readFilter: readFilter)
-        let columns = libraryColumns(filter: filter, width: width)
+        let columns = libraryColumns(filter: filter, width: width, portrait: portrait)
         let navigation = columns.modifier(LibraryFeatureNavigation(
             routes: features,
             onDestination: {
@@ -139,7 +170,11 @@ struct LibraryScreen: View {
             if scenePhase == .active { await model.offline.syncWhileActive(api: model.api, onExpired: onExpired) }
         }
         .task(id: scenePhase) {
-            if scenePhase == .active { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
+            if scenePhase == .active {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired)
+            }
         }
         .task(id: scenePhase) {
             if scenePhase == .active {
@@ -164,8 +199,11 @@ struct LibraryScreen: View {
         }
     }
 
-    private func libraryColumns(filter: StoryFilter, width: CGFloat) -> some View {
-        let visibility = Binding<NavigationSplitViewVisibility>(get: { columnVisibility }, set: { value in
+    private func libraryColumns(filter: StoryFilter, width: CGFloat, portrait: Bool) -> some View {
+        let effectiveVisibility = (!portrait && !hasSelection && columnVisibility == .detailOnly)
+            ? landscapeLevel.visible(hasSelection: false)
+            : columnVisibility
+        let visibility = Binding<NavigationSplitViewVisibility>(get: { effectiveVisibility }, set: { value in
             // During restoration the split view can report an empty detail
             // column as fullscreen. Preserve the user's saved layout.
             if value == .detailOnly, !hasSelection { return }
@@ -220,10 +258,12 @@ struct LibraryScreen: View {
             .background {
                 if width >= 900 {
                     InitialColumnVisibility { splitView in
-                        setInitialColumns = true
-                        restoreColumns()
-                        if columnVisibility == .doubleColumn {
-                            UIView.performWithoutAnimation { splitView?.hide(.primary) }
+                        PerformanceTrace.measure("InitialColumnVisibility.apply") {
+                            setInitialColumns = true
+                            restoreColumns()
+                            if columnVisibility == .doubleColumn {
+                                UIView.performWithoutAnimation { splitView?.hide(.primary) }
+                            }
                         }
                     }
                     .allowsHitTesting(false)
@@ -245,7 +285,8 @@ struct LibraryScreen: View {
             StoryList(
                 stories: stories, readFilter: $readFilter, standaloneList: standalone,
                 api: model.api, offline: model.offline, filter: filter,
-                navigation: stories.sidebar(model.navigation), openStream: { destination in
+                navigation: stories.sidebar(model.navigation), feedIcons: model.feedIcons,
+                openStream: { destination in
                     readFilter = .unread
                     stream = destination
                 },
@@ -280,68 +321,75 @@ struct LibraryScreen: View {
     }
 
     private var sidebar: some View {
-        let navigation = stories.sidebar(model.navigation)
-        let stars = readFilter == .starred ? model.navigation.map {
-            StarRequest(total: $0.starred, version: model.offline.version, online: model.offline.isOnline)
-        } : nil
-        return VStack(spacing: 0) {
-            List(selection: destination) {
-                Text("Paper")
-                    .font(.literata(30).weight(.semibold))
-                    .foregroundStyle(theme.ink)
-                    .accessibilityAddTraits(.isHeader)
-                    .listRowBackground(theme.panel)
-                sidebarLink(readFilter.rawValue, to: .all, count: streamCount(navigation)) {
-                    Image(systemName: readFilter == .starred ? "star" : "tray")
-                }
-                .accessibilityIdentifier("library-stream")
-                featureLink("Briefings", symbol: "newspaper", to: .briefings)
-                // Pulse belongs here when available.
-                featureLink("Highlights", symbol: "highlighter", to: .highlights)
-                if let navigation {
-                    savedViews(navigation)
-                    sources(navigation)
-                    if let labels = navigation.labels, !labels.isEmpty {
-                        Section(isExpanded: $labelsExpanded) {
-                            ForEach(labels) { label in
-                                sidebarLink(label.title, to: .label(label.id), count: labelCount(label)) {
-                                    Image(systemName: "tag")
+        PerformanceTrace.measure("LibraryScreen.sidebar") {
+            let navigation = stories.sidebar(model.navigation)
+            let stars = readFilter == .starred ? model.navigation.map {
+                StarRequest(scope: StarScope(total: $0.starred, online: model.offline.isOnline),
+                            version: model.offline.version)
+            } : nil
+            let viewRequest = ViewRequest(
+                scope: ViewScope(filter: readFilter, views: model.navigation?.savedViews,
+                                 online: model.offline.isOnline, expanded: savedViewsExpanded),
+                version: model.offline.version
+            )
+            return VStack(spacing: 0) {
+                List(selection: destination) {
+                    Text("Paper")
+                        .font(.literata(30).weight(.semibold))
+                        .foregroundStyle(theme.ink)
+                        .accessibilityAddTraits(.isHeader)
+                        .listRowBackground(theme.panel)
+                    sidebarLink(readFilter.rawValue, to: .all, count: streamCount(navigation)) {
+                        Image(systemName: readFilter == .starred ? "star" : "tray")
+                    }
+                    .accessibilityIdentifier("library-stream")
+                    featureLink("Briefings", symbol: "newspaper", to: .briefings)
+                    // Pulse belongs here when available.
+                    featureLink("Highlights", symbol: "highlighter", to: .highlights)
+                    if let navigation {
+                        savedViews(navigation)
+                        sources(navigation)
+                        if let labels = navigation.labels, !labels.isEmpty {
+                            Section(isExpanded: $labelsExpanded) {
+                                ForEach(labels) { label in
+                                    sidebarLink(label.title, to: .label(label.id), count: labelCount(label)) {
+                                        Image(systemName: "tag")
+                                    }
                                 }
+                            } header: {
+                                sectionTitle("Labels")
                             }
-                        } header: {
-                            sectionTitle("Labels")
                         }
+                    } else if model.navigationError == nil {
+                        ProgressView("Loading feeds").listRowBackground(theme.panel)
                     }
-                } else if model.navigationError == nil {
-                    ProgressView("Loading feeds").listRowBackground(theme.panel)
-                }
-                if let error = model.navigationError {
-                    Section {
-                        Text(error)
-                            .font(.inter(13, relativeTo: .footnote))
-                            .foregroundStyle(theme.signal)
-                        Button("Retry") { Task { await refresh() } }
+                    if let error = model.navigationError {
+                        Section {
+                            Text(error)
+                                .font(.inter(13, relativeTo: .footnote))
+                                .foregroundStyle(theme.signal)
+                            Button("Retry") { Task { await refresh() } }
+                        }
+                        .listRowBackground(theme.panel)
                     }
-                    .listRowBackground(theme.panel)
                 }
+                .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
+                .scrollEdgeEffectStyle(.hard, for: .all)
+                .refreshable { await refresh() }
+                SidebarToolbar(offline: model.offline, showSettings: {
+                    portraitListVisibility = .detailOnly
+                    showSettings()
+                }, refresh: refreshLibrary)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .scrollEdgeEffectStyle(.hard, for: .all)
-            .refreshable { await refresh() }
-            SidebarToolbar(offline: model.offline, showSettings: {
-                portraitListVisibility = .detailOnly
-                showSettings()
-            }, refresh: refreshLibrary)
-        }
-        .background(theme.panel.ignoresSafeArea())
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: stars) {
-            await loadStars(stars)
-        }
-        .task(id: ViewRequest(filter: readFilter, views: model.navigation?.savedViews, version: model.offline.version,
-                              online: model.offline.isOnline, expanded: savedViewsExpanded)) {
-            await loadViewCounts()
+            .background(theme.panel.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .task(id: stars) {
+                await loadStars(stars)
+            }
+            .task(id: viewRequest) {
+                await loadViewCounts(viewRequest)
+            }
         }
     }
 
@@ -350,67 +398,100 @@ struct LibraryScreen: View {
         await refresh()
     }
 
-    private struct StarRequest: Equatable {
+    private struct StarScope: Equatable {
         let total: Int
-        let version: Int
         let online: Bool
     }
 
+    private struct StarRequest: Equatable {
+        let scope: StarScope
+        let version: Int
+    }
+
     private func loadStars(_ request: StarRequest?) async {
-        guard let request else {
-            if sidebarCounts.stars != nil { sidebarCounts.stars = nil }
-            return
-        }
-        do {
-            let counts = try await SidebarCounts.starred(api: model.api, offline: model.offline, total: request.total)
-            try Task.checkCancellation()
-            if sidebarCounts.stars != counts { sidebarCounts.stars = counts }
-        } catch PaperError.expiredSignIn {
-            if !Task.isCancelled { onExpired() }
-        } catch {
-            if !Task.isCancelled { sidebarCounts.stars = nil }
+        await PerformanceTrace.measureAsync("LibraryScreen.loadStars") {
+            guard let request else {
+                lastStarScope = nil
+                if sidebarCounts.stars != nil { sidebarCounts.stars = nil }
+                return
+            }
+            if lastStarScope == request.scope, sidebarCounts.stars != nil {
+                do { try await Task.sleep(for: .milliseconds(150)) }
+                catch { return }
+            }
+            do {
+                let counts = try await SidebarCounts.starred(api: model.api, offline: model.offline,
+                                                             total: request.scope.total)
+                try Task.checkCancellation()
+                lastStarScope = request.scope
+                if sidebarCounts.stars != counts { sidebarCounts.stars = counts }
+            } catch PaperError.expiredSignIn {
+                if !Task.isCancelled { onExpired() }
+            } catch {
+                if !Task.isCancelled { sidebarCounts.stars = nil }
+            }
         }
     }
 
-    private struct ViewRequest: Equatable {
+    private struct ViewScope: Equatable {
         let filter: ReadFilter
         let views: [SavedView]?
-        let version: Int
         let online: Bool
         let expanded: Bool
     }
 
-    private func loadViewCounts() async {
-        let filter = readFilter
-        sidebarCounts.views = [:]
-        guard savedViewsExpanded, let navigation = model.navigation,
-              !navigation.savedViews.isEmpty, model.offline.isOnline else { return }
-        do {
-            if filter == .unread {
-                let counts = try await model.api.unreadViewCounts()
-                try Task.checkCancellation()
-                sidebarCounts.views = counts
-            } else {
-                // The counts endpoint covers Unread only. Bound other views to one slim page each.
-                for view in navigation.savedViews {
-                    let scope = StoryFilter(stream: .view(view.id), query: "", readFilter: filter)
-                    let page: EntryPage
-                    do {
-                        page = try await model.api.entries(in: scope.stream, matching: scope.searchQuery, limit: 250)
-                    } catch PaperError.server {
-                        // One stale saved view shouldn't prevent later views from showing counts.
-                        continue
-                    }
-                    let entries = await model.offline.projected(page.items)
+    private struct ViewRequest: Equatable {
+        let scope: ViewScope
+        let version: Int
+    }
+
+    private func loadViewCounts(_ request: ViewRequest) async {
+        await PerformanceTrace.measureAsync("LibraryScreen.loadViewCounts") {
+            let scope = request.scope
+            guard scope.expanded, let views = scope.views, !views.isEmpty, scope.online else {
+                lastViewScope = nil
+                if !sidebarCounts.views.isEmpty { sidebarCounts.views = [:] }
+                return
+            }
+            let versionOnly = lastViewScope == scope
+            if versionOnly {
+                do { try await Task.sleep(for: .milliseconds(300)) }
+                catch { return }
+            }
+            do {
+                let next: [String: PaperAPI.ViewCount]
+                if scope.filter == .unread {
+                    next = try await model.api.unreadViewCounts()
                     try Task.checkCancellation()
-                    sidebarCounts.views[view.id] = .init(count: entries.count(where: filter.includes),
-                                                         capped: !page.continuation.isEmpty)
+                } else {
+                    // The counts endpoint covers Unread only. Bound other views to one slim page each.
+                    var counts: [String: PaperAPI.ViewCount] = [:]
+                    for view in views {
+                        let filter = StoryFilter(stream: .view(view.id), query: "", readFilter: scope.filter)
+                        let page: EntryPage
+                        do {
+                            page = try await model.api.entries(in: filter.stream, matching: filter.searchQuery, limit: 250)
+                        } catch PaperError.server {
+                            // One stale saved view shouldn't prevent later views from showing counts.
+                            continue
+                        }
+                        let entries = await model.offline.projected(page.items)
+                        try Task.checkCancellation()
+                        counts[view.id] = .init(count: entries.count(where: scope.filter.includes),
+                                                capped: !page.continuation.isEmpty)
+                    }
+                    next = counts
+                }
+                lastViewScope = scope
+                if sidebarCounts.views != next { sidebarCounts.views = next }
+            } catch PaperError.expiredSignIn {
+                if !Task.isCancelled { onExpired() }
+            } catch {
+                // Counts are optional when the server is unreachable.
+                if !Task.isCancelled, !versionOnly, !sidebarCounts.views.isEmpty {
+                    sidebarCounts.views = [:]
                 }
             }
-        } catch PaperError.expiredSignIn {
-            if !Task.isCancelled { onExpired() }
-        } catch {
-            // Counts are optional when the server is unreachable.
         }
     }
 
@@ -448,21 +529,23 @@ struct LibraryScreen: View {
 
     @ViewBuilder private func sources(_ navigation: NavigationSnapshot) -> some View {
         let tree = SidebarSources(navigation, filter: readFilter, stars: sidebarCounts.stars)
+        let icons = model.feedIcons
         if !navigation.folders.isEmpty || !navigation.uncategorized.isEmpty {
             Section {
                 ForEach(tree.folders) { folder in
                     let destination = Stream.category(folder.id)
-                    FolderRow(folder: folder) {
+                    let expanded = !collapsedFolderIDs.contains(folder.id)
+                    FolderRow(folder: folder, expanded: expanded, toggle: { toggleFolder(folder.id) }) {
                         sidebarLink(folder.title, to: destination, count: tree.counts[destination], indent: 28) {
                             Image(systemName: "folder")
                         }
                     } content: {
                         ForEach(folder.feeds) { feed in
-                            feedRow(feed, count: tree.counts[.feed(feed.id)], nested: true)
+                            feedRow(feed, icon: icons[feed.id], count: tree.counts[.feed(feed.id)], nested: true)
                         }
                     }
                 }
-                ForEach(tree.feeds) { feed in feedRow(feed, count: tree.counts[.feed(feed.id)]) }
+                ForEach(tree.feeds) { feed in feedRow(feed, icon: icons[feed.id], count: tree.counts[.feed(feed.id)]) }
                 if tree.hidden > 0 {
                     Button {
                         readFilter = .all
@@ -480,6 +563,13 @@ struct LibraryScreen: View {
         }
     }
 
+    private func toggleFolder(_ id: String) {
+        var ids = collapsedFolderIDs
+        if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
+        collapsedFolderIDs = ids
+        collapsedFolders = ids.sorted().joined(separator: "\n")
+    }
+
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
             .font(.inter(10, .semibold, relativeTo: .caption))
@@ -488,9 +578,9 @@ struct LibraryScreen: View {
             .foregroundStyle(theme.muted)
     }
 
-    private func feedRow(_ feed: Feed, count: Int?, nested: Bool = false) -> some View {
+    private func feedRow(_ feed: Feed, icon: URL?, count: Int?, nested: Bool = false) -> some View {
         sidebarLink(feed.title, to: .feed(feed.id), count: count, indent: nested ? 48 : 0) {
-            FeedMark(title: feed.title, url: feed.url, icon: model.api.server.iconURL(feed.iconUrl))
+            FeedMark(title: feed.title, url: feed.url, icon: icon)
         }
     }
 
@@ -566,9 +656,11 @@ struct LibraryScreen: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func restoreColumns() {
-        let level = portrait ? portraitLevel : landscapeLevel
-        columnVisibility = level.visible(hasSelection: hasSelection)
+    private func restoreColumns(portrait: Bool? = nil) {
+        let isPortrait = portrait ?? self.portrait
+        let level = isPortrait ? portraitLevel : landscapeLevel
+        let target = level.visible(hasSelection: hasSelection)
+        if columnVisibility != target { columnVisibility = target }
     }
 
     private func choose(_ level: ReaderLevel) {
@@ -613,9 +705,9 @@ private struct InitialColumnVisibility: UIViewControllerRepresentable {
 private struct FolderRow<Label: View, Content: View>: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    // Collapsed folders survive hiding the sidebar and relaunching the app.
-    @AppStorage("collapsedFolders") private var collapsedFolders = ""
     let folder: Folder
+    let expanded: Bool
+    let toggle: () -> Void
     @ViewBuilder let label: () -> Label
     @ViewBuilder let content: () -> Content
 
@@ -624,7 +716,7 @@ private struct FolderRow<Label: View, Content: View>: View {
             .overlay(alignment: .leading) {
                 if !folder.feeds.isEmpty {
                     Button {
-                        withAnimation(reduceMotion ? nil : .default) { setExpanded(!expanded) }
+                        withAnimation(reduceMotion ? nil : .default) { toggle() }
                     } label: {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
@@ -639,18 +731,6 @@ private struct FolderRow<Label: View, Content: View>: View {
                 }
             }
         if expanded { content() }
-    }
-
-    private var collapsed: Set<String> {
-        Set(collapsedFolders.split(separator: "\n").map(String.init))
-    }
-
-    private var expanded: Bool { !collapsed.contains(folder.id) }
-
-    private func setExpanded(_ expand: Bool) {
-        var ids = collapsed
-        if expand { ids.remove(folder.id) } else { ids.insert(folder.id) }
-        collapsedFolders = ids.sorted().joined(separator: "\n")
     }
 }
 

@@ -887,6 +887,120 @@ final class OfflineTests: XCTestCase {
         return result
     }
 
+    @MainActor
+    func testBodyBytesMigrationAndChunkedDeletions() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let legacyBody = try JSONEncoder().encode(article(entry("legacy", time: 10)))
+        do {
+            let db = try OfflineDatabase(url: directory.appending(path: "Library.sqlite"))
+            try db.script("""
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+                CREATE TABLE entries (
+                    id TEXT PRIMARY KEY, feed TEXT NOT NULL, stamp INTEGER NOT NULL DEFAULT 0,
+                    link INTEGER NOT NULL DEFAULT 0, visible INTEGER NOT NULL DEFAULT 0,
+                    read INTEGER NOT NULL, starred INTEGER NOT NULL, revision INTEGER, modified INTEGER,
+                    label_ids BLOB, summary BLOB, body BLOB, full_body INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX entry_missing_summary ON entries(id) WHERE summary IS NULL;
+                CREATE INDEX entry_downloads ON entries(stamp, link, id) WHERE body IS NOT NULL;
+                CREATE TABLE edits (
+                    sequence INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, entry TEXT NOT NULL,
+                    read_change INTEGER NOT NULL, desired INTEGER NOT NULL, payload BLOB NOT NULL
+                );
+                """)
+            try db.run("INSERT INTO entries(id, feed, stamp, link, visible, read, starred, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       [.text("legacy"), .text("feed"), .int(10), .int(10), .bool(true), .bool(false), .bool(false), .data(legacyBody)])
+        }
+
+        let store = OfflineStore(directory: directory)
+        assertValue(try await store.usage(), OfflineUsage(articles: 1, bytes: Int64(legacyBody.count)))
+
+        let items = (1...310).map { entry("item-\($0)", time: Int64($0)) }
+        try await rebuild(store, entries: items)
+        let deleted = (1...300).map { "\"item-\($0)\"" }.joined(separator: ",")
+        let before = try await checkpoint(store)
+        try await store.apply(try page(time: 120, deleted: deleted), etag: nil, after: before)
+        let remaining = try await store.entries(in: .all, feedIDs: ["feed"], limit: 50)
+        XCTAssertEqual(remaining.count, 10)
+        XCTAssertEqual(remaining.first?.id, "item-310")
+    }
+
+    @MainActor
+    func testCacheOpenedRespectsDownloadCandidateWindow() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let newest = entry("newest", time: 20)
+        let older = entry("older", time: 10)
+        let unknown = entry("unknown", time: 30)
+        try await rebuild(store, entries: [newest, older])
+        try await store.changeCap(1)
+        assertValue(try await store.cacheOpened(article(unknown)), false)
+        assertValue(try await store.cacheOpened(article(older)), false)
+        assertValue(try await store.cacheOpened(article(newest)), true)
+        assertValue(try await store.downloaded(newest.id), true)
+        assertValue(try await store.downloaded(older.id), false)
+    }
+
+    @MainActor
+    func testFreshDatabaseEnablesAutoVacuumAndWALAndStarCountsTrackEdits() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let starred = entry("starred", time: 20, starred: true)
+        let plain = entry("plain", time: 10, starred: false)
+        try await rebuild(store, entries: [starred, plain])
+
+        do {
+            let db = try OfflineDatabase(url: directory.appending(path: "Library.sqlite"))
+            let autoVacuum = try db.query("PRAGMA auto_vacuum") { Int($0.int(0)) }.first
+            let journalMode = try db.query("PRAGMA journal_mode") { $0.text(0).lowercased() }.first
+            XCTAssertEqual(autoVacuum, 1)
+            XCTAssertEqual(journalMode, "wal")
+        }
+
+        assertValue(try await store.starCounts(), [.all: 1, .feed("feed"): 1])
+        try await store.enqueue(plain, operation: .star)
+        assertValue(try await store.starCounts(), [.all: 2, .feed("feed"): 2])
+        try await store.enqueue(starred, operation: .unstar)
+        assertValue(try await store.starCounts(), [.all: 1, .feed("feed"): 1])
+    }
+
+    @MainActor
+    func testLibraryModelCachesFeedIconsUntilNavigationChanges() async throws {
+        let server = try PaperServer("https://icons-\(UUID().uuidString.lowercased()).example.org")
+        let api = PaperAPI(server: server)
+        let directory = OfflineStore.directory(for: api)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = LibraryModel(api: api)
+        XCTAssertTrue(model.feedIcons.isEmpty)
+
+        let transport = FixtureTransport(changes: [.page(try page(time: 100), etag: nil), .notModified], library: [])
+        let refreshed = await model.offline.refresh(api: transport)
+        XCTAssertTrue(refreshed)
+
+        let firstNav = NavigationSnapshot(
+            unread: 1, starred: 0, folders: [],
+            uncategorized: [Feed(id: "f1", title: "Notes", url: "https://notes.example.org",
+                                 unread: 1, iconUrl: "/icons/a.png")],
+            savedViews: []
+        )
+        await model.offline.updateNavigation(firstNav)
+        XCTAssertEqual(model.feedIcons["f1"], server.iconURL("/icons/a.png"))
+
+        let secondNav = NavigationSnapshot(
+            unread: 2, starred: 0, folders: [],
+            uncategorized: [Feed(id: "f1", title: "Notes", url: "https://notes.example.org",
+                                 unread: 2, iconUrl: "/icons/b.png")],
+            savedViews: []
+        )
+        await model.offline.updateNavigation(secondNav)
+        XCTAssertEqual(model.feedIcons["f1"], server.iconURL("/icons/b.png"))
+        model.offline.stop()
+    }
+
     private func assertValue<Value: Equatable>(_ actual: Value, _ expected: Value,
                                                file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(actual, expected, file: file, line: line)

@@ -104,6 +104,7 @@ struct NavigationSnapshot: Codable, Equatable {
 
     func adjustingCounts(unreadByFeed byFeed: [String: Int], unreadByLabel: [Int: Int] = [:],
                          starredDelta: Int = 0) -> Self {
+        guard !byFeed.isEmpty || !unreadByLabel.isEmpty || starredDelta != 0 else { return self }
         func count(_ feed: Feed) -> Feed {
             Feed(id: feed.id, title: feed.title, url: feed.url, unread: max(0, feed.unread + (byFeed[feed.id] ?? 0)),
                  iconUrl: feed.iconUrl)
@@ -115,8 +116,16 @@ struct NavigationSnapshot: Codable, Equatable {
             }
             return adjusted
         }
-        let feeds = folders.flatMap(\.feeds) + uncategorized
-        let total = Set(feeds.map(\.id)).reduce(unread) { $0 + (byFeed[$1] ?? 0) }
+        var seen = Set<String>()
+        var total = unread
+        for folder in folders {
+            for feed in folder.feeds where seen.insert(feed.id).inserted {
+                total += byFeed[feed.id] ?? 0
+            }
+        }
+        for feed in uncategorized where seen.insert(feed.id).inserted {
+            total += byFeed[feed.id] ?? 0
+        }
         return NavigationSnapshot(unread: max(0, total), starred: max(0, starred + starredDelta),
                                   folders: folders.map { folder in
             let feeds = folder.feeds.map(count)
@@ -332,18 +341,21 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         return token
     }
 
+    @concurrent
     func signInMode() async throws -> ServerStatus.SignInMode {
         let (data, _) = try await request("/api/status")
         let status: ServerStatus = try decode(data)
         return try status.signInMode()
     }
 
+    @concurrent
     func navigation(etag: String?) async throws -> NavigationResult {
         let (data, response) = try await request("/api/navigation", etag: etag)
         if response.statusCode == 304 { return .notModified }
         return .updated(try decode(data), etag: response.value(forHTTPHeaderField: "ETag"))
     }
 
+    @concurrent
     func entries(in stream: Stream, matching search: String, after continuation: String = "",
                  limit: Int? = nil, unread: Bool = false, reverse: Bool = false) async throws -> EntryPage {
         var query = stream.query
@@ -369,12 +381,13 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         guard response.order == order else { throw PaperError.invalidResponse }
     }
 
+    @concurrent
     func unreadViewCounts() async throws -> [String: ViewCount] {
         let (data, _) = try await request("/api/views/counts")
         return try decode(data)
     }
 
-    struct ViewCount: Decodable {
+    struct ViewCount: Decodable, Equatable {
         let count: Int
         let capped: Bool
     }
@@ -459,11 +472,13 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         guard receipt.ok else { throw PaperError.invalidResponse }
     }
 
+    @concurrent
     func readingPreferences() async throws -> ReadingPreferences {
         let (data, _) = try await request("/api/settings/reading")
         return try decode(data)
     }
 
+    @concurrent
     func writeReadingPreferences(_ write: ReadingPreferenceWrite) async throws -> ReadingPreferences {
         let (data, response) = try await request("/api/settings/reading", method: "PATCH",
                                                  body: JSONEncoder().encode(write), accepting: 409)
@@ -480,6 +495,7 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         return try decode(data)
     }
 
+    @concurrent
     func annotations(_ entryId: String) async throws -> [Annotation] {
         struct Page: Decodable {
             let items: [Annotation]
@@ -566,6 +582,7 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         guard result.ok else { throw PaperError.invalidResponse }
     }
 
+    @concurrent
     func changes(after cursor: SyncCursor?, etag: String?) async throws -> ChangeResult {
         var query = [URLQueryItem(name: "since", value: String(cursor?.time ?? 0)),
                      URLQueryItem(name: "limit", value: cursor == nil ? "1" : "500")]
@@ -643,7 +660,8 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         return state.matches(operation) ? .saved(state) : .conflict(state)
     }
 
-    func post<Body: Encodable, Response: Decodable>(_ path: String, body: Body) async throws -> Response {
+    @concurrent
+    func post<Body: Encodable & Sendable, Response: Decodable & Sendable>(_ path: String, body: Body) async throws -> Response {
         let (data, _) = try await request(path, method: "POST", body: JSONEncoder().encode(body))
         return try decode(data)
     }
@@ -653,6 +671,7 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         catch { throw PaperError.invalidResponse }
     }
 
+    @concurrent
     func request(
         _ path: String, query: [URLQueryItem] = [], etag: String? = nil,
         method: String = "GET", body: Data? = nil, accepting: Int? = nil
@@ -751,12 +770,14 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    static let hasSimulatorFixtures = ProcessInfo.processInfo.environment["PAPER_UI_FIXTURES"] != nil
     static let simulatorFixtures = ProcessInfo.processInfo.environment["PAPER_UI_FIXTURES"].map {
         (try? JSONDecoder().decode([String: String].self, from: Data($0.utf8))) ?? [:]
     }
     #endif
 
     // Icons can point to another host. Never send the Paper token or cookies.
+    @concurrent
     static func iconData(at url: URL) async throws -> Data {
         #if DEBUG && targetEnvironment(simulator)
         if let fixtures = simulatorFixtures {
@@ -787,6 +808,9 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             throw PaperError.invalidResponse
         }
         var data = Data()
+        if response.expectedContentLength > 0 {
+            data.reserveCapacity(Int(response.expectedContentLength))
+        }
         for try await byte in bytes {
             guard data.count < limit else {
                 bytes.task.cancel()
@@ -803,6 +827,8 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     private static func makeSession(allowStoredCredentials: Bool = true) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
+        config.timeoutIntervalForRequest = 25
+        config.timeoutIntervalForResource = 60
         if !allowStoredCredentials { config.urlCredentialStorage = nil }
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil

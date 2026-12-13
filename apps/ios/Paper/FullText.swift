@@ -19,11 +19,16 @@ enum FullTextMode: String, CaseIterable {
 struct FullTextLearning: Codable {
     private var articles: [String: [String]] = [:]
 
-    func learned(_ feedID: String) -> Bool { articles[feedID]?.count == 3 }
+    func learned(_ feedID: String) -> Bool { (articles[feedID]?.count ?? 0) >= 3 }
 
     mutating func record(feedID: String, articleID: String) {
-        guard !learned(feedID), !articles[feedID, default: []].contains(articleID) else { return }
-        articles[feedID, default: []].append(articleID)
+        if var seen = articles[feedID] {
+            guard seen.count < 3, !seen.contains(articleID) else { return }
+            seen.append(articleID)
+            articles[feedID] = seen
+        } else {
+            articles[feedID] = [articleID]
+        }
     }
 }
 

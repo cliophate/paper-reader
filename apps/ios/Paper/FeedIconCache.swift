@@ -18,6 +18,7 @@ final class FeedIconCache {
     private var requests = [URL: Task<UIImage?, Never>]()
     private var active = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waitingHead = 0
     private let fetch: @Sendable (URL) async throws -> Data
     private let now: () -> Date
 
@@ -26,6 +27,7 @@ final class FeedIconCache {
         self.fetch = fetch
         self.now = now
         images.countLimit = 512
+        images.totalCostLimit = 8 * 1024 * 1024
         retryAfter.countLimit = 512
     }
 
@@ -36,21 +38,21 @@ final class FeedIconCache {
         if let date = retryAfter.object(forKey: key), (date as Date) > now() { return nil }
         if let pending = requests[url] { return await pending.value }
         let task = Task<UIImage?, Never> {
+            defer { requests[url] = nil }
             await acquireSlot()
             defer { releaseSlot() }
             guard online() else { return nil }
             let image = await Self.thumbnail(at: url, fetch: fetch)
             if let image {
-                images.setObject(image, forKey: key)
+                let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+                images.setObject(image, forKey: key, cost: cost)
             } else if online() {
                 retryAfter.setObject(now().addingTimeInterval(300) as NSDate, forKey: key)
             }
             return image
         }
         requests[url] = task
-        let image = await task.value
-        requests[url] = nil
-        return image
+        return await task.value
     }
 
     private func acquireSlot() async {
@@ -59,8 +61,20 @@ final class FeedIconCache {
     }
 
     private func releaseSlot() {
-        if waiting.isEmpty { active -= 1 }
-        else { waiting.removeFirst().resume() }
+        if waitingHead < waiting.count {
+            let next = waiting[waitingHead]
+            waitingHead += 1
+            if waitingHead == waiting.count {
+                waiting.removeAll(keepingCapacity: true)
+                waitingHead = 0
+            } else if waitingHead >= 16 {
+                waiting.removeFirst(waitingHead)
+                waitingHead = 0
+            }
+            next.resume()
+        } else {
+            active -= 1
+        }
     }
 
     @concurrent

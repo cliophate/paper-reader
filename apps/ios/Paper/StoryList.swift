@@ -15,6 +15,7 @@ struct StoryList: View {
     let offline: OfflineLibrary
     let filter: StoryFilter
     let navigation: NavigationSnapshot?
+    let feedIcons: [String: URL]
     let openStream: (Stream) -> Void
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
@@ -25,23 +26,25 @@ struct StoryList: View {
     private var unreadCount: Int? { stories.unreadCount(for: filter, navigation: navigation) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            articleList
-            StoryFilters(readFilter: $readFilter, stories: stories, api: api, offline: offline,
-                         filter: filter, title: title, unreadCount: unreadCount,
-                         onExpired: onExpired, onUpdate: onUpdate)
-        }
-        .onChange(of: stories.searchPresented) {
-            if stories.searchPresented { listScroll.remember() }
-            else { stories.search = "" }
-        }
-        .onChange(of: filter.readFilter) { listScroll.discard() }
-        .onChange(of: canRestoreScroll) {
-            if canRestoreScroll { listScroll.restore(hasMore: stories.hasMore) }
-        }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { moreMenu }
+        PerformanceTrace.measure("StoryList.body") {
+            VStack(spacing: 0) {
+                articleList
+                StoryFilters(readFilter: $readFilter, stories: stories, api: api, offline: offline,
+                             filter: filter, title: title, unreadCount: unreadCount,
+                             onExpired: onExpired, onUpdate: onUpdate)
+            }
+            .onChange(of: stories.searchPresented) {
+                if stories.searchPresented { listScroll.remember() }
+                else { stories.search = "" }
+            }
+            .onChange(of: filter.readFilter) { listScroll.discard() }
+            .onChange(of: canRestoreScroll) {
+                if canRestoreScroll { listScroll.restore(hasMore: stories.hasMore) }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { moreMenu }
+            }
         }
     }
 
@@ -87,130 +90,133 @@ struct StoryList: View {
     }
 
     private var articleList: some View {
-        let icons = navigation?.iconsByFeed ?? [:]
-        let threshold = stories.entries.suffix(11).first?.id
-        return List(selection: $stories.selection) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.literata(26).weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                if readFilter == .read {
-                    Text("Read articles")
-                        .font(.inter(13, relativeTo: .footnote))
-                        .foregroundStyle(theme.muted)
-                } else if filter.query.isEmpty, readFilter != .starred, let unreadCount {
-                    Text("\(unreadCount.formatted()) unread")
-                        .font(.inter(13, relativeTo: .footnote))
-                        .foregroundStyle(theme.muted)
-                }
-            }
-            .listRowBackground(theme.panel)
-            .listRowSeparator(.hidden)
-            ForEach(stories.entries) { row in
-                let entry = stories.displayed(row)
-                storyLink(entry, icon: api.server.iconURL(icons[entry.feedId]))
-                    .onAppear {
-                        if row.id == threshold { loadNextPage() }
-                    }
-            }
-
-            if stories.hasMore {
-                Group {
-                    if let issue = stories.issue, !stories.replacing {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(issue).foregroundStyle(theme.signal)
-                            Button("Retry") { Task { await load(replacing: false) } }
-                        }
-                    } else {
-                        // Also advance short pages, including pages hidden by queued reads.
-                        ProgressView("Loading more articles")
-                            .id(stories.continuation)
-                            .onAppear { loadNextPage() }
+        PerformanceTrace.measure("StoryList.list") {
+            let threshold = stories.entries.suffix(11).first?.id
+            return List(selection: $stories.selection) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.literata(26).weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    if readFilter == .read {
+                        Text("Read articles")
+                            .font(.inter(13, relativeTo: .footnote))
+                            .foregroundStyle(theme.muted)
+                    } else if filter.query.isEmpty, readFilter != .starred, let unreadCount {
+                        Text("\(unreadCount.formatted()) unread")
+                            .font(.inter(13, relativeTo: .footnote))
+                            .foregroundStyle(theme.muted)
                     }
                 }
                 .listRowBackground(theme.panel)
-            } else if stories.showingLocal && !offline.isOnline && !stories.entries.isEmpty {
-                Text("Older articles are available when online")
-                    .font(.inter(12, relativeTo: .footnote))
-                    .foregroundStyle(theme.muted)
-                    .listRowBackground(theme.panel)
-            }
-        }
-        .overlay {
-            if stories.hasNoMatches && !stories.hasMore {
-                if stories.loading {
-                    ProgressView("Loading articles")
-                        .foregroundStyle(theme.muted)
-                } else if !offline.isOnline {
-                    if filter.supportsOffline && offline.supported != false {
-                        ContentUnavailableView("No offline articles", systemImage: "tray")
-                    } else {
-                        ContentUnavailableView("Available when online", systemImage: "wifi.slash")
-                    }
-                } else if let issue = stories.issue {
-                    ContentUnavailableView {
-                        Label("Could not load articles", systemImage: "tray")
-                    } description: {
-                        Text(issue)
-                    } actions: {
-                        Button("Retry") { Task { await load(replacing: true) } }
-                            .buttonStyle(.bordered)
-                    }
-                } else if !filter.query.isEmpty {
-                    ContentUnavailableView.search(text: filter.query)
-                } else if stories.caughtUp(in: filter, online: offline.isOnline) {
-                    ContentUnavailableView {
-                        Label("All caught up", systemImage: "checkmark.circle")
-                    } actions: {
-                        VStack(spacing: 12) {
-                            if let navigation, let next = navigation.nextUnread(after: filter.stream) {
-                                Button("Next: \(navigation.title(for: next))") { openStream(next) }
-                            }
-                            Button("Show all") { readFilter = .all }
+                .listRowSeparator(.hidden)
+                ForEach(stories.entries) { row in
+                    let entry = stories.displayed(row)
+                    storyLink(entry, icon: feedIcons[entry.feedId])
+                        .onAppear {
+                            if row.id == threshold { loadNextPage() }
                         }
-                        .buttonStyle(.bordered)
+                }
+
+                if stories.hasMore {
+                    Group {
+                        if let issue = stories.issue, !stories.replacing {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(issue).foregroundStyle(theme.signal)
+                                Button("Retry") { Task { await load(replacing: false) } }
+                            }
+                        } else {
+                            // Also advance short pages, including pages hidden by queued reads.
+                            ProgressView("Loading more articles")
+                                .id(stories.continuation)
+                                .onAppear { loadNextPage() }
+                        }
                     }
-                } else {
-                    ContentUnavailableView("No articles", systemImage: "tray")
+                    .listRowBackground(theme.panel)
+                } else if stories.showingLocal && !offline.isOnline && !stories.entries.isEmpty {
+                    Text("Older articles are available when online")
+                        .font(.inter(12, relativeTo: .footnote))
+                        .foregroundStyle(theme.muted)
+                        .listRowBackground(theme.panel)
                 }
             }
-        }
-        .listStyle(.plain)
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
-            if canRestoreScroll { listScroll.restore(hasMore: stories.hasMore) }
-        }
-        .scrollContentBackground(.hidden)
-        .background(theme.panel.ignoresSafeArea())
-        .scrollEdgeEffectStyle(.hard, for: .all)
-        .font(.inter(14))
-        .sensoryFeedback(.impact(weight: .light), trigger: completedSwipe)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let message = offline.queueIssue {
-                HStack {
-                    Text(message).foregroundStyle(theme.muted)
-                    Spacer()
-                    Button("Retry") { offline.retryEdits() }
+            .overlay {
+                if stories.hasNoMatches && !stories.hasMore {
+                    if stories.loading {
+                        ProgressView("Loading articles")
+                            .foregroundStyle(theme.muted)
+                    } else if !offline.isOnline {
+                        if filter.supportsOffline && offline.supported != false {
+                            ContentUnavailableView("No offline articles", systemImage: "tray")
+                        } else {
+                            ContentUnavailableView("Available when online", systemImage: "wifi.slash")
+                        }
+                    } else if let issue = stories.issue {
+                        ContentUnavailableView {
+                            Label("Could not load articles", systemImage: "tray")
+                        } description: {
+                            Text(issue)
+                        } actions: {
+                            Button("Retry") { Task { await load(replacing: true) } }
+                                .buttonStyle(.bordered)
+                        }
+                    } else if !filter.query.isEmpty {
+                        ContentUnavailableView.search(text: filter.query)
+                    } else if stories.caughtUp(in: filter, online: offline.isOnline) {
+                        ContentUnavailableView {
+                            Label("All caught up", systemImage: "checkmark.circle")
+                        } actions: {
+                            VStack(spacing: 12) {
+                                if let navigation, let next = navigation.nextUnread(after: filter.stream) {
+                                    Button("Next: \(navigation.title(for: next))") { openStream(next) }
+                                }
+                                Button("Show all") { readFilter = .all }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    } else {
+                        ContentUnavailableView("No articles", systemImage: "tray")
+                    }
                 }
-                .font(.inter(13))
-                .padding(12)
-                .background(theme.panel)
             }
+            .listStyle(.plain)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
+                if canRestoreScroll { listScroll.restore(hasMore: stories.hasMore) }
+            }
+            .scrollContentBackground(.hidden)
+            .background(theme.panel.ignoresSafeArea())
+            .scrollEdgeEffectStyle(.hard, for: .all)
+            .font(.inter(14))
+            .sensoryFeedback(.impact(weight: .light), trigger: completedSwipe)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let message = offline.queueIssue {
+                    HStack {
+                        Text(message).foregroundStyle(theme.muted)
+                        Spacer()
+                        Button("Retry") { offline.retryEdits() }
+                    }
+                    .font(.inter(13))
+                    .padding(12)
+                    .background(theme.panel)
+                }
+            }
+            .alert("Could not refresh articles", isPresented: Binding(
+                get: { stories.replacing && !stories.entries.isEmpty && stories.issue != nil },
+                set: { if !$0 { stories.dismissIssue() } }
+            )) {
+                Button("Retry") { Task { await load(replacing: true) } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(stories.issue ?? "")
+            }
+            .refreshable { await load(replacing: true) }
         }
-        .alert("Could not refresh articles", isPresented: Binding(
-            get: { stories.replacing && !stories.entries.isEmpty && stories.issue != nil },
-            set: { if !$0 { stories.dismissIssue() } }
-        )) {
-            Button("Retry") { Task { await load(replacing: true) } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(stories.issue ?? "")
-        }
-        .refreshable { await load(replacing: true) }
     }
 
     private func storyLink(_ entry: Entry, icon: URL?) -> some View {
         let selected = stories.selection == entry.id
-        let row = StoryRow(entry: entry, icon: icon, selected: selected)
+        let display = StoryRowDisplay(entry: entry, dates: stories.rowDates(for: entry), icon: icon, selected: selected)
+        let row = StoryRow(display: display)
+            .equatable()
             .padding(.leading, 10)
             .padding(.trailing, 14)
             .padding(.vertical, 10)
@@ -386,6 +392,7 @@ final class StoryListModel {
             selection = article.id
             loading = false
             replacing = false
+            rebuildIndex()
         }
     }
 
@@ -411,8 +418,20 @@ final class StoryListModel {
     var markingRead = false
     private(set) var order: String?
     private var backgroundedAt: Date?
+    struct RowDates: Equatable, Sendable {
+        let timestamp: Int64
+        let readingMinutes: Int
+        let age: String
+        let relativeAge: String
+        let readingMinutesLabel: String
+    }
+
     private(set) var confirmedPage = false
-    private(set) var entries: [Entry] = []
+    private(set) var entries: [Entry] = [] {
+        didSet { rebuildIndex() }
+    }
+    @ObservationIgnored private var indexByID: [String: Int] = [:]
+    @ObservationIgnored private var rowDatesByID: [String: RowDates] = [:]
     private(set) var pinnedID: String?
     var hasNoMatches: Bool { entries.isEmpty || (entries.count == 1 && entries.first?.id == pinnedID) }
     private(set) var loading = true
@@ -430,7 +449,34 @@ final class StoryListModel {
 
     private var pendingReads: [String: (feed: String, labels: [Int], read: Bool)] = [:]
 
-    var selected: Entry? { entries.first { $0.id == selection }.map(displayed) }
+    var selected: Entry? { selectedIndex.map { displayed(entries[$0]) } }
+
+    func rowDates(for entry: Entry) -> RowDates {
+        if let cached = rowDatesByID[entry.id],
+           cached.timestamp == entry.timestamp, cached.readingMinutes == entry.readingMinutes {
+            return cached
+        }
+        let formatted = StoryRowFormatters.dates(for: entry, now: .now)
+        rowDatesByID[entry.id] = formatted
+        return formatted
+    }
+
+    private func rebuildIndex() {
+        indexByID.removeAll(keepingCapacity: true)
+        indexByID.reserveCapacity(entries.count)
+        let now = Date.now
+        for (index, entry) in entries.enumerated() {
+            indexByID[entry.id] = index
+            if let existing = rowDatesByID[entry.id],
+               existing.timestamp == entry.timestamp, existing.readingMinutes == entry.readingMinutes {
+                continue
+            }
+            rowDatesByID[entry.id] = StoryRowFormatters.dates(for: entry, now: now)
+        }
+        if rowDatesByID.count > entries.count + 64 {
+            rowDatesByID = rowDatesByID.filter { indexByID[$0.key] != nil }
+        }
+    }
 
     // Keep an in-flight read visible even when a page replaces the original row.
     func displayed(_ entry: Entry) -> Entry {
@@ -491,7 +537,7 @@ final class StoryListModel {
         return entries[index + distance]
     }
 
-    private var selectedIndex: Int? { entries.firstIndex { $0.id == selection } }
+    private var selectedIndex: Int? { selection.flatMap { indexByID[$0] } }
 
     func isCurrent(_ value: StoryFilter) -> Bool { filter == value }
 
@@ -511,24 +557,26 @@ final class StoryListModel {
 
     func reset(to filter: StoryFilter, api: any OfflineTransport, offline: OfflineLibrary,
                onExpired: @MainActor () -> Void) async {
-        if isCurrent(filter) {
-            await reloadCurrent(api: api, offline: offline, onExpired: onExpired)
-            return
+        await PerformanceTrace.measureAsync("StoryListModel.reset") {
+            if isCurrent(filter) {
+                await reloadCurrent(api: api, offline: offline, onExpired: onExpired)
+                return
+            }
+            if receiptFilter != filter { receipt = nil }
+            if self.filter?.stream != filter.stream { selection = nil }
+            // Keep the raw row mounted while the new filter loads. displayed(_:) still
+            // projects any pending read and can roll it back if the write fails.
+            entries = entries.filter { $0.id == selection }
+            pinnedID = entries.first?.id
+            self.filter = filter
+            confirmedPage = false
+            order = nil
+            localCursor = nil
+            continuation = ""
+            showingLocal = false
+            await load(api: api, offline: offline, filter: filter, replacing: true,
+                       debounce: !filter.query.isEmpty, onExpired: onExpired)
         }
-        if receiptFilter != filter { receipt = nil }
-        if self.filter?.stream != filter.stream { selection = nil }
-        // Keep the raw row mounted while the new filter loads. displayed(_:) still
-        // projects any pending read and can roll it back if the write fails.
-        entries = entries.filter { $0.id == selection }
-        pinnedID = entries.first?.id
-        self.filter = filter
-        confirmedPage = false
-        order = nil
-        localCursor = nil
-        continuation = ""
-        showingLocal = false
-        await load(api: api, offline: offline, filter: filter, replacing: true,
-                   debounce: !filter.query.isEmpty, onExpired: onExpired)
     }
 
     func load(
@@ -568,22 +616,24 @@ final class StoryListModel {
             let projected = await offline.projected(page.items)
             try Task.checkCancellation()
             guard loadID == id else { return }
-            offline.reachedServer()
-            var result: [Entry] = replacing ? [] : entries
-            var known = Set(result.map(\.id))
-            for var entry in projected {
-                for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
-                let matches = filter.readFilter.includes(entry)
-                if entry.id == pinnedID && matches { pinnedID = nil }
-                if (entry.id == selection || matches), known.insert(entry.id).inserted { result.append(entry) }
+            try PerformanceTrace.measure("StoryListModel.applyPage") {
+                offline.reachedServer()
+                var result: [Entry] = replacing ? [] : entries
+                var known = Set(result.map(\.id))
+                for var entry in projected {
+                    for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
+                    let matches = filter.readFilter.includes(entry)
+                    if entry.id == pinnedID && matches { pinnedID = nil }
+                    if (entry.id == selection || matches), known.insert(entry.id).inserted { result.append(entry) }
+                }
+                guard cursor.isEmpty || cursor != page.continuation else { throw PaperError.invalidResponse }
+                entries = replacing ? retainingOpenRows(in: result, filter: filter) : result
+                localCursor = nil
+                continuation = page.continuation
+                if replacing { order = page.order }
+                confirmedPage = true
+                showingLocal = false
             }
-            guard cursor.isEmpty || cursor != page.continuation else { throw PaperError.invalidResponse }
-            entries = replacing ? retainingOpenRows(in: result, filter: filter) : result
-            localCursor = nil
-            continuation = page.continuation
-            if replacing { order = page.order }
-            confirmedPage = true
-            showingLocal = false
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch is CancellationError {
@@ -733,7 +783,7 @@ final class StoryListModel {
         }
         do {
             try await persist()
-            if let index = entries.firstIndex(where: { $0.id == id }) {
+            if let index = indexByID[id] {
                 entries[index].apply(operation)
                 // A fast Next can win the race with the automatic read write.
                 if selection != id, let state = filter?.readFilter,
@@ -806,22 +856,32 @@ private struct StoryCellFocus: UIViewRepresentable {
     }
 
     func updateUIView(_ marker: Marker, context: Context) {
-        marker.disableHalo()
+        if marker.scroll !== scroll {
+            marker.scroll = scroll
+            marker.configureIfNeeded(force: true)
+        } else {
+            marker.configureIfNeeded(force: false)
+        }
     }
 
     final class Marker: UIView {
         weak var scroll: StoryScroll?
+        private weak var configuredCell: UIView?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            disableHalo()
+            if window != nil { configureIfNeeded(force: false) }
         }
 
-        func disableHalo() {
+        func configureIfNeeded(force: Bool) {
+            if !force, let cell = configuredCell, cell.window != nil, scroll?.view != nil {
+                return
+            }
             var ancestor = superview
             while let view = ancestor {
                 if view is UICollectionViewCell || view is UITableViewCell {
                     view.focusEffect = nil
+                    configuredCell = view
                 } else if view is UICollectionView || view is UITableView {
                     scroll?.view = view as? UIScrollView
                     return
@@ -832,59 +892,134 @@ private struct StoryCellFocus: UIViewRepresentable {
     }
 }
 
-private struct StoryRow: View {
-    @Environment(\.paperTheme) private var theme
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let entry: Entry
-    let icon: URL?
-    let selected: Bool
+@MainActor
+private enum StoryRowFormatters {
+    private static let monthDay: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("MMMd")
+        return formatter
+    }()
 
-    private var age: String {
-        let minutes = Int(max(0, Date.now.timeIntervalSince(entry.date)) / 60)
-        return switch minutes {
+    private static let relative: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .full
+        formatter.dateTimeStyle = .numeric
+        return formatter
+    }()
+
+    private static let minutes: DateComponentsFormatter = {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.minute]
+        formatter.unitsStyle = .full
+        return formatter
+    }()
+
+    private static var minuteStrings: [Int: String] = [:]
+
+    static func shortDate(_ date: Date) -> String {
+        monthDay.string(from: date)
+    }
+
+    static func relativeDate(_ date: Date, now: Date) -> String {
+        relative.localizedString(for: date, relativeTo: now)
+    }
+
+    static func readingMinutes(_ value: Int) -> String {
+        if let cached = minuteStrings[value] { return cached }
+        let formatted = minutes.string(from: TimeInterval(value * 60)) ?? "\(value) minutes"
+        if minuteStrings.count < 256 { minuteStrings[value] = formatted }
+        return formatted
+    }
+
+    static func dates(for entry: Entry, now: Date) -> StoryListModel.RowDates {
+        let minutes = Int(max(0, now.timeIntervalSince(entry.date)) / 60)
+        let age = switch minutes {
         case ..<60: "\(minutes)m"
         case ..<1_440: "\(minutes / 60)h"
         case ..<10_080: "\(minutes / 1_440)d"
-        default: entry.date.formatted(.dateTime.month(.abbreviated).day())
+        default: shortDate(entry.date)
         }
+        return StoryListModel.RowDates(
+            timestamp: entry.timestamp,
+            readingMinutes: entry.readingMinutes,
+            age: age,
+            relativeAge: relativeDate(entry.date, now: now),
+            readingMinutesLabel: readingMinutes(entry.readingMinutes)
+        )
     }
+}
 
-    private var accessibilitySummary: String {
-        let age = entry.date.formatted(.relative(presentation: .numeric, unitsStyle: .wide))
+private struct StoryRowDisplay: Equatable, Sendable {
+    let id: String
+    let headline: String
+    let feedTitle: String
+    let feedUrl: String
+    let excerpt: String
+    let read: Bool
+    let starred: Bool
+    let age: String
+    let readingMinutes: Int
+    let accessibilitySummary: String
+    let icon: URL?
+    let selected: Bool
+
+    init(entry: Entry, dates: StoryListModel.RowDates, icon: URL?, selected: Bool) {
+        id = entry.id
+        headline = entry.headline
+        feedTitle = entry.feedTitle
+        feedUrl = entry.feedUrl
+        excerpt = entry.excerpt
+        read = entry.read
+        starred = entry.starred
+        age = dates.age
+        readingMinutes = entry.readingMinutes
         let state = entry.read ? "Read" : "Unread"
-        let time = Duration.seconds(entry.readingMinutes * 60).formatted(.units(allowed: [.minutes], width: .wide))
-        let summary = "\(entry.headline), \(entry.feedTitle), \(age), \(state), \(time) to read"
-        return entry.starred ? "\(summary), Starred" : summary
+        let summary = "\(entry.headline), \(entry.feedTitle), \(dates.relativeAge), \(state), \(dates.readingMinutesLabel) to read"
+        accessibilitySummary = entry.starred ? "\(summary), Starred" : summary
+        self.icon = icon
+        self.selected = selected
+    }
+}
+
+private struct StoryRow: View, Equatable {
+    @Environment(\.paperTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let display: StoryRowDisplay
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.display == rhs.display
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Circle()
-                .fill(theme.ink.opacity(entry.read ? 0 : 0.55))
-                .frame(width: 6, height: 6)
-                .padding(.top, 6)
+        PerformanceTrace.measure("StoryRow.body") {
+            HStack(alignment: .top, spacing: 8) {
+                Circle()
+                    .fill(theme.ink.opacity(display.read ? 0 : 0.55))
+                    .frame(width: 6, height: 6)
+                    .padding(.top, 6)
 
-            VStack(alignment: .leading, spacing: 2) {
-                metadata
-                Text(entry.headline)
-                    .font(.inter(15, entry.read ? .regular : .semibold, relativeTo: .headline))
-                    .foregroundStyle(entry.read && !selected ? theme.muted : theme.ink)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    metadata
+                    Text(display.headline)
+                        .font(.inter(15, display.read ? .regular : .semibold, relativeTo: .headline))
+                        .foregroundStyle(display.read && !display.selected ? theme.muted : theme.ink)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
 
-                if !entry.excerpt.isEmpty {
-                    Text(entry.excerpt)
-                        .font(.inter(13, relativeTo: .subheadline))
-                        .foregroundStyle(theme.muted)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    if !display.excerpt.isEmpty {
+                        Text(display.excerpt)
+                            .font(.inter(13, relativeTo: .subheadline))
+                            .foregroundStyle(theme.muted)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: display.read)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: display.starred)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(display.accessibilitySummary)
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: entry.read)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: entry.starred)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilitySummary)
     }
 
     private var metadata: some View {
@@ -892,16 +1027,16 @@ private struct StoryRow: View {
             AnyLayout(HStackLayout(spacing: 6))
         return layout {
             HStack(spacing: 5) {
-                FeedMark(title: entry.feedTitle, url: entry.feedUrl, icon: icon, maximumSize: 16)
-                Text(entry.feedTitle)
+                FeedMark(title: display.feedTitle, url: display.feedUrl, icon: display.icon, maximumSize: 16)
+                Text(display.feedTitle)
                     .font(.inter(11, .semibold, relativeTo: .caption))
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
             if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
             HStack(spacing: 7) {
-                Text(age)
-                Text("\(entry.readingMinutes) min")
-                if entry.starred { Image(systemName: "star.fill") }
+                Text(display.age)
+                Text("\(display.readingMinutes) min")
+                if display.starred { Image(systemName: "star.fill") }
             }
             .font(.inter(11, relativeTo: .caption))
             .layoutPriority(1)

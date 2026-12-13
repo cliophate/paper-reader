@@ -16,8 +16,12 @@ final class OfflineDatabase {
             case .text(let value):
                 return sqlite3_bind_text(statement, index, value, -1, transient)
             case .data(let value):
-                return value.withUnsafeBytes {
-                    sqlite3_bind_blob64(statement, index, $0.baseAddress, UInt64($0.count), transient)
+                return value.withUnsafeBytes { bytes in
+                    if let base = bytes.baseAddress {
+                        return sqlite3_bind_blob64(statement, index, base, UInt64(bytes.count), transient)
+                    }
+                    var empty: UInt8 = 0
+                    return sqlite3_bind_blob64(statement, index, &empty, 0, transient)
                 }
             }
         }
@@ -30,7 +34,9 @@ final class OfflineDatabase {
         func optionalInt(_ index: Int32) -> Int64? {
             sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : int(index)
         }
-        func text(_ index: Int32) -> String { String(cString: sqlite3_column_text(statement, index)) }
+        func text(_ index: Int32) -> String {
+            sqlite3_column_text(statement, index).map { String(cString: $0) } ?? ""
+        }
         func data(_ index: Int32) -> Data {
             guard let bytes = sqlite3_column_blob(statement, index) else { return Data() }
             return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, index)))
@@ -42,6 +48,23 @@ final class OfflineDatabase {
 
     struct StorageError: LocalizedError {
         var errorDescription: String? { "Paper couldn't read or save its offline library." }
+    }
+
+    final class Statement {
+        private let handle: OpaquePointer
+
+        fileprivate init(_ handle: OpaquePointer) { self.handle = handle }
+
+        deinit { sqlite3_finalize(handle) }
+
+        func run(_ values: [Value] = []) throws {
+            sqlite3_reset(handle)
+            sqlite3_clear_bindings(handle)
+            for (index, value) in values.enumerated() {
+                guard value.bind(to: handle, at: Int32(index + 1)) == SQLITE_OK else { throw StorageError() }
+            }
+            guard sqlite3_step(handle) == SQLITE_DONE else { throw StorageError() }
+        }
     }
 
     private let connection: OpaquePointer
@@ -56,7 +79,15 @@ final class OfflineDatabase {
         connection = handle
     }
 
-    deinit { sqlite3_close(connection) }
+    deinit { sqlite3_close_v2(connection) }
+
+    func prepare(_ sql: String) throws -> Statement {
+        var prepared: OpaquePointer?
+        guard sqlite3_prepare_v2(connection, sql, -1, &prepared, nil) == SQLITE_OK, let handle = prepared else {
+            throw StorageError()
+        }
+        return Statement(handle)
+    }
 
     func script(_ sql: String) throws {
         guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else { throw StorageError() }

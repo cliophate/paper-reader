@@ -169,19 +169,22 @@ extension OfflineStore {
                                     progress: @Sendable (OfflineProgress) async -> Void) async throws {
         var remaining = window.articleRequests
         var nextProgress = ContinuousClock.now
-        let feedIDs = try activeFeedIDs()
-        let missing = try missingSummaries(limit: remaining)
-        for start in stride(from: 0, to: missing.count, by: 3) {
-            let group = missing[start..<min(start + 3, missing.count)]
-            remaining -= group.count
-            let articles = try await Self.fetch(group, api: api)
-            try hydrate(articles, requested: group, feedIDs: feedIDs)
-            try saveArticles(articles.filter { !$0.summary.read || $0.summary.starred }, cap: articleCap)
-            nextProgress = try await reportProgress(after: nextProgress, publish: progress)
+        if remaining > 0 {
+            let feedIDs = try activeFeedIDs()
+            let missing = try missingSummaries(limit: remaining)
+            for start in stride(from: 0, to: missing.count, by: 3) {
+                let group = missing[start..<min(start + 3, missing.count)]
+                remaining -= group.count
+                let articles = try await Self.fetch(group, api: api)
+                try hydrate(articles, requested: group, feedIDs: feedIDs)
+                try saveArticles(articles.filter { !$0.summary.read || $0.summary.starred }, cap: articleCap)
+                nextProgress = try await reportProgress(after: nextProgress, publish: progress)
+            }
         }
 
         try boundWindow()
         try prune(cap: articleCap)
+        guard remaining > 0 else { return }
         let candidates = try downloadCandidates(cap: articleCap, limit: remaining, missingOnly: true)
         for start in stride(from: 0, to: candidates.count, by: 3) {
             let group = candidates[start..<min(start + 3, candidates.count)]
