@@ -403,10 +403,10 @@ final class HighlightStore {
             }
             timer?.cancel()
             var expired = false
-            let updated = await replay(using: api, expedite: expedite, retryEntry: retryEntry) {
+            let updated = await replay(using: api, expedite: expedite, retryEntry: retryEntry, onExpired: {
                 expired = true
                 onExpired()
-            }
+            })
             if expired { return }
             for entryId in updated {
                 guard !Task.isCancelled else { return }
