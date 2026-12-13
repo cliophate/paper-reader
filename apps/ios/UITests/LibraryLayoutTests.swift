@@ -12,6 +12,7 @@ final class LibraryLayoutTests: LibraryTestCase {
         XCTAssertTrue(app.buttons["reader-focus"].wait(for: \.label, toEqual: "Exit Focus", timeout: 15))
         checkArticleBar(in: app)
         attachScreenshot(in: app, name: "iPad mini Portrait Black article only")
+        verifyLongPressNextOffersPrevious(in: app)
     }
 
     @MainActor
@@ -139,9 +140,7 @@ final class LibraryLayoutTests: LibraryTestCase {
     }
 
     @MainActor
-    func testLongPressNextOffersPrevious() throws {
-        let app = try launchLibrary()
-        openHarbor(in: app)
+    private func verifyLongPressNextOffersPrevious(in app: XCUIApplication) {
         tapArticleButton("Next article", in: app)
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 30))
@@ -279,12 +278,16 @@ final class ReaderHighlightTests: LibraryTestCase {
     }
 }
 
-// XCTest schedules UI tests by class. Each worker starts with its own simulator and fixture session.
 class LibraryTestCase: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        executionTimeAllowance = 360
+        continueAfterFailure = false
+    }
+
     @MainActor
     fileprivate func launchLibrary(landscape: Bool = false, connect: Bool = false, harborRead: Bool = false,
-                               longList: Bool = false) throws -> XCUIApplication {
-        continueAfterFailure = false
+                                    longList: Bool = false) throws -> XCUIApplication {
         var entries = try fixture("entries")
         // The filter test returns to a previously read story after switching streams.
         if harborRead {

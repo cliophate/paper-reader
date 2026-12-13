@@ -73,5 +73,4 @@ schemes:
     test:
       targets:
         - PaperTests
-        - name: PaperUITests
-          parallelizable: true
+        - PaperUITests
