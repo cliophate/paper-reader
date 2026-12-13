@@ -38,10 +38,12 @@ struct ReaderWebView: UIViewRepresentable {
             configuration.userContentController.addUserScript(WKUserScript(source: """
                 (() => {
                     let timer;
-                    addEventListener("scroll", () => {
+                    function reportViewport() {
                         clearTimeout(timer);
                         timer = setTimeout(() => webkit.messageHandlers.readerHighlights.postMessage({kind: "scroll"}), 80);
-                    }, { passive: true });
+                    }
+                    addEventListener("scroll", reportViewport, { passive: true });
+                    addEventListener("resize", reportViewport);
                 })();
                 """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Coordinator.world))
         }

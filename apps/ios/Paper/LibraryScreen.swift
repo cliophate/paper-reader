@@ -62,17 +62,22 @@ struct LibraryScreen: View {
         let activeReadFilter = active == .starred ? $starredReadFilter : $readFilter
         let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines),
                                  readFilter: activeReadFilter.wrappedValue)
-        let split = splitView(active: active, filter: filter, readFilter: activeReadFilter, width: width)
-        let navigation = split.modifier(LibraryFeatureNavigation(
+        let columns = libraryColumns(active: active, filter: filter, readFilter: activeReadFilter, width: width)
+        let navigation = columns.modifier(LibraryFeatureNavigation(
             routes: features,
             onDestination: {
-                compactColumn = .content
-                restoreColumns()
+                if portrait, features.destination == nil {
+                    compactColumn = .sidebar
+                    columnVisibility = .all
+                } else {
+                    compactColumn = .content
+                    restoreColumns()
+                }
             },
             onReader: {
                 reader.showingAppearance = false
                 reader.share = nil
-                if features.reader != nil {
+                if !portrait, features.reader != nil {
                     restoreColumns()
                     compactColumn = .detail
                 }
@@ -149,6 +154,18 @@ struct LibraryScreen: View {
             Button("OK") { model.offline.dismissNotice() }
         } message: {
             Text(model.offline.notice ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func libraryColumns(active: Stream, filter: StoryFilter, readFilter: Binding<ReadFilter>,
+                                width: CGFloat) -> some View {
+        if portrait, features.destination != nil {
+            PortraitFeatureLibrary(routes: features, model: model, onExpired: onExpired) {
+                detailColumn(filter: filter, standaloneFeature: true)
+            }
+        } else {
+            splitView(active: active, filter: filter, readFilter: readFilter, width: width)
         }
     }
 
@@ -232,6 +249,8 @@ struct LibraryScreen: View {
 
     private var destination: Binding<Destination?> {
         Binding(get: { features.destination ?? stream.map(Destination.stream) }, set: { value in
+            // Removing the split view in portrait can clear its sidebar selection.
+            if value == nil, portrait, features.destination != nil { return }
             if case .stream(let selected) = value {
                 if features.destination != nil { features.destination = nil }
                 if stream != selected { stream = selected }
@@ -374,11 +393,14 @@ struct LibraryScreen: View {
         .listRowBackground(selected ? theme.selected : theme.panel)
     }
 
-    private func detailColumn(filter: StoryFilter) -> some View {
+    private func detailColumn(filter: StoryFilter, standaloneFeature: Bool = false) -> some View {
         ZStack {
             if features.destination != nil {
-                features.detail(model: model, presentation: $reader, focused: columnVisibility == .detailOnly,
-                                toggleFocus: toggleFocus, onExpired: onExpired, onUpdate: refresh)
+                features.detail(model: model, presentation: $reader,
+                                focused: standaloneFeature || columnVisibility == .detailOnly,
+                                toggleFocus: {
+                                    if standaloneFeature { features.reader = nil } else { toggleFocus() }
+                                }, onExpired: onExpired, onUpdate: refresh)
             } else if let entry = stories.selected {
                 ArticleReader(
                     presentation: $reader, entry: entry, api: model.api, offline: model.offline,

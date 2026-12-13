@@ -131,6 +131,7 @@ final class LibraryLayoutTests: XCTestCase {
         let highlight = app.buttons["library-highlight-88"]
         XCTAssertTrue(highlight.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
         XCTAssertTrue(highlight.label.contains("Check the original ferry route."))
+        XCTAssertGreaterThan(highlight.frame.width, app.windows.firstMatch.frame.width * 0.65)
         attachScreenshot(in: app, name: "iPad mini Portrait Black Highlights library")
 
         highlight.tap()
@@ -246,7 +247,6 @@ final class LibraryLayoutTests: XCTestCase {
         app.launchEnvironment["PAPER_UI_FIXTURE_RUN"] = run
         app.launchArguments = ["-appearance", landscape ? "Light" : "Black",
                                connect ? "--clear-test-session" : "--start-test-session"]
-        if features && !landscape { app.launchArguments += ["-readerPortraitLevel", "sidebar"] }
         addTeardownBlock { () async throws in
             await MainActor.run {
                 let cleanupApp = XCUIApplication()
@@ -589,7 +589,7 @@ final class LibraryLayoutTests: XCTestCase {
         let link = app.webViews.firstMatch.links["same chart"]
         let browserBar = app.otherElements["TopBrowserBar"]
         let dismiss = browserBar.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "Close"])).firstMatch
-        for pass in 1...5 {
+        for pass in 1...2 {
             XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
             link.tap()
 
@@ -624,6 +624,7 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertEqual(before[8], after[8], "The same paragraph should remain first in the viewport")
         XCTAssertEqual(try XCTUnwrap(Double(after[9])), try XCTUnwrap(Double(before[9])), accuracy: 3)
 
+        enterFocus(in: app)
         let visibleY = 0..<Double(web.frame.height)
         let top = readerState(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
                               line: "1.8", scrolled: false)

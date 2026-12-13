@@ -86,7 +86,6 @@ struct HighlightLibrary: View {
     @State private var snapshot: PreparedHighlights?
     @State private var results: SearchResults?
     @State private var feedTitles: [String: String] = [:]
-    @State private var listSelection: Int?
     @State private var search = ""
     @State private var loading = false
     @State private var issue: String?
@@ -105,7 +104,7 @@ struct HighlightLibrary: View {
 
     var body: some View {
         let groups = displayed?.groups ?? []
-        List(selection: $listSelection) {
+        List {
             if let issue {
                 Text(issue).font(.inter(13, relativeTo: .footnote))
                     .foregroundStyle(theme.muted)
@@ -131,7 +130,9 @@ struct HighlightLibrary: View {
             ForEach(groups) { group in
                 Section {
                     ForEach(group.highlights) { item in
-                        NavigationLink(value: item.id) {
+                        Button {
+                            open(group.id, item.id, item.anchor)
+                        } label: {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(item.anchor.quote.exact)
                                     .font(.literata(17, relativeTo: .body))
@@ -146,7 +147,7 @@ struct HighlightLibrary: View {
                             .padding(.vertical, 6)
                             .contentShape(Rectangle())
                         }
-                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(([item.anchor.quote.exact] + item.notes.map(\.note)).joined(separator: ", "))
                         .accessibilityHint("Opens \(group.title) at this passage")
                         .accessibilityAddTraits(selected == item.id ? [.isSelected] : [])
                         .accessibilityIdentifier("library-highlight-\(item.id)")
@@ -168,10 +169,6 @@ struct HighlightLibrary: View {
         .background(theme.bg.ignoresSafeArea())
         .navigationTitle("Highlights")
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search highlights and notes")
-        .onChange(of: listSelection) {
-            if let id = listSelection { select(id) }
-        }
-        .onChange(of: selected, initial: true) { listSelection = selected }
         .refreshable { await load(term: term) }
         .task(id: Refresh(query: term, active: scenePhase == .active, online: model.offline.isOnline)) {
             guard scenePhase == .active else { return }
@@ -185,16 +182,6 @@ struct HighlightLibrary: View {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
             await load(term: query)
-        }
-    }
-
-    private func select(_ id: Int) {
-        guard id != selected, let groups = displayed?.groups else { return }
-        for group in groups {
-            if let highlight = group.highlights.first(where: { $0.id == id }) {
-                open(group.id, highlight.id, highlight.anchor)
-                return
-            }
         }
     }
 

@@ -106,6 +106,33 @@ struct LibraryFeatureNavigation: ViewModifier {
     }
 }
 
+struct PortraitFeatureLibrary<Detail: View>: View {
+    @Environment(\.paperTheme) private var theme
+    let routes: LibraryFeatureRoutes
+    let model: LibraryModel
+    let onExpired: @MainActor () -> Void
+    @ViewBuilder let detail: () -> Detail
+
+    var body: some View {
+        let showReader = Binding<Bool>(
+            get: { routes.reader != nil },
+            set: { if !$0 { routes.reader = nil } }
+        )
+        NavigationStack {
+            routes.list(model: model, onExpired: onExpired)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Sources", systemImage: "sidebar.left") { routes.destination = nil }
+                            .accessibilityLabel("Back to sources")
+                    }
+                }
+                .navigationDestination(isPresented: showReader, destination: detail)
+        }
+        .environment(model.offline)
+        .background(theme.bg.ignoresSafeArea())
+    }
+}
+
 private struct LinkedArticleReader: View {
     @Binding var presentation: ReaderPresentation
     @State private var article: Article?
