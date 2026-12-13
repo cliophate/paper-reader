@@ -201,11 +201,19 @@ struct Entry: Codable, Identifiable, Equatable {
     var modifiedAtMs: Int64? = nil
     var labels: [Article.Label]? = nil
     var url: String? = nil
+    var thumbnailUrl: String? = nil
     var searchSnapshot: String? = nil
     var readingPosition: Double? = nil
     var lastReadAt: String? = nil
 
     var originalURL: URL? { url.flatMap { URL(string: $0, encodingInvalidCharacters: false)?.readerLink } }
+
+    var imageURL: URL? {
+        guard let value = thumbnailUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty,
+              let image = URL(string: value, relativeTo: originalURL)?.absoluteURL.readerLink,
+              image.scheme?.lowercased() == "https" else { return nil }
+        return image
+    }
 
     var headline: String { displayTitle.flatMap { $0.isEmpty ? nil : $0 } ?? title }
     var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }

@@ -76,6 +76,36 @@ final class HighlightTests: XCTestCase {
     }
 
     @MainActor
+    func testHighlightChipFollowsEditsAndUsesPassageOrder() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderHighlights", withExtension: "js"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        let tap, message;
+        const chip = { parentElement: {}, addEventListener(name, callback) { tap = callback; } };
+        const document = {
+            querySelector(selector) { return selector.includes("button") ? chip : { dataset: { passageBody: "feed" } }; },
+            addEventListener() {}
+        };
+        const window = { webkit: { messageHandlers: { readerHighlights: { postMessage(value) { message = value; } } } } };
+        globalThis.paperPassage = {
+            passageText() { return { text: "chart", range: position => position }; },
+            passageIndex: text => text, locatePassage: (index, body, anchor) => anchor
+        };
+        globalThis.CSS = { highlights: new Map() };
+        globalThis.Highlight = class { constructor(...ranges) { this.size = ranges.length; } };
+        const first = { id: "a", anchor: { start: 1 } }, last = { id: "b", anchor: { start: 3 } };
+        """)
+        context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        context.evaluateScript("paperHighlights.render([last, first]); tap({ isTrusted: false })")
+        XCTAssertTrue(context.evaluateScript("!message && !chip.parentElement.hidden")?.toBool() == true)
+        XCTAssertEqual(context.evaluateScript("chip.textContent")?.toString(), "2 highlights")
+        XCTAssertEqual(context.evaluateScript("tap({ isTrusted: true }); message.id")?.toString(), "a")
+        XCTAssertEqual(context.evaluateScript("paperHighlights.render([last]); chip.textContent")?.toString(), "1 highlight")
+        XCTAssertEqual(context.evaluateScript("paperHighlights.render([]); chip.parentElement.hidden")?.toBool(), true)
+        XCTAssertNil(context.exception?.toString())
+    }
+
+    @MainActor
     func testNativeScriptUsesWebQuoteContextAndLeavesTiesUnmarked() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderPassage", withExtension: "js"))
         let context = try XCTUnwrap(JSContext())

@@ -1,6 +1,32 @@
 (() => {
     const main = document.querySelector("main");
     const blocks = () => main.querySelectorAll("article :is(p, h1, h2, h3, h4, h5, h6, li, pre, figure, table)");
+    const lead = main.querySelector?.(":scope > .lead[data-src]");
+    let leadFailed = false;
+    function updateLead() {
+        if (!lead?.dataset?.src || leadFailed) return;
+        const body = main.querySelector(":scope > article");
+        const key = value => {
+            try {
+                const url = new URL(value, document.baseURI);
+                return url.host + url.pathname.replace(/-\d{2,4}x\d{2,4}(?=\.\w+$)/, "");
+            } catch { return ""; }
+        };
+        const target = key(lead.dataset.src);
+        const duplicate = [...body.querySelectorAll("img, picture source")].some(node => {
+            const sources = (node.getAttribute("srcset") || "").split(",").map(src => src.trim().split(/\s+/)[0]);
+            return [node.getAttribute("src"), ...sources].some(src => src && key(src) === target);
+        });
+        lead.hidden = duplicate;
+        if (!duplicate && lead.tagName === "IMG" && !lead.hasAttribute("src")) {
+            lead.addEventListener("error", () => {
+                leadFailed = true;
+                lead.hidden = true;
+            });
+            lead.src = lead.dataset.src;
+        }
+    }
+    updateLead();
     let revision = 0;
     const bridge = window.webkit.messageHandlers.readerHighlights;
     const saved = Math.max(0, Math.min(1, Number(main.dataset.position) || 0));
@@ -126,6 +152,7 @@
             const root = main.querySelector(":scope > article");
             getSelection()?.removeAllRanges();
             root.innerHTML = html;
+            updateLead();
             if (source) root.dataset.passageBody = source;
             else delete root.dataset.passageBody;
             main.querySelector("header .metadata").innerHTML = metadata;

@@ -75,12 +75,29 @@ enum ReaderTemplate {
     static func render(_ article: Article, style: Style, offline: Bool = false,
                        position: Double = 0, next: String? = nil) -> String {
         let chips = article.labels.map { "<li>\(escape($0.title))</li>" }.joined()
-        let labels = chips.isEmpty ? "" : "<ul class=\"labels\" aria-label=\"Article labels\">\(chips)</ul>"
+        let labels = """
+        <ul class="labels" aria-label="Article details">\(chips)<li hidden><button type="button" data-highlights></button></li></ul>
+        """
         let footer = next.map { "Next: \(escape($0))" } ?? ""
         return render(title: article.summary.headline, edition: article.summary.feedTitle,
                       metadata: metadata(article), labels: labels, body: body(article),
+                      lead: offline ? "" : leadImage(article.summary.imageURL),
                       baseURL: article.originalURL, source: passageSource(article), style: style,
                       offline: offline, position: position, footer: footer)
+    }
+
+    private static func leadImage(_ url: URL?) -> String {
+        guard let url else { return "" }
+        let source = escape(url.absoluteString)
+        #if DEBUG && targetEnvironment(simulator)
+        // The simulator supplies an inline illustration. Keep the fixture off the network
+        // without allowing data URLs or a new image origin in the reader policy.
+        if let chart = PaperAPI.simulatorFixtures?["lead:\(url.absoluteString)"] {
+            return #"<div class="lead" data-src="\#(source)" hidden>\#(chart)</div>"#
+        }
+        #endif
+        // The app script checks the parsed body before requesting the image.
+        return #"<img class="lead" data-src="\#(source)" alt="" hidden>"#
     }
 
     static func render(_ briefing: BriefingDocument, style: Style, offline: Bool) -> String {
@@ -90,7 +107,7 @@ enum ReaderTemplate {
     }
 
     private static func render(title: String, edition: String, metadata: String, labels: String,
-                               body: String, baseURL: URL?, source: String, style: Style,
+                               body: String, lead: String = "", baseURL: URL?, source: String, style: Style,
                                offline: Bool, position: Double, footer: String) -> String {
         let nonce = UUID().uuidString
         let base = baseURL.map { "<base href=\"\(escape($0.absoluteString))\">" } ?? ""
@@ -139,7 +156,14 @@ enum ReaderTemplate {
             .feed { margin: 0; }
             .metadata, .labels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
             .labels { list-style: none; padding: 0; margin-top: 12px; gap: 6px; }
-            .labels li { background: var(--soft); border: 1px solid var(--rule); border-radius: 1em; padding: 2px 9px; }
+            .labels:not(:has(> li:not([hidden]))) { display: none; }
+            .labels li:not(:has(button)), .labels button {
+              border: 1px solid var(--rule); border-radius: 1.5em; padding: 3px 10px;
+            }
+            .labels button { background: transparent; color: var(--ink); font: inherit; }
+            .labels button:active { background: var(--soft); }
+            main > .lead:not([hidden]) { display: block; width: 100%; height: auto; margin-bottom: 1em; border-radius: 8px; overflow: hidden; }
+            article img { border-radius: 8px; }
             article { color: var(--body-ink); }
             main > footer {
               margin-top: 2rem;
@@ -186,6 +210,7 @@ enum ReaderTemplate {
               <p class="metadata">\(metadata)</p>
               \(labels)
             </header>
+            \(lead)
             <article\(passageBody)>\(body)</article>
             <footer>\(footer)</footer>
           </main>
