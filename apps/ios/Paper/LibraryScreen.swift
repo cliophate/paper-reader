@@ -62,7 +62,99 @@ struct LibraryScreen: View {
         let activeReadFilter = active == .starred ? $starredReadFilter : $readFilter
         let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines),
                                  readFilter: activeReadFilter.wrappedValue)
-        let visibility = Binding(get: { columnVisibility }, set: { value in
+        let split = splitView(active: active, filter: filter, readFilter: activeReadFilter, width: width)
+        let navigation = split.modifier(LibraryFeatureNavigation(
+            routes: features,
+            onDestination: {
+                compactColumn = .content
+                restoreColumns()
+            },
+            onReader: {
+                reader.showingAppearance = false
+                reader.share = nil
+                if features.reader != nil {
+                    restoreColumns()
+                    compactColumn = .detail
+                }
+            }
+        ))
+        .onChange(of: stream) {
+            stories.search = ""
+            stories.searchPresented = false
+            stories.selection = nil
+            compactColumn = .content
+            if width < 900 { columnVisibility = .doubleColumn }
+        }
+        .onChange(of: stories.selection) { old, new in
+            guard features.destination == nil else { return }
+            reader.showingAppearance = false
+            reader.share = nil
+            if old == nil || new == nil { restoreColumns() }
+            if new != nil { compactColumn = .detail }
+        }
+        let lists = navigation.task(id: filter) {
+            await stories.reset(to: filter, api: model.api, offline: model.offline, onExpired: onExpired)
+        }
+        .task(id: model.offline.version) { await stories.reloadLocal(model.offline, filter: filter) }
+        .onChange(of: model.offline.hasLocalLists) { _, available in
+            if !available {
+                Task {
+                    await stories.reset(to: filter, api: model.api, offline: model.offline, onExpired: onExpired)
+                }
+            }
+        }
+        .onChange(of: model.offline.isOnline) { _, online in
+            if online {
+                Task { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
+            }
+            if online, !stories.loading, stories.showingLocal || stories.entries.isEmpty {
+                Task {
+                    await stories.load(api: model.api, offline: model.offline, filter: filter,
+                                       replacing: true, onExpired: onExpired)
+                }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { stories.didEnterBackground() }
+            if phase == .active, stories.shouldResetOnReturn() {
+                Task { await stories.reloadCurrent(api: model.api, offline: model.offline, onExpired: onExpired) }
+            }
+        }
+        let sync = lists.task(id: scenePhase) {
+            if scenePhase == .active { await refresh() }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await model.offline.syncWhileActive(api: model.api, onExpired: onExpired) }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active {
+                await model.highlights.syncWhileActive(api: model.api, onExpired: onExpired)
+            }
+        }
+        return sync.alert("Article update failed", isPresented: Binding<Bool>(
+            get: { stories.actionIssue != nil },
+            set: { if !$0 { stories.actionIssue = nil } }
+        )) {
+            Button("OK") { stories.actionIssue = nil }
+        } message: {
+            Text(stories.actionIssue ?? "")
+        }
+        .alert("Article sync", isPresented: Binding<Bool>(
+            get: { model.offline.notice != nil },
+            set: { if !$0 { model.offline.dismissNotice() } }
+        )) {
+            Button("OK") { model.offline.dismissNotice() }
+        } message: {
+            Text(model.offline.notice ?? "")
+        }
+    }
+
+    private func splitView(active: Stream, filter: StoryFilter, readFilter activeReadFilter: Binding<ReadFilter>,
+                           width: CGFloat) -> some View {
+        let visibility = Binding<NavigationSplitViewVisibility>(get: { columnVisibility }, set: { value in
             // During restoration the split view can report an empty detail
             // column as fullscreen. Preserve the user's saved layout.
             if value == .detailOnly, !hasSelection { return }
@@ -94,91 +186,6 @@ struct LibraryScreen: View {
         .navigationSplitViewStyle(.balanced)
         .environment(model.offline)
         .background(theme.bg.ignoresSafeArea())
-        .onChange(of: features.destination) {
-            compactColumn = .content
-            restoreColumns()
-        }
-        .onChange(of: features.reader?.id) {
-            guard features.destination != nil else { return }
-            reader.showingAppearance = false
-            reader.share = nil
-            if features.reader != nil {
-                restoreColumns()
-                compactColumn = .detail
-            }
-        }
-        .onChange(of: stream) {
-            stories.search = ""
-            stories.searchPresented = false
-            stories.selection = nil
-            compactColumn = .content
-            if width < 900 { columnVisibility = .doubleColumn }
-        }
-        .onChange(of: stories.selection) { old, new in
-            guard features.destination == nil else { return }
-            reader.showingAppearance = false
-            reader.share = nil
-            if old == nil || new == nil { restoreColumns() }
-            if new != nil { compactColumn = .detail }
-        }
-        .task(id: filter) {
-            await stories.reset(to: filter, api: model.api, offline: model.offline, onExpired: onExpired)
-        }
-        .task(id: model.offline.version) { await stories.reloadLocal(model.offline, filter: filter) }
-        .onChange(of: model.offline.hasLocalLists) { _, available in
-            if !available {
-                Task {
-                    await stories.reset(to: filter, api: model.api, offline: model.offline, onExpired: onExpired)
-                }
-            }
-        }
-        .onChange(of: model.offline.isOnline) { _, online in
-            if online {
-                Task { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
-            }
-            if online, !stories.loading, stories.showingLocal || stories.entries.isEmpty {
-                Task {
-                    await stories.load(api: model.api, offline: model.offline, filter: filter,
-                                       replacing: true, onExpired: onExpired)
-                }
-            }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background { stories.didEnterBackground() }
-            if phase == .active, stories.shouldResetOnReturn() {
-                Task { await stories.reloadCurrent(api: model.api, offline: model.offline, onExpired: onExpired) }
-            }
-        }
-        .task(id: scenePhase) {
-            if scenePhase == .active { await refresh() }
-        }
-        .task(id: scenePhase) {
-            if scenePhase == .active { await model.offline.syncWhileActive(api: model.api, onExpired: onExpired) }
-        }
-        .task(id: scenePhase) {
-            if scenePhase == .active { await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired) }
-        }
-        .task(id: scenePhase) {
-            if scenePhase == .active {
-                await model.highlights.syncWhileActive(api: model.api, onExpired: onExpired)
-            }
-        }
-        .alert("Article update failed", isPresented: Binding(
-            get: { stories.actionIssue != nil },
-            set: { if !$0 { stories.actionIssue = nil } }
-        )) {
-            Button("OK") { stories.actionIssue = nil }
-        } message: {
-            Text(stories.actionIssue ?? "")
-        }
-        .alert("Article sync", isPresented: Binding(
-            get: { model.offline.notice != nil },
-            set: { if !$0 { model.offline.dismissNotice() } }
-        )) {
-            Button("OK") { model.offline.dismissNotice() }
-        } message: {
-            Text(model.offline.notice ?? "")
-        }
     }
 
     private func storyColumn(active: Stream, filter: StoryFilter, readFilter activeReadFilter: Binding<ReadFilter>,

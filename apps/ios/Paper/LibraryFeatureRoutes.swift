@@ -92,6 +92,20 @@ final class LibraryFeatureRoutes {
     }
 }
 
+struct LibraryFeatureNavigation: ViewModifier {
+    let routes: LibraryFeatureRoutes
+    let onDestination: @MainActor () -> Void
+    let onReader: @MainActor () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: routes.destination) { onDestination() }
+            .onChange(of: routes.reader?.id) {
+                if routes.destination != nil { onReader() }
+            }
+    }
+}
+
 private struct LinkedArticleReader: View {
     @Binding var presentation: ReaderPresentation
     @State private var article: Article?
