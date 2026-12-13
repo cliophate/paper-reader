@@ -504,12 +504,12 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     }
 
     @concurrent
-    func annotations(_ entryId: String) async throws -> [Annotation] {
+    func annotations(_ entryId: String) async throws -> [LibraryAnnotation] {
         struct Page: Decodable {
-            let items: [Annotation]
+            let items: [LibraryAnnotation]
             let next: Int?
         }
-        var items: [Annotation] = []
+        var items: [LibraryAnnotation] = []
         var before: Int?
         repeat {
             var query = [URLQueryItem(name: "entryId", value: entryId)]
@@ -531,6 +531,37 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         let receipt: HighlightReceipt = try decode(data)
         guard receipt.id > 0 else { throw PaperError.invalidResponse }
         return receipt
+    }
+
+    func createNote(entryId: String, parentId: Int, note: String, clientId: UUID) async throws -> HighlightReceipt {
+        struct Body: Encodable {
+            let entryId: String
+            let parentId: Int
+            let note: String
+            let clientId: UUID
+        }
+        let receipt: HighlightReceipt = try await post("/api/annotations", body: Body(
+            entryId: entryId, parentId: parentId, note: note, clientId: clientId
+        ))
+        guard receipt.id > 0 else { throw PaperError.invalidResponse }
+        return receipt
+    }
+
+    func editNote(entryId: String, id: Int, revision: Int, note: String) async throws {
+        struct Body: Encodable {
+            let revision: Int
+            let note: String
+        }
+        do {
+            _ = try await request("/api/annotations/\(id)", method: "PATCH",
+                                  body: JSONEncoder().encode(Body(revision: revision, note: note)))
+        } catch let PaperError.server(409, message) {
+            // A lost response looks like a conflict. Only acknowledge the exact edit.
+            let rows = try await annotations(entryId)
+            guard rows.contains(where: { $0.id == id && $0.revision == revision + 1 && $0.note == note }) else {
+                throw PaperError.server(409, message)
+            }
+        }
     }
 
     func deleteHighlight(id: Int, revision: Int) async throws {
@@ -829,14 +860,42 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         return data
     }
 
+    @concurrent
+    func discussionEvents(entryId: String, receive: @MainActor @Sendable (Discussion.Event) -> Void) async throws {
+        #if DEBUG && targetEnvironment(simulator)
+        if Self.simulatorFixtures != nil { return }
+        #endif
+        let url = try server.endpoint("/api/discussion/events", query: [.init(name: "entryId", value: entryId)])
+        var request = URLRequest(url: url)
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let (bytes, raw) = try await Self.eventSession.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let response = raw as? HTTPURLResponse else { throw PaperError.invalidResponse }
+        if response.statusCode == 401 { throw PaperError.expiredSignIn }
+        guard response.statusCode == 200, response.mimeType == "text/event-stream" else { throw PaperError.invalidResponse }
+        // Paper emits one JSON data line per event. Comment lines are keepalives.
+        var delta = false
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            if line == "event: delta" { delta = true }
+            guard line.hasPrefix("data: ") else { continue }
+            let event = try Discussion.Event(data: Data(line.dropFirst(6).utf8), isDelta: delta)
+            await receive(event)
+            delta = false
+        }
+        throw PaperError.unreachable
+    }
+
+    private static let eventSession = makeSession(resourceTimeout: 3600)
     private static let session = makeSession()
     private static let iconSession = makeSession(allowStoredCredentials: false)
 
-    private static func makeSession(allowStoredCredentials: Bool = true) -> URLSession {
+    private static func makeSession(allowStoredCredentials: Bool = true, resourceTimeout: TimeInterval = 60) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.timeoutIntervalForRequest = 25
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForResource = resourceTimeout
         if !allowStoredCredentials { config.urlCredentialStorage = nil }
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil

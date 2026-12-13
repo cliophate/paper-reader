@@ -106,6 +106,29 @@ final class HighlightTests: XCTestCase {
     }
 
     @MainActor
+    func testPencilSnapsForwardAndReverseStrokesToWholeWords() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderHighlights", withExtension: "js"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        globalThis.paperPassage = {};
+        const window = { webkit: { messageHandlers: {} } };
+        const document = { querySelector: () => ({}), addEventListener() {} };
+        """)
+        context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        let result = context.evaluateScript("""
+        (() => {
+            const text = "🪶 Red, blue bird. Café!";
+            const snap = paperHighlights.snapWords;
+            const extract = (a,b) => { const r = snap(text,a,b); return text.slice(r.start,r.end); };
+            return extract(4,10) === "Red, blue" && extract(14,9) === "blue bird" &&
+                extract(20,21) === "Café" && snap(text,6,8) === null && snap(text,2,2) === null;
+        })()
+        """)
+        XCTAssertNil(context.exception?.toString())
+        XCTAssertEqual(result?.toBool(), true)
+    }
+
+    @MainActor
     func testNativeScriptUsesWebQuoteContextAndLeavesTiesUnmarked() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderPassage", withExtension: "js"))
         let context = try XCTUnwrap(JSContext())
@@ -264,6 +287,60 @@ final class HighlightTests: XCTestCase {
         XCTAssertEqual(deferred.highlights(for: "fixture"), [saved])
     }
 
+    @MainActor
+    func testQueuedNoteAndEditsFollowReceiptsAcrossRetryAndRelaunch() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let file = directory.appending(path: "notes.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = TestHighlightTransport()
+        let start = HighlightStore(file: file)
+        let client = UUID()
+        XCTAssertTrue(start.add(anchor, to: "fixture", clientId: client))
+        let parent = try XCTUnwrap(start.target(client.uuidString, in: "fixture"))
+        XCTAssertFalse(start.saveNote("   ", target: parent, editing: nil))
+        XCTAssertTrue(start.saveNote("One", target: parent, editing: nil))
+        let noted = try XCTUnwrap(start.target(client.uuidString, in: "fixture"))
+        XCTAssertTrue(start.saveNote("Two", target: noted, editing: try XCTUnwrap(noted.notes.first)))
+        let now = Date.now
+        await start.replay(using: transport, now: { now })
+        let restored = HighlightStore(file: file)
+        let saved = try XCTUnwrap(restored.target("42", in: "fixture"))
+        XCTAssertEqual(saved.anchor, anchor)
+        XCTAssertEqual(saved.notes.map(\.note), ["Two"])
+        XCTAssertTrue(restored.hasNotes(highlight: "42", in: "fixture"))
+        await restored.replay(using: transport, now: { now })
+        let before = await transport.notes
+        XCTAssertEqual(before.count, 1)
+        await restored.replay(using: transport, expedite: true)
+        XCTAssertFalse(restored.hasPending)
+        let notes = await transport.notes
+        XCTAssertEqual(notes.count, 2)
+        XCTAssertEqual(notes.first, notes.last)
+        XCTAssertTrue(notes[0].hasPrefix("42:One:"))
+        let revisions = await transport.edits
+        XCTAssertEqual(revisions, ["75:1:Two"])
+        XCTAssertEqual(restored.rows(for: "fixture").first?.note, "Two")
+        XCTAssertTrue(restored.remove("42", from: "fixture"))
+        await restored.replay(using: transport)
+        let deletes = await transport.deletes
+        XCTAssertEqual(deletes, ["42:3"], "Adding and editing a note each bump the parent revision")
+    }
+
+    @MainActor
+    func testPencilUndoUsesAcknowledgedID() async {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = HighlightStore(file: directory.appending(path: "queue.json"))
+        let transport = TestHighlightTransport()
+        let id = UUID()
+        store.add(anchor, to: "fixture", clientId: id)
+        await store.replay(using: transport)
+        XCTAssertTrue(store.remove(id.uuidString, from: "fixture"))
+        await store.replay(using: transport)
+        let deletes = await transport.deletes
+        XCTAssertEqual(deletes, ["42:1"])
+    }
+
     private var anchor: PassageAnchor {
         PassageAnchor(body: .feed, quote: .init(exact: "bird", prefix: "Blue ", suffix: "."),
                       position: .init(start: 5, end: 9))
@@ -288,6 +365,19 @@ private actor TestHighlightTransport: HighlightTransport {
             throw createError
         }
         return HighlightReceipt(id: 42)
+    }
+
+    private(set) var notes: [String] = []
+    private(set) var edits: [String] = []
+
+    func createNote(entryId: String, parentId: Int, note: String, clientId: UUID) async throws -> HighlightReceipt {
+        notes.append("\(parentId):\(note):\(clientId)")
+        if notes.count == 1 { throw PaperError.unreachable }
+        return HighlightReceipt(id: 75)
+    }
+
+    func editNote(entryId: String, id: Int, revision: Int, note: String) async throws {
+        edits.append("\(id):\(revision):\(note)")
     }
 
     func deleteHighlight(id: Int, revision: Int) async throws {

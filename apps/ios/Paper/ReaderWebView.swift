@@ -1,7 +1,28 @@
 import SwiftUI
 import WebKit
 
+enum PassageAction: Sendable {
+    case highlight, pencil, kirby, discuss
+
+    var title: String {
+        switch self {
+        case .highlight, .pencil: "Highlight"
+        case .kirby: "Create Kirby note"
+        case .discuss: "Discuss"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .highlight, .pencil: "highlighter"
+        case .kirby: "square.and.pencil"
+        case .discuss: "bubble.left.and.bubble.right"
+        }
+    }
+}
+
 struct ReaderWebView: UIViewRepresentable {
+    @AppStorage("pencilHighlights") private var pencilHighlights = true
     @Environment(\.paperTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
@@ -19,7 +40,9 @@ struct ReaderWebView: UIViewRepresentable {
     let onPull: (ReaderPull) -> Void
     let advance: () -> Void
     let highlights: [ReaderHighlight]
-    let addHighlight: (PassageAnchor) -> Void
+    let services: ReaderServices
+    let passageAction: (PassageAction, PassageAnchor) -> Void
+    let editNote: (String) -> Void
     let removeHighlight: (String) -> Void
     let highlightError: (String) -> Void
     let onTestState: (String) -> Void
@@ -57,10 +80,17 @@ struct ReaderWebView: UIViewRepresentable {
             context.coordinator.pull.attach(to: view)
             view.navigationDelegate = context.coordinator
             view.uiDelegate = context.coordinator
-            view.highlightSelection = { [weak view, weak coordinator = context.coordinator] in
+            view.highlightSelection = { [weak view, weak coordinator = context.coordinator] action in
                 guard let view else { return }
-                coordinator?.highlightSelection(in: view)
+                coordinator?.highlightSelection(in: view, action: action)
             }
+            let pencil = PencilStroke(target: context.coordinator, action: #selector(Coordinator.stroke(_:)))
+            pencil.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+            pencil.requiresExclusiveTouchType = true
+            pencil.viewport = view
+            view.scrollView.addGestureRecognizer(pencil)
+            view.scrollView.panGestureRecognizer.require(toFail: pencil)
+            context.coordinator.pencil = pencil
             let highlightMenu = UIEditMenuInteraction(delegate: context.coordinator)
             view.addInteraction(highlightMenu)
             context.coordinator.highlightMenu = highlightMenu
@@ -95,7 +125,11 @@ struct ReaderWebView: UIViewRepresentable {
         coordinator.pull.enabled = selected && next != nil
         coordinator.openLink = openLink
         coordinator.onError = onError
-        coordinator.addHighlight = addHighlight
+        coordinator.pencil?.isEnabled = selected && pencilHighlights
+        coordinator.services = services
+        (view as? SelectionWebView)?.services = services
+        coordinator.passageAction = passageAction
+        coordinator.editNote = editNote
         coordinator.removeHighlight = removeHighlight
         coordinator.highlightError = highlightError
         coordinator.onTestState = onTestState
@@ -125,7 +159,10 @@ struct ReaderWebView: UIViewRepresentable {
     }
 
     private final class SelectionWebView: WKWebView {
-        var highlightSelection: (() -> Void)?
+        var highlightSelection: ((PassageAction) -> Void)?
+        var services = ReaderServices() {
+            didSet { if oldValue != services { UIMenuSystem.context.setNeedsRebuild() } }
+        }
         var hasPassageSelection = false {
             didSet {
                 if oldValue != hasPassageSelection { UIMenuSystem.context.setNeedsRebuild() }
@@ -135,10 +172,12 @@ struct ReaderWebView: UIViewRepresentable {
         override func buildMenu(with builder: any UIMenuBuilder) {
             super.buildMenu(with: builder)
             guard builder.system == .context, hasPassageSelection else { return }
-            let highlight = UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) { [weak self] _ in
-                self?.highlightSelection?()
+            let actions = ([PassageAction.highlight] + services.actions).map { action in
+                UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { [weak self] _ in
+                    self?.highlightSelection?(action)
+                }
             }
-            let menu = UIMenu(title: "", options: .displayInline, children: [highlight])
+            let menu = UIMenu(title: "", options: .displayInline, children: actions)
             builder.insertChild(menu, atStartOfMenu: .root)
         }
 
@@ -150,7 +189,7 @@ struct ReaderWebView: UIViewRepresentable {
         }
 
         @objc private func highlightFromKeyboard() {
-            highlightSelection?()
+            highlightSelection?(.highlight)
         }
     }
 
@@ -190,7 +229,10 @@ struct ReaderWebView: UIViewRepresentable {
 
         private let decoder = JSONDecoder()
         var highlights: [ReaderHighlight] = []
-        var addHighlight: ((PassageAnchor) -> Void)?
+        weak var pencil: PencilStroke?
+        var services = ReaderServices()
+        var passageAction: ((PassageAction, PassageAnchor) -> Void)?
+        var editNote: ((String) -> Void)?
         var removeHighlight: ((String) -> Void)?
         var highlightError: ((String) -> Void)?
         var onTestState: ((String) -> Void)?
@@ -271,7 +313,9 @@ struct ReaderWebView: UIViewRepresentable {
             finished = false
             openLink = nil
             onError = nil
-            addHighlight = nil
+            if let pencil { view.scrollView.removeGestureRecognizer(pencil) }
+            passageAction = nil
+            editNote = nil
             removeHighlight = nil
             highlightError = nil
             onTestState = nil
@@ -492,13 +536,42 @@ struct ReaderWebView: UIViewRepresentable {
             }
         }
 
-        func highlightSelection(in view: WKWebView) {
-            guard finished, let url = documentURL else { return }
+        private var lastPreview: TimeInterval = 0
+
+        @objc func stroke(_ stroke: PencilStroke) {
+            guard let view = stroke.viewport as? WKWebView, finished, let url = documentURL else { return }
+            let allowed = !pull.hasSelection && !pull.showingEditMenu
+            if stroke.state == .ended && allowed {
+                highlightSelection(in: view, action: .pencil, stroke: stroke)
+                return
+            }
+            // Preview the DOM range only. Build the text projection once, on lift.
+            let drawing = allowed && (stroke.state == .began || stroke.state == .changed)
+            let now = ProcessInfo.processInfo.systemUptime
+            if drawing && stroke.state == .changed && now - lastPreview < 1.0 / 30 { return }
+            lastPreview = now
             view.callAsyncJavaScript(
-                "return location.href === page ? paperHighlights.takeSelection() : null;",
-                arguments: ["page": url.absoluteString], in: nil, in: Self.world
+                "if (location.href === page) paperHighlights.preview(drawing ? start : null, end);",
+                arguments: ["page": url.absoluteString, "drawing": drawing,
+                            "start": [stroke.start.x, stroke.start.y], "end": [stroke.end.x, stroke.end.y]],
+                in: nil, in: Self.world, completionHandler: nil
+            )
+        }
+
+        func highlightSelection(in view: WKWebView, action: PassageAction, stroke: PencilStroke? = nil) {
+            guard finished, let url = documentURL else { return }
+            let update = bodyUpdate
+            var arguments: [String: Any] = ["page": url.absoluteString]
+            if let stroke {
+                arguments["start"] = [stroke.start.x, stroke.start.y]
+                arguments["end"] = [stroke.end.x, stroke.end.y]
+            }
+            let script = stroke == nil ? "paperHighlights.takeSelection()" : "paperHighlights.pencil(start, end)"
+            view.callAsyncJavaScript(
+                "return location.href === page ? " + script + " : null;",
+                arguments: arguments, in: nil, in: Self.world
             ) { [weak self] result in
-                guard let self, self.documentURL == url else { return }
+                guard let self, self.documentURL == url, self.bodyUpdate == update else { return }
                 switch result {
                 case let .success(value as String):
                     guard let anchor = try? self.decoder.decode(PassageAnchor.self, from: Data(value.utf8)),
@@ -506,9 +579,9 @@ struct ReaderWebView: UIViewRepresentable {
                         self.highlightError?("Select a passage of up to 32,000 characters.")
                         return
                     }
-                    self.addHighlight?(anchor)
+                    self.passageAction?(action, anchor)
                 default:
-                    self.highlightError?("Select some article text to highlight.")
+                    if action != .pencil { self.highlightError?("Select some article text to highlight.") }
                 }
             }
         }
@@ -541,6 +614,9 @@ struct ReaderWebView: UIViewRepresentable {
                 }
                 pendingPassage = highlight.anchor
                 paintHighlights(in: view)
+            case "note":
+                guard let id = body["id"] as? String, highlights.contains(where: { $0.id == id && $0.hasNotes }) else { return }
+                editNote?(id)
             case "tap":
                 guard let id = body["id"] as? String, highlights.contains(where: { $0.id == id }),
                       let x = body["x"] as? Double, x.isFinite,
@@ -577,7 +653,15 @@ struct ReaderWebView: UIViewRepresentable {
             let remove = UIAction(title: "Remove", image: UIImage(systemName: "trash"), attributes: .destructive) {
                 [weak self] _ in self?.removeHighlight?(tappedHighlight)
             }
-            return UIMenu(children: [copy, remove])
+            let note = UIAction(title: item.hasNotes ? "Edit note" : "Add note", image: UIImage(systemName: "note.text")) {
+                [weak self] _ in self?.editNote?(tappedHighlight)
+            }
+            let online = services.actions.map { action in
+                UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { [weak self] _ in
+                    self?.passageAction?(action, item.anchor)
+                }
+            }
+            return UIMenu(children: [note, copy] + online + [remove])
         }
 
         #if DEBUG && targetEnvironment(simulator)

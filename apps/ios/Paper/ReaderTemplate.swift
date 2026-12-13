@@ -173,7 +173,15 @@ enum ReaderTemplate {
               color: var(--muted);
             }
             main > footer:empty { display: none; }
-            ::highlight(paper-passages) {
+            body > button.paper-note {
+              position: absolute; width: 20px; height: 24px; padding: 0; border: 0;
+              background: transparent; -webkit-user-select: none;
+            }
+            body > button.paper-note::after {
+              content: ""; display: block; width: 9px; height: 9px; margin: auto;
+              border-radius: 50% 50% 50% 0; background: var(--accent);
+            }
+            ::highlight(paper-passages), ::highlight(paper-pencil) {
               background-color: var(--highlight-fill);
               color: var(--highlight-ink);
             }

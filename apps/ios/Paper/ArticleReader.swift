@@ -40,10 +40,17 @@ struct ArticleReader: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("readerTextSize") private var textSize = 19
     @State private var highlightingIssue: String?
+    @State private var editor: NoteTarget?
+    @State private var export: AnnotationExport.Request?
+    @State private var discussion: DiscussionTarget?
+    @State private var services = ReaderServices()
+    @State private var kirbyStatus: String?
+    @State private var kirbyURL: URL?
+    @State private var kirbyRequest: UUID?
     @State private var removeWithNotes: String?
     @State private var confirmingCancel = false
     @State private var readerTestState = ""
-    @State private var removedHighlight: RemovedHighlight?
+    @State private var highlightUndo: HighlightUndo?
     @Binding var presentation: ReaderPresentation
     @State private var article: Article?
     @State private var buffer = ReaderBuffer()
@@ -94,6 +101,17 @@ struct ArticleReader: View {
             reader
             articleBar
         }
+        .sheet(item: $editor) { NoteEditor(target: $0, store: highlights) }
+        .sheet(item: $export) { HighlightShareSheet(request: $0, api: api, onExpired: onExpired) }
+        .sheet(item: $discussion) { DiscussionSheet(target: $0, api: api, onExpired: onExpired) }
+        .task(id: offline.isOnline && scenePhase == .active) {
+            guard offline.isOnline, scenePhase == .active else { services = ReaderServices(); return }
+            do {
+                let configured = try await api.readerServices()
+                if !Task.isCancelled { services = configured }
+            } catch PaperError.expiredSignIn { onExpired() }
+            catch { if !Task.isCancelled { services = ReaderServices() } }
+        }
     }
 
     private var reader: some View {
@@ -119,7 +137,9 @@ struct ArticleReader: View {
                     },
                     advance: { if stories.selection == article.summary.id { move(by: 1, pull: true) } },
                     highlights: highlights.highlights(for: article.summary.id),
-                    addHighlight: addHighlight, removeHighlight: requestRemoval,
+                    services: offline.isOnline ? services : ReaderServices(),
+                    passageAction: perform, editNote: { editor = highlights.target($0, in: entry.id) },
+                    removeHighlight: requestRemoval,
                     highlightError: { highlightingIssue = $0 },
                     onTestState: { if readerTestState != $0 { readerTestState = $0 } },
                     openLink: { link = BrowserLink(url: $0) },
@@ -165,7 +185,7 @@ struct ArticleReader: View {
                 .ignoresSafeArea()
         }
         .overlay(alignment: .bottom) {
-            if let removedHighlight { undoToast(removedHighlight) }
+            if let highlightUndo { undoToast(highlightUndo) }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let fullTextIssue {
@@ -178,6 +198,17 @@ struct ArticleReader: View {
                         .labelStyle(.iconOnly)
                 }
                 .font(.inter(13))
+                .padding(12)
+                .background(theme.panel)
+            }
+            if let kirbyStatus {
+                HStack {
+                    Text(kirbyStatus)
+                    Spacer()
+                    if let kirbyURL { Link("Open Kirby", destination: kirbyURL) }
+                    Button("Dismiss", systemImage: "xmark") { self.kirbyStatus = nil }.labelStyle(.iconOnly)
+                }
+                .font(.inter(14))
                 .padding(12)
                 .background(theme.panel)
             }
@@ -227,11 +258,17 @@ struct ArticleReader: View {
             Button("Keep change", role: .cancel) {}
         }
         .onChange(of: entry.id) {
+            editor = nil
+            export = nil
+            discussion = nil
+            kirbyRequest = nil
+            kirbyStatus = nil
+            kirbyURL = nil
             extraction = nil
             fullTextIssue = nil
             showingFeed = false
             link = nil
-            removedHighlight = nil
+            highlightUndo = nil
             removeWithNotes = nil
             highlightingIssue = nil
             confirmingCancel = false
@@ -392,6 +429,11 @@ struct ArticleReader: View {
     private var moreMenu: some View {
         Menu("More", systemImage: "ellipsis") {
             safariButton
+            Button("Export highlights", systemImage: "square.and.arrow.up") {
+                export = .init(articleID: entry.id, cached: .init(items: highlights.rows(for: entry.id), parents: [:], next: nil),
+                               online: false, changes: .init(edits: []))
+            }
+            .disabled(highlights.rows(for: entry.id).isEmpty)
             Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
                 .keyboardShortcut(shortcut("k"))
                 .disabled(!stories.hasPrevious)
@@ -458,9 +500,39 @@ struct ArticleReader: View {
         .background(theme.panel)
     }
 
-    private func addHighlight(_ anchor: PassageAnchor) {
-        guard article?.summary.id == entry.id, stories.selection == entry.id else { return }
-        if highlights.add(anchor, to: entry.id) { Diagnostics.record(.highlightCreated) }
+    private func perform(_ action: PassageAction, anchor: PassageAnchor) {
+        guard let article = displayedArticle, article.summary.id == entry.id, stories.selection == entry.id else { return }
+        switch action {
+        case .highlight, .pencil:
+            let client = UUID()
+            guard highlights.add(anchor, to: entry.id, article: article, clientId: client) else { return }
+            Diagnostics.record(action == .pencil ? .highlightCreatedPencil : .highlightCreated)
+            if action == .pencil {
+                highlightUndo = HighlightUndo(highlightID: client.uuidString, anchor: anchor, added: true)
+            }
+        case .discuss:
+            guard offline.isOnline, services.discussionConfigured == true else { return }
+            discussion = DiscussionTarget(entryId: entry.id, fullText: article.fullText, quote: anchor.quote.exact)
+        case .kirby:
+            guard offline.isOnline, services.kirbyConfigured == true, kirbyRequest == nil else { return }
+            let request = UUID()
+            kirbyRequest = request
+            kirbyStatus = "Creating Kirby draft"
+            kirbyURL = nil
+            Task {
+                defer { if kirbyRequest == request { kirbyRequest = nil } }
+                do {
+                    let url = try await api.createKirbyNote(title: article.summary.title, sourceUrl: article.url,
+                                                          quote: anchor.quote.exact)
+                    guard kirbyRequest == request else { return }
+                    kirbyURL = url
+                    kirbyStatus = "Kirby note draft created"
+                } catch PaperError.expiredSignIn { onExpired() }
+                catch {
+                    if kirbyRequest == request { kirbyStatus = "Couldn't create Kirby note. " + error.localizedDescription }
+                }
+            }
+        }
     }
 
     private func requestRemoval(_ id: String) {
@@ -474,16 +546,19 @@ struct ArticleReader: View {
         guard highlights.remove(id, from: entry.id) else { return }
         Diagnostics.record(.highlightRemoved)
         if offerUndo, let anchor {
-            removedHighlight = RemovedHighlight(highlightID: id, anchor: anchor)
+            highlightUndo = HighlightUndo(highlightID: id, anchor: anchor)
         }
     }
 
-    private func undoToast(_ removal: RemovedHighlight) -> some View {
+    private func undoToast(_ removal: HighlightUndo) -> some View {
         HStack(spacing: 12) {
-            Text("Highlight removed")
+            Text(removal.added ? "Highlighted" : "Highlight removed")
             Button {
-                if highlights.undoRemoval(removal.highlightID, anchor: removal.anchor, in: entry.id) {
-                    removedHighlight = nil
+                if removal.added {
+                    requestRemoval(removal.highlightID)
+                    highlightUndo = nil
+                } else if highlights.undoRemoval(removal.highlightID, anchor: removal.anchor, in: entry.id) {
+                    highlightUndo = nil
                 }
             } label: {
                 Text("Undo")
@@ -501,7 +576,7 @@ struct ArticleReader: View {
         .task(id: removal.id) {
             do { try await Task.sleep(for: .seconds(15)) }
             catch { return }
-            if removedHighlight?.id == removal.id { removedHighlight = nil }
+            if highlightUndo?.id == removal.id { highlightUndo = nil }
         }
     }
 
@@ -562,10 +637,11 @@ struct ArticleReader: View {
     }
 }
 
-private struct RemovedHighlight: Identifiable {
+private struct HighlightUndo: Identifiable {
     let id = UUID()
     let highlightID: String
     let anchor: PassageAnchor
+    var added = false
 }
 
 struct BrowserLink: Identifiable {
@@ -575,9 +651,12 @@ struct BrowserLink: Identifiable {
 
 struct ActivitySheet: UIViewControllerRepresentable {
     let url: URL
+    var text: String? = nil
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        var items: [Any] = [url]
+        if let text { items.append(text) }
+        return UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

@@ -35,6 +35,7 @@ struct PaperApp: App {
 }
 
 private struct PaperRoot: View {
+    @AppStorage("pencilHighlights") private var pencilHighlights = true
     @AppStorage("appearance") private var appearance: Appearance = .system
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -95,6 +96,8 @@ private struct PaperRoot: View {
                         ForEach(Appearance.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .listRowBackground(theme.panel)
+                    Toggle("Pencil highlights text", isOn: $pencilHighlights)
+                        .listRowBackground(theme.panel)
                     if let library {
                         OfflineSettings(library: library) {
                             if self.library === library { signOut(message: PaperError.expiredSignIn.localizedDescription) }
@@ -457,8 +460,8 @@ final class LibraryModel {
 
     init(api: PaperAPI) {
         self.api = api
-        highlights = HighlightStore(server: api.server)
         offline = OfflineLibrary(api: api)
+        highlights = HighlightStore(server: api.server, offline: offline)
     }
 
     func refresh(onExpired: @escaping @MainActor () -> Void) async {

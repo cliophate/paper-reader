@@ -774,6 +774,12 @@ actor OfflineStore {
         try set("feature:briefing:\(detail.summary.id)", detail)
     }
 
+    func savedAnnotations(_ entryId: String) throws -> [LibraryAnnotation]? {
+        if let rows: [LibraryAnnotation] = try libraryFeature("annotations:" + entryId) { return rows }
+        guard let page: LibraryAnnotationPage = try libraryFeature("highlight-library") else { return nil }
+        return page.includingParents(for: page.items.filter { $0.entryId == entryId })
+    }
+
     func libraryFeature<Value: Codable & Sendable>(_ key: String) throws -> Value? {
         try setting("feature:\(key)")
     }
@@ -781,6 +787,14 @@ actor OfflineStore {
     func saveLibraryFeature<Value: Codable & Sendable>(_ value: Value, as key: String) throws {
         try Task.checkCancellation()
         try set("feature:\(key)", value)
+        if key.hasPrefix("annotations:") {
+            try database.run("""
+                DELETE FROM settings WHERE rowid IN (
+                    SELECT rowid FROM settings WHERE key GLOB 'feature:annotations:*'
+                    ORDER BY rowid DESC LIMIT -1 OFFSET 100
+                )
+                """)
+        }
     }
 
     func hydrate(_ articles: [Article], requested: ArraySlice<String>, feedIDs: Set<String>) throws {

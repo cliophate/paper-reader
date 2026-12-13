@@ -1,35 +1,15 @@
 import SwiftUI
 
-struct LibraryAnnotation: Codable, Equatable, Sendable {
-    let id: Int
-    let entryId: String
-    let parentId: Int?
-    let anchor: PassageAnchor?
-    let note: String
-    let createdAt: String
-    let title: String
-    let author: String
-    let publishedAt: String
-    let url: String?
-}
-
-struct LibraryAnnotationPage: Codable, Sendable {
-    var items: [LibraryAnnotation]
-    var parents: [Int: PassageAnchor]
-    var next: Int?
-
-    mutating func append(_ page: Self) {
-        items.append(contentsOf: page.items)
-        parents.merge(page.parents) { _, latest in latest }
-        next = page.next
-    }
-}
-
 struct HighlightGroup: Identifiable, Sendable {
     struct Highlight: Identifiable, Sendable {
         let id: Int
         let anchor: PassageAnchor
         let notes: [LibraryAnnotation]
+        let source: LibraryAnnotation
+
+        var target: NoteTarget {
+            NoteTarget(parent: id, anchor: anchor, source: source, notes: notes)
+        }
     }
 
     let id: String
@@ -52,7 +32,7 @@ struct HighlightGroup: Identifiable, Sendable {
                 let match = term.isEmpty || fields.contains { $0.lowercased().contains(term) }
                 let visibleNotes = match ? notes : notes.filter { $0.note.lowercased().contains(term) }
                 guard match || !visibleNotes.isEmpty else { return nil }
-                return Highlight(id: id, anchor: anchor, notes: visibleNotes)
+                return Highlight(id: id, anchor: anchor, notes: visibleNotes, source: unique[id] ?? sample)
             }
             guard let newest = highlights.first, let sample = marks[newest.id]?.first else { return nil }
             let date = paperLibraryDate(sample.publishedAt) ?? paperLibraryDate(unique[newest.id]?.createdAt ?? sample.createdAt)
@@ -67,16 +47,18 @@ struct PreparedHighlights: Sendable {
 
     @concurrent
     static func prepare(_ page: LibraryAnnotationPage, appendingTo previous: LibraryAnnotationPage? = nil,
-                        matching query: String = "") async -> Self {
+                        matching query: String = "", changes: HighlightStore.Changes? = nil) async -> Self {
         var merged = previous ?? page
         if previous != nil { merged.append(page) }
-        return Self(page: merged, groups: HighlightGroup.grouped(merged, matching: query))
+        var visible = merged
+        if let changes { visible.items = changes.applying(to: merged.items) }
+        return Self(page: merged, groups: HighlightGroup.grouped(visible, matching: query))
     }
 
     @MainActor
-    static func cached(in offline: OfflineLibrary) async -> Self? {
+    static func cached(in offline: OfflineLibrary, changes: HighlightStore.Changes? = nil) async -> Self? {
         guard let page: LibraryAnnotationPage = await offline.libraryFeature("highlight-library") else { return nil }
-        return await prepare(page)
+        return await prepare(page, changes: changes)
     }
 }
 
@@ -87,6 +69,10 @@ struct HighlightLibrary: View {
     @State private var results: SearchResults?
     @State private var feedTitles: [String: String] = [:]
     @State private var search = ""
+    @State private var editor: NoteTarget?
+    @State private var export: AnnotationExport.Request?
+    @State private var appliedVersion = 0
+    @State private var loadedPages = 1
     @State private var loading = false
     @State private var issue: String?
     @State private var request = UUID()
@@ -147,6 +133,14 @@ struct HighlightLibrary: View {
                             .padding(.vertical, 6)
                             .contentShape(Rectangle())
                         }
+                        .contextMenu {
+                            Button(item.notes.isEmpty ? "Add note" : "Edit note", systemImage: "note.text") {
+                                editor = item.target
+                            }
+                            Button("Export article highlights", systemImage: "square.and.arrow.up") {
+                                share(article: group.id)
+                            }
+                        }
                         .accessibilityLabel(([item.anchor.quote.exact] + item.notes.map(\.note)).joined(separator: ", "))
                         .accessibilityHint("Opens \(group.title) at this passage")
                         .accessibilityAddTraits(selected == item.id ? [.isSelected] : [])
@@ -168,15 +162,35 @@ struct HighlightLibrary: View {
         .scrollContentBackground(.hidden)
         .background(theme.bg.ignoresSafeArea())
         .navigationTitle("Highlights")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(term.isEmpty ? "Export highlights" : "Export search results", systemImage: "square.and.arrow.up") {
+                    share()
+                }
+                .accessibilityIdentifier("export-highlights")
+                .disabled(groups.isEmpty)
+            }
+        }
+        .sheet(item: $editor) { NoteEditor(target: $0, store: model.highlights) }
+        .sheet(item: $export) { HighlightShareSheet(request: $0, api: model.api, onExpired: onExpired) }
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search highlights and notes")
+        .onChange(of: term) { loadedPages = 1 }
         .refreshable { await load(term: term) }
-        .task(id: Refresh(query: term, active: scenePhase == .active, online: model.offline.isOnline)) {
+        .task(id: Refresh(query: term, active: scenePhase == .active, online: model.offline.isOnline, version: model.highlights.version)) {
             guard scenePhase == .active else { return }
             let query = term
-            if snapshot == nil, let cached = await PreparedHighlights.cached(in: model.offline) {
+            if snapshot == nil, let cached = await PreparedHighlights.cached(in: model.offline, changes: model.highlights.changes) {
                 guard !Task.isCancelled, query == term else { return }
                 if snapshot == nil { snapshot = cached }
                 await loadFeedTitles(for: cached.groups, searchServer: false)
+            }
+            let version = model.highlights.version
+            if appliedVersion != version || (snapshot == nil && model.highlights.hasPending) {
+                let page = snapshot?.page ?? LibraryAnnotationPage(items: [], parents: [:], next: nil)
+                let updated = await PreparedHighlights.prepare(page, changes: model.highlights.changes)
+                guard !Task.isCancelled else { return }
+                snapshot = updated
+                appliedVersion = version
             }
             if !query.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
@@ -194,6 +208,13 @@ struct HighlightLibrary: View {
         let query: String
         let active: Bool
         let online: Bool
+        let version: Int
+    }
+
+    private func share(article: String? = nil) {
+        guard let page = article == nil ? displayed?.page : (snapshot?.page ?? displayed?.page) else { return }
+        export = .init(articleID: article, search: article == nil ? term : "", cached: page,
+                       online: model.offline.isOnline, changes: model.highlights.changes)
     }
 
     private func load(term: String, before: Int? = nil) async {
@@ -204,12 +225,21 @@ struct HighlightLibrary: View {
         defer { if request == current { loading = false } }
         do {
             guard model.offline.canRequestServer else { throw PaperError.unreachable }
-            let result = try await model.api.annotationPage(before: before, matching: term)
+            var result = try await model.api.annotationPage(before: before, matching: term)
+            // A note edit should not take the reader back to the first page.
+            var pageCount = before == nil ? 1 : loadedPages + 1
+            while before == nil, pageCount < loadedPages, let cursor = result.next {
+                try Task.checkCancellation()
+                result.append(try await model.api.annotationPage(before: cursor, matching: term))
+                pageCount += 1
+            }
             let previous = before != nil ? displayed?.page : nil
-            let prepared = await PreparedHighlights.prepare(result, appendingTo: previous)
+            let prepared = await PreparedHighlights.prepare(result, appendingTo: previous, matching: term,
+                                                            changes: model.highlights.changes)
             try Task.checkCancellation()
             guard request == current, self.term == term else { return }
             issue = nil
+            loadedPages = pageCount
             if term.isEmpty {
                 snapshot = prepared
                 await model.offline.saveLibraryFeature(prepared.page, as: "highlight-library")
@@ -226,7 +256,7 @@ struct HighlightLibrary: View {
             guard !Task.isCancelled, request == current, self.term == term else { return }
             if !term.isEmpty, var cached = snapshot?.page {
                 cached.next = nil
-                let fallback = await PreparedHighlights.prepare(cached, matching: term)
+                let fallback = await PreparedHighlights.prepare(cached, matching: term, changes: model.highlights.changes)
                 guard !Task.isCancelled, request == current, self.term == term else { return }
                 results = SearchResults(term: term, highlights: fallback)
             }
