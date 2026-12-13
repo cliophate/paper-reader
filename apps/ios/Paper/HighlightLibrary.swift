@@ -86,6 +86,7 @@ struct HighlightLibrary: View {
     @State private var snapshot: PreparedHighlights?
     @State private var results: SearchResults?
     @State private var feedTitles: [String: String] = [:]
+    @State private var listSelection: Int?
     @State private var search = ""
     @State private var loading = false
     @State private var issue: String?
@@ -104,7 +105,7 @@ struct HighlightLibrary: View {
 
     var body: some View {
         let groups = displayed?.groups ?? []
-        List(selection: Binding<Int?>(get: { selected }, set: select)) {
+        List(selection: $listSelection) {
             if let issue {
                 Text(issue).font(.inter(13, relativeTo: .footnote))
                     .foregroundStyle(theme.muted)
@@ -167,6 +168,10 @@ struct HighlightLibrary: View {
         .background(theme.bg.ignoresSafeArea())
         .navigationTitle("Highlights")
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search highlights and notes")
+        .onChange(of: listSelection) {
+            if let id = listSelection { select(id) }
+        }
+        .onChange(of: selected, initial: true) { listSelection = selected }
         .refreshable { await load(term: term) }
         .task(id: Refresh(query: term, active: scenePhase == .active, online: model.offline.isOnline)) {
             guard scenePhase == .active else { return }
@@ -183,8 +188,8 @@ struct HighlightLibrary: View {
         }
     }
 
-    private func select(_ id: Int?) {
-        guard let id, id != selected, let groups = displayed?.groups else { return }
+    private func select(_ id: Int) {
+        guard id != selected, let groups = displayed?.groups else { return }
         for group in groups {
             if let highlight = group.highlights.first(where: { $0.id == id }) {
                 open(group.id, highlight.id, highlight.anchor)
