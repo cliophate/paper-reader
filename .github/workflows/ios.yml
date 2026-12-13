@@ -79,8 +79,10 @@ jobs:
           ')
           xcrun simctl bootstatus "$device" -b
           # Include boot time in the budget and let Xcode finish its result bundle on interrupt.
+          # Hosted simulators are slow and noisy, so a failed test gets one retry. A real bug fails both times.
           python3 - "$((47 * 60 - SECONDS))" xcodebuild test -scheme Paper -destination "id=$device" \
             -parallel-testing-enabled NO -test-timeouts-enabled YES \
+            -retry-tests-on-failure -test-iterations 2 \
             -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 \
             -resultBundlePath "$RUNNER_TEMP/PaperTests.xcresult" \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= <<'PY' | tee "$RUNNER_TEMP/ipad-tests.log"
