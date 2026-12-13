@@ -1,6 +1,7 @@
 import Foundation
 
 extension PaperAPI {
+    @concurrent
     func annotationPage(before: Int?, matching search: String) async throws -> LibraryAnnotationPage {
         var query: [URLQueryItem] = []
         if let before { query.append(URLQueryItem(name: "before", value: String(before))) }

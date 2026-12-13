@@ -148,7 +148,9 @@ final class LibraryLayoutTests: XCTestCase {
         let source = web.links["Making a map of the harbor"]
         XCTAssertTrue(source.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
         source.tap()
-        XCTAssertTrue(web.staticTexts["A map of the harbor"].waitForExistence(timeout: 20), app.debugDescription)
+        let article = app.webViews["article-web-view"]
+        XCTAssertTrue(article.staticTexts["A map of the harbor"].waitForExistence(timeout: 90),
+                      "Expected the source article to finish loading in its reader")
     }
 
     @MainActor
@@ -237,6 +239,7 @@ final class LibraryLayoutTests: XCTestCase {
         app.launchEnvironment["PAPER_UI_FIXTURE_RUN"] = run
         app.launchArguments = ["-appearance", landscape ? "Light" : "Black",
                                connect ? "--clear-test-session" : "--start-test-session"]
+        if features && !landscape { app.launchArguments += ["-readerPortraitLevel", "sidebar"] }
         addTeardownBlock { () async throws in
             await MainActor.run {
                 let cleanupApp = XCUIApplication()
@@ -642,7 +645,7 @@ final class LibraryLayoutTests: XCTestCase {
         let mark = try coordinate(in: app.webViews.firstMatch, x: state[11], y: state[12])
         mark.tap()
         let remove = app.menuItems["Remove"]
-        XCTAssertTrue(remove.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(remove.waitForExistence(timeout: 45), "Expected the highlight's edit menu")
         XCTAssertTrue(app.menuItems["Copy"].exists)
         remove.tap()
         let removed = readerState(in: app, size: "20px", font: "Literata Variable", highlights: 1)

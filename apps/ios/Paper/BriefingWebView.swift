@@ -10,7 +10,7 @@ struct BriefingWebView: UIViewRepresentable {
     let document: BriefingDocument
     let settings: ReadingSettings
     let offline: Bool
-    let openLink: (URL) -> Void
+    let openLink: @MainActor (URL) -> Void
     let onError: () -> Void
 
     @MainActor
@@ -39,7 +39,14 @@ struct BriefingWebView: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {
         let coordinator = context.coordinator
         let reader = coordinator.reader
-        reader.openLink = openLink
+        let open = openLink
+        reader.openLink = { [weak coordinator] url in
+            // Let WebKit cancel the link navigation before this reader leaves the detail column.
+            DispatchQueue.main.async {
+                guard coordinator?.document != nil else { return }
+                open(url)
+            }
+        }
         reader.onError = onError
         reader.reduceMotion = reduceMotion
         view.backgroundColor = UIColor(theme.readerBackground)
@@ -61,6 +68,7 @@ struct BriefingWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.document = nil
         coordinator.reader.readyFallback?.cancel()
         view.configuration.userContentController.removeScriptMessageHandler(
             forName: "readerHighlights", contentWorld: ReaderWebView.Coordinator.world

@@ -25,8 +25,8 @@ struct LibraryAnnotationPage: Codable, Sendable {
     }
 }
 
-struct HighlightGroup: Identifiable {
-    struct Highlight: Identifiable {
+struct HighlightGroup: Identifiable, Sendable {
+    struct Highlight: Identifiable, Sendable {
         let id: Int
         let anchor: PassageAnchor
         let notes: [LibraryAnnotation]
@@ -61,11 +61,30 @@ struct HighlightGroup: Identifiable {
     }
 }
 
+struct PreparedHighlights: Sendable {
+    let page: LibraryAnnotationPage
+    let groups: [HighlightGroup]
+
+    @concurrent
+    static func prepare(_ page: LibraryAnnotationPage, appendingTo previous: LibraryAnnotationPage? = nil,
+                        matching query: String = "") async -> Self {
+        var merged = previous ?? page
+        if previous != nil { merged.append(page) }
+        return Self(page: merged, groups: HighlightGroup.grouped(merged, matching: query))
+    }
+
+    @MainActor
+    static func cached(in offline: OfflineLibrary) async -> Self? {
+        guard let page: LibraryAnnotationPage = await offline.libraryFeature("highlight-library") else { return nil }
+        return await prepare(page)
+    }
+}
+
 struct HighlightLibrary: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
-    @State private var snapshot: LibraryAnnotationPage?
-    @State private var results: LibraryAnnotationPage?
+    @State private var snapshot: PreparedHighlights?
+    @State private var results: SearchResults?
     @State private var feedTitles: [String: String] = [:]
     @State private var search = ""
     @State private var loading = false
@@ -78,13 +97,13 @@ struct HighlightLibrary: View {
     let onExpired: @MainActor () -> Void
 
     private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var page: LibraryAnnotationPage? { term.isEmpty ? snapshot : results }
-    private var groups: [HighlightGroup] {
-        if let page { return HighlightGroup.grouped(page) }
-        return snapshot.map { HighlightGroup.grouped($0, matching: term) } ?? []
+    private var displayed: PreparedHighlights? {
+        if term.isEmpty { return snapshot }
+        return results?.term == term ? results?.highlights : nil
     }
 
     var body: some View {
+        let groups = displayed?.groups ?? []
         List {
             if let issue {
                 Text(issue).font(.inter(13, relativeTo: .footnote))
@@ -140,7 +159,7 @@ struct HighlightLibrary: View {
                 }
             }
 
-            if let cursor = page?.next {
+            if let cursor = displayed?.page.next {
                 Button("Load more") { Task { await load(term: term, before: cursor) } }
                     .disabled(loading)
                     .listRowBackground(theme.panel)
@@ -154,17 +173,22 @@ struct HighlightLibrary: View {
         .refreshable { await load(term: term) }
         .task(id: Refresh(query: term, active: scenePhase == .active, online: model.offline.isOnline)) {
             guard scenePhase == .active else { return }
-            if snapshot == nil {
-                snapshot = await model.offline.libraryFeature("highlight-library")
-                if let snapshot { await loadFeedTitles(for: snapshot, searchServer: false) }
-            }
-            results = nil
             let query = term
+            if snapshot == nil, let cached = await PreparedHighlights.cached(in: model.offline) {
+                guard !Task.isCancelled, query == term else { return }
+                if snapshot == nil { snapshot = cached }
+                await loadFeedTitles(for: cached.groups, searchServer: false)
+            }
             if !query.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
             await load(term: query)
         }
+    }
+
+    private struct SearchResults {
+        let term: String
+        let highlights: PreparedHighlights
     }
 
     private struct Refresh: Equatable {
@@ -182,29 +206,37 @@ struct HighlightLibrary: View {
         do {
             guard model.offline.canRequestServer else { throw PaperError.unreachable }
             let result = try await model.api.annotationPage(before: before, matching: term)
+            let previous = before != nil ? displayed?.page : nil
+            let prepared = await PreparedHighlights.prepare(result, appendingTo: previous)
             try Task.checkCancellation()
             guard request == current, self.term == term else { return }
             issue = nil
             if term.isEmpty {
-                if before != nil { snapshot?.append(result) } else { snapshot = result }
-                if let snapshot { await model.offline.saveLibraryFeature(snapshot, as: "highlight-library") }
+                snapshot = prepared
+                await model.offline.saveLibraryFeature(prepared.page, as: "highlight-library")
             } else {
-                if before != nil { results?.append(result) } else { results = result }
+                results = SearchResults(term: term, highlights: prepared)
             }
+            guard !Task.isCancelled, request == current else { return }
             model.offline.reachedServer()
-            await loadFeedTitles(for: result, searchServer: true)
+            let ids = Set(result.items.map(\.entryId))
+            await loadFeedTitles(for: prepared.groups.filter { ids.contains($0.id) }, searchServer: true)
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch {
             guard !Task.isCancelled, request == current, self.term == term else { return }
-            if !term.isEmpty { results = nil }
+            if !term.isEmpty, var cached = snapshot?.page {
+                cached.next = nil
+                let fallback = await PreparedHighlights.prepare(cached, matching: term)
+                guard !Task.isCancelled, request == current, self.term == term else { return }
+                results = SearchResults(term: term, highlights: fallback)
+            }
             issue = snapshot == nil ? "Couldn't refresh highlights. Pull down to retry."
                 : "Couldn't refresh highlights. Showing saved highlights."
         }
     }
 
-    private func loadFeedTitles(for page: LibraryAnnotationPage, searchServer: Bool) async {
-        let groups = HighlightGroup.grouped(page)
+    private func loadFeedTitles(for groups: [HighlightGroup], searchServer: Bool) async {
         let saved = await model.offline.highlightFeedTitles(for: groups.map(\.id), navigation: model.navigation)
         guard !Task.isCancelled else { return }
         feedTitles.merge(saved) { _, latest in latest }

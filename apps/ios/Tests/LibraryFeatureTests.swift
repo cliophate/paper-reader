@@ -92,6 +92,46 @@ final class LibraryFeatureTests: XCTestCase {
         XCTAssertEqual(cached, new)
     }
 
+    @MainActor
+    func testOpeningLargeCachedHighlightsLeavesMainActorResponsive() async {
+        let directory = URL.temporaryDirectory.appending(path: "Paper highlight responsiveness test \(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let offline = OfflineLibrary(directory: directory)
+        let passage = String(repeating: "A survey of the harbor. ", count: 100)
+        let anchor = PassageAnchor(body: .feed, quote: .init(exact: passage, prefix: "", suffix: ""),
+                                   position: .init(start: 0, end: passage.utf16.count))
+        let rows = (1...6_000).map { id in
+            LibraryAnnotation(id: id, entryId: "article-\(id)", parentId: nil, anchor: anchor, note: "",
+                              createdAt: "2026-09-11T12:00:00.000Z", title: "Survey \(id)", author: "",
+                              publishedAt: "2026-09-10T12:00:00.000Z", url: nil)
+        }
+        await offline.saveLibraryFeature(LibraryAnnotationPage(items: rows, parents: [:], next: nil),
+                                         as: "highlight-library")
+
+        let clock = ContinuousClock()
+        var lastTick = clock.now
+        var longestGap = Duration.zero
+        var ticks = 0
+        let heartbeat = Task { @MainActor in
+            while !Task.isCancelled {
+                do { try await clock.sleep(for: .milliseconds(20)) } catch { return }
+                let now = clock.now
+                longestGap = max(longestGap, lastTick.duration(to: now))
+                lastTick = now
+                ticks += 1
+            }
+        }
+        let cached = await PreparedHighlights.cached(in: offline)
+        longestGap = max(longestGap, lastTick.duration(to: clock.now))
+        heartbeat.cancel()
+        await heartbeat.value
+
+        XCTAssertEqual(cached?.groups.count, rows.count)
+        XCTAssertEqual(cached?.groups.first?.id, "article-6000")
+        XCTAssertGreaterThan(ticks, 0)
+        XCTAssertLessThan(longestGap, .milliseconds(200))
+    }
+
     func testDecodesBriefingGenerationStatus() throws {
         let data = Data(#"{"status":"completed","kind":"morning","startedAt":"2026-09-11T06:00:00.000Z","jobId":"synthetic-job","finishedAt":"2026-09-11T06:10:00.000Z","briefingId":"synthetic-morning"}"#.utf8)
         let job = try JSONDecoder().decode(BriefingJob.self, from: data)

@@ -128,6 +128,7 @@ struct ReaderWebView: UIViewRepresentable {
         coordinator.pull.detach(from: view)
         coordinator.visit?.flush()
         coordinator.readyFallback?.cancel()
+        coordinator.cancelHighlightPaint()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "readerHighlights",
                                                                             contentWorld: Coordinator.world)
     }
@@ -187,6 +188,7 @@ struct ReaderWebView: UIViewRepresentable {
         private var finished = false
         private var tappedHighlight: String?
         private var paintID = UUID()
+        private var highlightPaintTask: Task<Void, Never>?
         private var renderedStyle: ReaderTemplate.Style?
         var requestedArticle: Article?
         var pendingPassage: PassageAnchor?
@@ -213,6 +215,7 @@ struct ReaderWebView: UIViewRepresentable {
                 }
             }
             readyFallback?.cancel()
+            cancelHighlightPaint()
             finished = false
             pull.hasSelection = false
             pull.showingEditMenu = false
@@ -286,7 +289,7 @@ struct ReaderWebView: UIViewRepresentable {
             renderedArticle = article
             let request = UUID()
             bodyUpdate = request
-            paintID = UUID()
+            cancelHighlightPaint()
             tappedHighlight = nil
             highlightMenu?.dismissMenu()
             view.callAsyncJavaScript(
@@ -326,31 +329,63 @@ struct ReaderWebView: UIViewRepresentable {
             }
         }
 
+        func cancelHighlightPaint() {
+            highlightPaintTask?.cancel()
+            highlightPaintTask = nil
+            paintID = UUID()
+        }
+
         func paintHighlights(in view: WKWebView) {
             guard finished, let url = documentURL else { return }
-            guard let data = try? JSONEncoder().encode(highlights) else {
-                uncover()
-                return
-            }
-            let items = String(decoding: data, as: UTF8.self)
+            cancelHighlightPaint()
             let request = UUID()
             paintID = request
-            let passage = pendingPassage.flatMap { try? JSONEncoder().encode($0) }
-                .map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let current = highlights
+            let target = pendingPassage
+            highlightPaintTask = Task { [weak self, weak view] in
+                let payload = await Self.encodeHighlights(current, passage: target)
+                guard !Task.isCancelled, let self, let view, self.documentURL == url, self.paintID == request else { return }
+                self.highlightPaintTask = nil
+                guard let payload else {
+                    self.uncover()
+                    return
+                }
+                self.applyHighlights(payload, in: view, url: url, request: request)
+            }
+        }
+
+        @concurrent nonisolated
+        private static func encodeHighlights(_ items: [ReaderHighlight], passage: PassageAnchor?) async
+        -> (items: String, passage: String?)? {
+            let encoder = JSONEncoder()
+            guard !Task.isCancelled, let data = try? encoder.encode(items) else { return nil }
+            let anchor = passage.flatMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
+            return (String(decoding: data, as: UTF8.self), anchor)
+        }
+
+        private func applyHighlights(_ payload: (items: String, passage: String?), in view: WKWebView,
+                                     url: URL, request: UUID) {
+            var arguments = ["page": url.absoluteString, "items": payload.items]
+            var script = "if (location.href !== page) return null; return paperHighlights.render(JSON.parse(items));"
+            if let passage = payload.passage {
+                arguments["passage"] = passage
+                script = """
+                    if (location.href !== page) return false;
+                    paperHighlights.render(JSON.parse(items));
+                    return paperHighlights.reveal(JSON.parse(passage));
+                    """
+            }
             view.callAsyncJavaScript(
-                """
-                if (location.href !== page) return false;
-                paperHighlights.render(JSON.parse(items));
-                return passage ? paperHighlights.reveal(JSON.parse(passage)) : false;
-                """,
-                arguments: ["page": url.absoluteString, "items": items, "passage": passage], in: nil, in: Self.world
+                script, arguments: arguments, in: nil, in: Self.world
             ) { [weak self, weak view] result in
                 guard let self, self.documentURL == url, self.paintID == request else { return }
                 if case .failure = result {
                     self.highlightError?("Paper couldn't display highlights in this article.")
                 }
-                if case let .success(value as Bool) = result, value { self.pendingPassage = nil }
-                if !passage.isEmpty { self.uncover() }
+                if payload.passage != nil {
+                    if case let .success(value as Bool) = result, value { self.pendingPassage = nil }
+                    self.uncover()
+                }
                 #if DEBUG && targetEnvironment(simulator)
                 if let view { self.readTestState(in: view, url: url) }
                 #endif

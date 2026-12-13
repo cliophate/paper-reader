@@ -233,11 +233,11 @@ struct LibraryScreen: View {
     private var destination: Binding<Destination?> {
         Binding(get: { features.destination ?? stream.map(Destination.stream) }, set: { value in
             if case .stream(let selected) = value {
-                features.destination = nil
-                stream = selected
+                if features.destination != nil { features.destination = nil }
+                if stream != selected { stream = selected }
             } else {
-                features.destination = value
-                if value == nil { stream = nil }
+                if features.destination != value { features.destination = value }
+                if value == nil, stream != nil { stream = nil }
             }
         })
     }

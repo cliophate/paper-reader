@@ -130,7 +130,8 @@ struct ArticleReader: View {
                     advance: { if stories.selection == article.summary.id { move(by: 1) } },
                     highlights: highlights.highlights(for: article.summary.id),
                     addHighlight: addHighlight, removeHighlight: requestRemoval,
-                    highlightError: { highlightingIssue = $0 }, onTestState: { readerTestState = $0 },
+                    highlightError: { highlightingIssue = $0 },
+                    onTestState: { if readerTestState != $0 { readerTestState = $0 } },
                     openLink: { link = BrowserLink(url: $0) },
                     onError: {
                         guard stories.selection == article.summary.id else { return }
