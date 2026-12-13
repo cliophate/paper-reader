@@ -390,7 +390,7 @@ final class HighlightActionTests: LibraryTestCase {
         )).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 60), app.debugDescription)
         let file = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier == %@ AND label BEGINSWITH %@", "paper-highlights.md", "# Making a map of the harbor"
+            format: "identifier == %@ AND label BEGINSWITH %@", "paper-highlights.md", "# Tide tables for the harbor"
         )).firstMatch
         XCTAssertTrue(file.waitForExistence(timeout: 10), app.debugDescription)
     }
@@ -399,16 +399,9 @@ final class HighlightActionTests: LibraryTestCase {
     func testConfiguredKirbyFromSelection() throws {
         let app = try launchLibrary(kirby: true)
         openHarbor(in: app)
-        let state = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
-        let word = try coordinate(in: app.webViews.firstMatch, x: state[3], y: state[4])
-        word.press(forDuration: 1.2)
-        let highlight = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Highlight")).firstMatch
-        if !highlight.waitForExistence(timeout: 10) { word.tap() }
-        XCTAssertTrue(highlight.waitForExistence(timeout: 10), app.debugDescription)
-        let action = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Create Kirby note")).firstMatch
-        let more = app.menus.descendants(matching: .any)["More"].firstMatch
-        if !action.exists || !action.isHittable, more.exists, more.isHittable { more.tap() }
-        XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        try selectReaderWord(in: app, size: "19px", font: "Literata Variable")
+        _ = selectionAction("Highlight", in: app)
+        let action = selectionAction("Create Kirby note", in: app)
         XCTAssertFalse(app.menuItems["Discuss"].exists)
         action.tap()
         XCTAssertTrue(app.staticTexts["Kirby note draft created"].waitForExistence(timeout: 15))
@@ -1063,6 +1056,39 @@ class LibraryTestCase: XCTestCase {
     }
 
     @MainActor
+    fileprivate func selectReaderWord(in app: XCUIApplication, size: String, font: String, line: String? = nil) throws {
+        let web = app.webViews.firstMatch
+        @MainActor func selectWord(doubleTap: Bool = false) throws {
+            let state = try waitForReader(in: app, size: size, font: font, highlights: 1, line: line,
+                                          scrolled: false, viewportWidth: Int(web.frame.width.rounded()))
+            XCTAssertTrue((0..<Double(web.frame.height)).contains(try XCTUnwrap(Double(state[4]))),
+                          "Expected the test word to be visible")
+            let word = try coordinate(in: web, x: state[3], y: state[4])
+            if doubleTap { word.doubleTap() }
+            else { word.press(forDuration: 1.2) }
+        }
+
+        try selectWord()
+        let selection = readerState(in: app, size: size, font: font, highlights: 1, line: line, hasSelection: true)
+        if !selection.waitForExistence(timeout: 10) { try selectWord(doubleTap: true) }
+        let selected = selection.waitForExistence(timeout: 10)
+        _ = try XCTUnwrap(selected ? selection.label : nil, "Expected WebKit to select the fixture word")
+    }
+
+    @MainActor
+    fileprivate func selectionAction(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+        // On iPad mini the system actions can fill the first page of the edit menu.
+        let forward = app.buttons["Forward"]
+        if !item.wait(for: \.isHittable, toEqual: true, timeout: 3),
+           forward.wait(for: \.isHittable, toEqual: true, timeout: 5) {
+            forward.tap()
+        }
+        XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        return item
+    }
+
+    @MainActor
     fileprivate func verifyAppearanceAndCreateHighlight(in app: XCUIApplication) throws -> String {
         _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
         let web = app.webViews.firstMatch
@@ -1093,25 +1119,8 @@ class LibraryTestCase: XCTestCase {
             web.swipeDown(velocity: .fast)
             if top.waitForExistence(timeout: 5) { break }
         }
-        func selectWord(doubleTap: Bool = false) throws {
-            let state = try waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
-                                          line: "1.8", scrolled: false, viewportWidth: viewportWidth)
-            XCTAssertTrue((0..<Double(web.frame.height)).contains(try XCTUnwrap(Double(state[4]))),
-                          "Expected the test word to be visible")
-            let word = try coordinate(in: web, x: state[3], y: state[4])
-            if doubleTap { word.doubleTap() }
-            else { word.press(forDuration: 1.2) }
-        }
-
-        try selectWord()
-        let selection = readerState(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
-                                    line: "1.8", hasSelection: true)
-        if !selection.waitForExistence(timeout: 10) { try selectWord(doubleTap: true) }
-        let selected = selection.waitForExistence(timeout: 10)
-        _ = try XCTUnwrap(selected ? selection.label : nil, "Expected WebKit to select the fixture word")
-        let highlight = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Highlight")).firstMatch
-        XCTAssertTrue(highlight.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
-        highlight.tap()
+        try selectReaderWord(in: app, size: "21px", font: "Newsreader Variable", line: "1.8")
+        selectionAction("Highlight", in: app).tap()
 
         _ = try waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 2)
         XCTAssertTrue(web.buttons["2 highlights"].waitForExistence(timeout: 10))
