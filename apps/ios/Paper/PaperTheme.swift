@@ -24,6 +24,8 @@ enum Appearance: String, CaseIterable, Identifiable {
 
 struct PaperTheme {
     let bg, panel, panelStrong, soft, hover, selected, ink, muted, faint, line, signal: Color
+    let segmentTrack, segmentThumb: Color
+
     let accent = Color(hex: 0xfe852e)
     let accentInk = Color(hex: 0x2d2d2d)
     let isDark: Bool
@@ -43,20 +45,20 @@ struct PaperTheme {
         bg: 0x1c1c1c, panel: 0x181818, panelStrong: 0x202020,
         soft: 0x262626, hover: 0x282828, selected: 0x2a2a2a,
         ink: 0xf0f0eb, muted: 0xaaaaaa, faint: 0x858585, line: 0x262626,
-        signal: 0xfe852e, isDark: true
+        signal: 0xfe852e, isDark: true, segmentThumb: 0x383838
     )
 
     static let black = PaperTheme(
-        bg: 0x000000, panel: 0x101010, panelStrong: 0x181818,
-        soft: 0x151515, hover: 0x191919, selected: 0x1c1c1c,
-        ink: 0xf0f0eb, muted: 0xaaaaaa, faint: 0x858585, line: 0x262626,
-        signal: 0xfe852e, isDark: true, readerBackground: 0x000000
+        bg: 0x000000, panel: 0x000000, panelStrong: 0x161616,
+        soft: 0x0e0e0e, hover: 0x191919, selected: 0x1a1a1a,
+        ink: 0xf0f0eb, muted: 0xaaaaaa, faint: 0x858585, line: 0x1f1f1f,
+        signal: 0xfe852e, isDark: true, readerBackground: 0x000000, segmentTrack: 0x141414, segmentThumb: 0x282828
     )
 
     private init(
         bg: UInt32, panel: UInt32, panelStrong: UInt32, soft: UInt32, hover: UInt32, selected: UInt32,
         ink: UInt32, muted: UInt32, faint: UInt32, line: UInt32, signal: UInt32, isDark: Bool,
-        readerBackground: UInt32? = nil
+        readerBackground: UInt32? = nil, segmentTrack: UInt32? = nil, segmentThumb: UInt32? = nil
     ) {
         self.bg = Color(hex: bg)
         self.panel = Color(hex: panel)
@@ -71,6 +73,8 @@ struct PaperTheme {
         self.signal = Color(hex: signal)
         self.isDark = isDark
         self.readerBackground = Color(hex: readerBackground ?? panelStrong)
+        self.segmentTrack = Color(hex: segmentTrack ?? (isDark ? soft : selected))
+        self.segmentThumb = Color(hex: segmentThumb ?? panelStrong)
     }
 }
 
@@ -110,7 +114,6 @@ struct FeedMark: View {
     @ScaledMetric(relativeTo: .body) private var scaledSize = 21.0
 
     let title: String
-    let url: String
     let icon: URL?
     var maximumSize: CGFloat = 21
     @State private var loaded: (url: URL, image: UIImage)?
@@ -119,12 +122,6 @@ struct FeedMark: View {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let letters = name.first == "@" ? name.dropFirst() : name[...]
         return letters.first.map { String(String($0).uppercased().prefix(1)) } ?? "•"
-    }
-
-    private var hue: Double {
-        let host = URL(string: url)?.host()?.lowercased()
-        let degrees = host.map { $0.utf16.reduce(0) { $0 + Int($1) } % 360 } ?? 210
-        return Double(degrees) / 360
     }
 
     var body: some View {
@@ -136,7 +133,7 @@ struct FeedMark: View {
                     .resizable()
                     .scaledToFit()
                     .padding(size * 0.14)
-                    .background(theme.panelStrong)
+                    .background(theme.soft)
                     .clipShape(.rect(cornerRadius: size * 0.28))
                     .overlay { RoundedRectangle(cornerRadius: size * 0.28).strokeBorder(theme.line) }
             } else {
@@ -163,18 +160,27 @@ struct FeedMark: View {
             .font(.inter(10, .bold, relativeTo: .caption))
             .lineLimit(1)
             .minimumScaleFactor(0.65)
-            .foregroundStyle(markColor(saturation: theme.isDark ? 0.45 : 0.60, lightness: theme.isDark ? 0.82 : 0.25))
+            .foregroundStyle(theme.muted)
             .frame(width: size, height: size)
-            .background(
-                markColor(saturation: theme.isDark ? 0.25 : 0.45, lightness: theme.isDark ? 0.28 : 0.88),
-                in: .rect(cornerRadius: size * 0.28)
-            )
+            .background(theme.soft, in: .rect(cornerRadius: size * 0.28))
             .dynamicTypeSize(...DynamicTypeSize.large)
             .accessibilityHidden(true)
     }
+}
 
-    private func markColor(saturation: Double, lightness: Double) -> Color {
-        let brightness = lightness + saturation * min(lightness, 1 - lightness)
-        return Color(hue: hue, saturation: 2 * (1 - lightness / brightness), brightness: brightness)
+struct PaperRowBackground: View {
+    @Environment(\.paperTheme) private var theme
+    let selected: Bool
+
+    var body: some View {
+        theme.panel.overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(theme.selected)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(theme.accent).frame(width: 2.5).padding(.vertical, 8)
+                    }
+            }
+        }
     }
 }

@@ -5,7 +5,6 @@ struct StoryFilters: View {
     @Binding var readFilter: ReadFilter
     @State private var preview: PaperAPI.ReadPreview?
     @State private var confirming = false
-    @State private var completedMarks = 0
 
     @Bindable var stories: StoryListModel
     let api: PaperAPI
@@ -39,7 +38,12 @@ struct StoryFilters: View {
                     }
                     .font(.inter(13))
                     .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
+                    .frame(maxWidth: 560, minHeight: 44)
+                    .background(theme.panelStrong, in: .rect(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.line) }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 6)
+                    .modifier(ReceiptTransition())
                 }
                 ColumnBar {
                     markAllButton
@@ -70,14 +74,14 @@ struct StoryFilters: View {
                 }
             }
             .background(theme.panel)
-            .sensoryFeedback(.impact(weight: .light), trigger: completedMarks)
+            .sensoryFeedback(.selection, trigger: readFilter)
             .onChange(of: filter) {
                 confirming = false
                 preview = nil
             }
             .task(id: stories.receipt?.id) {
                 guard let receipt = stories.receipt else { return }
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                do { try await Task.sleep(for: .seconds(receipt.ids == nil ? 5 : 15)) } catch { return }
                 if stories.receipt?.id == receipt.id { stories.receipt = nil }
             }
         }
@@ -140,7 +144,6 @@ struct StoryFilters: View {
             Diagnostics.record(.markAllRead)
             await onUpdate()
             guard stories.isCurrent(filter) else { return }
-            completedMarks += 1
             // Only the automatic switch after Mark all carries its Undo to Unread.
             var destination = filter
             if filter.query.isEmpty, readFilter == .all { destination.readFilter = .unread }

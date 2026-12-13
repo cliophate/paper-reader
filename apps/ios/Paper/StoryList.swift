@@ -26,12 +26,15 @@ struct StoryList: View {
     private var title: String {
         filter.stream == .all ? readFilter.rawValue : navigation?.title(for: filter.stream) ?? "All"
     }
-    private var unreadCount: Int? { stories.unreadCount(for: filter, navigation: navigation) }
+    private var caughtUp: Bool { stories.caughtUp(in: filter, online: offline.isOnline) }
+    private var unreadCount: Int? { caughtUp ? 0 : stories.unreadCount(for: filter, navigation: navigation) }
 
     var body: some View {
         PerformanceTrace.measure("StoryList.body") {
             VStack(spacing: 0) {
-                articleList
+                GeometryReader { column in
+                    articleList(wideColumn: column.size.width > 480)
+                }
                 StoryFilters(readFilter: $readFilter, stories: stories, api: api, offline: offline,
                              filter: filter, title: title, unreadCount: unreadCount,
                              onExpired: onExpired, onUpdate: onUpdate)
@@ -102,61 +105,95 @@ struct StoryList: View {
         }
     }
 
-    private var subtitle: String? {
+    private var subtitle: Text? {
         if filter.query.isEmpty {
-            if readFilter == .unread, let unreadCount { return "\(unreadCount.formatted()) unread" }
+            if readFilter == .unread, let unreadCount { return Text("\(unreadCount) unread") }
             if readFilter == .starred, filter.stream == .all, let navigation {
-                return "\(navigation.starred.formatted()) starred"
+                return Text("\(navigation.starred) starred")
             }
         }
         guard stories.isCurrent(filter), stories.confirmedPage || stories.showingLocal else { return nil }
         let count = stories.entries.count - (stories.pinnedID == nil ? 0 : 1)
-        let number = count.formatted() + (stories.hasMore ? "+" : "")
+        let suffix = stories.hasMore ? "+" : ""
         switch readFilter {
-        case .unread: return "\(number) unread"
-        case .starred: return "\(number) starred"
-        case .read: return "\(number) read"
-        case .all: return count == 1 && !stories.hasMore ? "1 article" : "\(number) articles"
+        case .unread: return Text("\(count)\(suffix) unread")
+        case .starred: return Text("\(count)\(suffix) starred")
+        case .read: return Text("\(count)\(suffix) read")
+        case .all: return count == 1 && !stories.hasMore ? Text("1 article") : Text("\(count)\(suffix) articles")
         }
     }
 
-    private var articleList: some View {
+    private var caughtUpRow: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 20))
+                .foregroundStyle(theme.muted)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("All caught up")
+                    .font(.inter(16, .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                if let navigation, let next = navigation.nextUnread(after: filter.stream),
+                   let count = navigation.unreadCount(in: next) {
+                    Text("Keep reading in another source.")
+                        .foregroundStyle(theme.muted)
+                    Button("Next: \(navigation.title(for: next)), \(count) unread") { openStream(next) }
+                } else {
+                    Text("Revisit articles you've read.")
+                        .foregroundStyle(theme.muted)
+                    Button("Show all") { readFilter = .all }
+                }
+            }
+        }
+        .font(.inter(13, relativeTo: .footnote))
+        .foregroundStyle(theme.ink)
+        .buttonStyle(.borderless)
+        .tint(theme.signal)
+        .padding(.vertical, 16)
+        .listRowInsets(.init(top: 0, leading: 24, bottom: 0, trailing: 14))
+        .listRowBackground(theme.panel)
+        .listRowSeparator(.hidden)
+    }
+
+    private func articleList(wideColumn: Bool) -> some View {
         PerformanceTrace.measure("StoryList.list") {
+            let complete = caughtUp
             let threshold = stories.entries.suffix(11).first?.id
             let nextPage = stories.nextPage
             return List(selection: $stories.selection) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title)
-                        .font(.inter(29, .semibold, relativeTo: .largeTitle))
-                        .foregroundStyle(theme.ink)
-                        .accessibilityAddTraits(.isHeader)
-                        .onScrollVisibilityChange(threshold: 0.2) { titleVisible = $0 }
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(.inter(13, relativeTo: .footnote))
-                            .foregroundStyle(theme.muted)
-                    }
-                }
-                .listRowBackground(theme.panel)
-                .listRowSeparator(.hidden)
+                StoryListHeader(title: title, subtitle: subtitle, visible: $titleVisible)
+                    .listRowInsets(.init(top: 6, leading: 24, bottom: 6, trailing: 14))
+                    .listRowBackground(theme.panel)
+                    .listRowSeparator(.hidden)
                 ForEach(stories.days) { day in
-                    if let heading = day.heading {
-                        Text(heading)
-                            .font(.inter(13, .semibold, relativeTo: .footnote))
-                            .foregroundStyle(theme.muted)
-                            .accessibilityAddTraits(.isHeader)
-                            .listRowBackground(theme.panel)
-                            .listRowSeparator(.hidden)
-                    }
-                    ForEach(day.rows) { row in
+                    let rows = ForEach(day.rows) { row in
                         let entry = stories.displayed(row)
-                        storyLink(entry, icon: feedIcons[entry.feedId])
+                        storyLink(entry, icon: feedIcons[entry.feedId], wideColumn: wideColumn)
                             .onAppear {
                                 Diagnostics.listVisible()
                                 if row.id == threshold { loadNextPage(nextPage) }
                             }
                     }
+                    Section {
+                        rows
+                    } header: {
+                        if let heading = day.heading {
+                            Text(heading)
+                                .font(.inter(13, .semibold, relativeTo: .footnote))
+                                .foregroundStyle(theme.ink)
+                                .textCase(nil)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 14)
+                                .padding(.bottom, 6)
+                                .padding(.leading, 24)
+                                .background(theme.panel)
+                                .accessibilityAddTraits(.isHeader)
+                                .listRowInsets(.init())
+                        }
+                    }
+                    .listSectionSeparator(.hidden)
                 }
+                if complete { caughtUpRow }
 
                 if stories.hasMore {
                     Group {
@@ -181,7 +218,7 @@ struct StoryList: View {
             }
             .onChange(of: stories.loading) { if !stories.loading && stories.entries.isEmpty { Diagnostics.listVisible() } }
             .overlay {
-                if stories.hasNoMatches && !stories.hasMore {
+                if stories.hasNoMatches && !stories.hasMore && !complete {
                     if stories.loading {
                         ProgressView("Loading articles")
                             .foregroundStyle(theme.muted)
@@ -202,24 +239,15 @@ struct StoryList: View {
                         }
                     } else if !filter.query.isEmpty {
                         ContentUnavailableView.search(text: filter.query)
-                    } else if stories.caughtUp(in: filter, online: offline.isOnline) {
-                        ContentUnavailableView {
-                            Label("All caught up", systemImage: "checkmark.circle")
-                        } actions: {
-                            VStack(spacing: 12) {
-                                if let navigation, let next = navigation.nextUnread(after: filter.stream) {
-                                    Button("Next: \(navigation.title(for: next))") { openStream(next) }
-                                }
-                                Button("Show all") { readFilter = .all }
-                            }
-                            .buttonStyle(.bordered)
-                        }
                     } else {
                         ContentUnavailableView("No articles", systemImage: "tray")
                     }
                 }
             }
             .listStyle(.plain)
+            .listSectionSpacing(0)
+            .environment(\.defaultMinListHeaderHeight, 0)
+            .sensoryFeedback(.success, trigger: complete) { _, finished in finished }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
                 if canRestoreScroll { listScroll.restore(hasMore: stories.hasMore) }
             }
@@ -253,16 +281,15 @@ struct StoryList: View {
         }
     }
 
-    private func storyLink(_ entry: Entry, icon: URL?) -> some View {
+    private func storyLink(_ entry: Entry, icon: URL?, wideColumn: Bool) -> some View {
         let selected = stories.selection == entry.id
         let display = StoryRowDisplay(entry: entry, dates: stories.rowDates(for: entry), icon: icon,
                                       selected: selected, showThumbnails: showThumbnails)
-        let row = StoryRow(display: display)
+        let row = StoryRow(display: display, wideColumn: wideColumn)
             .equatable()
-            .padding(.leading, 10)
-            .padding(.trailing, 14)
-            .padding(.vertical, 10)
-            .frame(minHeight: 85)
+            .padding(.leading, 24)
+            .padding(.trailing, standaloneList ? 24 : 14)
+            .padding(.vertical, 9)
             .background(StoryCellFocus(scroll: listScroll))
         return Group {
             if standaloneList {
@@ -276,7 +303,7 @@ struct StoryList: View {
         .focusEffectDisabled()
         .listRowInsets(.init())
         .listRowSeparatorTint(theme.line)
-        .listRowBackground(rowBackground(selected: selected))
+        .listRowBackground(PaperRowBackground(selected: selected))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             readButton(entry, swipe: true).tint(PaperTheme.readAction)
         }
@@ -348,13 +375,6 @@ struct StoryList: View {
         }
     }
 
-    private func rowBackground(selected: Bool) -> some View {
-        (selected ? theme.selected : theme.panel)
-            .overlay(alignment: .leading) {
-                if selected { Rectangle().fill(theme.accent).frame(width: 3) }
-            }
-    }
-
     private func loadNextPage(_ page: StoryListModel.NextPage?) {
         guard let page else { return }
         Task { await stories.loadNextPage(page, api: api, offline: offline, filter: filter, onExpired: onExpired) }
@@ -375,6 +395,29 @@ struct StoryList: View {
         Diagnostics.changed(operation)
         if swipe { completedSwipe += 1 }
         if offline.supported != true { await onUpdate() }
+    }
+}
+
+private struct StoryListHeader: View {
+    @Environment(\.paperTheme) private var theme
+    let title: String
+    let subtitle: Text?
+    @Binding var visible: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.inter(26, .semibold, relativeTo: .largeTitle))
+                .tracking(-0.4)
+                .foregroundStyle(theme.ink)
+                .accessibilityAddTraits(.isHeader)
+                .onScrollVisibilityChange(threshold: 0.2) { visible = $0 }
+            if let subtitle {
+                subtitle
+                    .font(.inter(13, relativeTo: .footnote))
+                    .foregroundStyle(theme.muted)
+            }
+        }
     }
 }
 
@@ -466,11 +509,9 @@ final class StoryListModel {
     private var backgroundedAt: Date?
     struct RowDates: Equatable, Sendable {
         let timestamp: Int64
-        let readingMinutes: Int
         let details: String
         let refreshAt: Date
         let relativeAge: String
-        let readingMinutesLabel: String
     }
 
     private(set) var confirmedPage = false
@@ -480,6 +521,7 @@ final class StoryListModel {
     @ObservationIgnored private var indexByID: [String: Int] = [:]
     private var rowDatesByID: [String: RowDates] = [:]
     private(set) var days: [StoryDay] = []
+    private var unreadRows = 0
     @ObservationIgnored private var calendar = StoryDay.calendar(in: .current)
     @ObservationIgnored private var lastRefresh = Date.now
     private var chronological: Bool { filter?.query.isEmpty ?? true }
@@ -504,7 +546,7 @@ final class StoryListModel {
 
     func rowDates(for entry: Entry) -> RowDates {
         if let cached = rowDatesByID[entry.id],
-           cached.timestamp == entry.timestamp, cached.readingMinutes == entry.readingMinutes {
+           cached.timestamp == entry.timestamp {
             return cached
         }
         // SwiftUI can briefly retain a disappearing row from the previous page.
@@ -514,9 +556,12 @@ final class StoryListModel {
     private func rebuildIndex() {
         indexByID.removeAll(keepingCapacity: true)
         indexByID.reserveCapacity(entries.count)
+        var unread = 0
         for (index, entry) in entries.enumerated() {
             indexByID[entry.id] = index
+            if !entry.read { unread += 1 }
         }
+        unreadRows = unread
         refreshDates(now: .now, timeZone: calendar.timeZone, entriesChanged: true)
     }
 
@@ -535,7 +580,7 @@ final class StoryListModel {
         var datesChanged = reset
         for entry in entries {
             if let existing = dates[entry.id], existing.timestamp == entry.timestamp,
-               existing.readingMinutes == entry.readingMinutes, existing.refreshAt > now { continue }
+               existing.refreshAt > now { continue }
             dates[entry.id] = StoryRowFormatters.dates(for: entry, now: now, grouped: grouped, timeZone: timeZone)
             datesChanged = true
         }
@@ -576,12 +621,23 @@ final class StoryListModel {
            let count = navigation?.unreadCount(in: filter.stream) { return count }
         // Starred totals include read articles. Searches and saved views have no navigation count.
         guard isCurrent(filter), confirmedPage, !hasMore, filter.readFilter != .read else { return nil }
-        return entries.count { $0.id != pinnedID && !displayed($0).read }
+        return matchingUnreadCount
+    }
+
+    // Retained read rows stay navigable. Count only matches, including optimistic edits.
+    private var matchingUnreadCount: Int {
+        var count = unreadRows
+        if let pinnedID, let index = indexByID[pinnedID], !entries[index].read { count -= 1 }
+        for (id, change) in pendingReads where id != pinnedID {
+            guard let index = indexByID[id], entries[index].read != change.read else { continue }
+            count += change.read ? -1 : 1
+        }
+        return count
     }
 
     func caughtUp(in filter: StoryFilter, online: Bool) -> Bool {
         isCurrent(filter) && filter.readFilter == .unread && filter.query.isEmpty &&
-            online && confirmedPage && !showingLocal && !loading && issue == nil && hasNoMatches && !hasMore
+            online && confirmedPage && !showingLocal && !loading && issue == nil && !hasMore && matchingUnreadCount == 0
     }
 
     func applyRead(_ read: Bool, to ids: [String]) {
@@ -923,8 +979,11 @@ private final class StoryScroll {
 
 // A List row gets its keyboard halo from the UIKit cell outside the SwiftUI
 // link. Leave the cell focusable and let the row draw its own selection.
-private struct StoryCellFocus: UIViewRepresentable {
-    let scroll: StoryScroll
+struct StoryCellFocus: UIViewRepresentable {
+    fileprivate var scroll: StoryScroll?
+
+    init() {}
+    fileprivate init(scroll: StoryScroll) { self.scroll = scroll }
 
     func makeUIView(context: Context) -> Marker {
         let marker = Marker()
@@ -943,7 +1002,7 @@ private struct StoryCellFocus: UIViewRepresentable {
     }
 
     final class Marker: UIView {
-        weak var scroll: StoryScroll?
+        fileprivate weak var scroll: StoryScroll?
         private weak var configuredCell: UIView?
 
         override func didMoveToWindow() {
@@ -952,7 +1011,7 @@ private struct StoryCellFocus: UIViewRepresentable {
         }
 
         func configureIfNeeded(force: Bool) {
-            if !force, let cell = configuredCell, cell.window != nil, scroll?.view != nil {
+            if !force, let cell = configuredCell, cell.window != nil, scroll == nil || scroll?.view != nil {
                 return
             }
             var ancestor = superview
@@ -985,15 +1044,6 @@ enum StoryRowFormatters {
         return formatter
     }()
 
-    private static let minutes: DateComponentsFormatter = {
-        let formatter = DateComponentsFormatter()
-        formatter.allowedUnits = [.minute]
-        formatter.unitsStyle = .full
-        return formatter
-    }()
-
-    private static var minuteStrings: [Int: String] = [:]
-
     static func age(_ date: Date, now: Date, grouped: Bool, timeZone: TimeZone) -> String {
         let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
         if minutes < 60 { return "\(minutes)m" }
@@ -1007,19 +1057,11 @@ enum StoryRowFormatters {
     }
 
     static func details(_ entry: Entry, now: Date, grouped: Bool, timeZone: TimeZone) -> String {
-        let time = age(entry.date, now: now, grouped: grouped, timeZone: timeZone)
-        return "\(time) · \(entry.readingMinutes) min"
+        age(entry.date, now: now, grouped: grouped, timeZone: timeZone)
     }
 
     static func relativeDate(_ date: Date, now: Date) -> String {
         relative.localizedString(for: date, relativeTo: now)
-    }
-
-    static func readingMinutes(_ value: Int) -> String {
-        if let cached = minuteStrings[value] { return cached }
-        let formatted = minutes.string(from: TimeInterval(value * 60)) ?? "\(value) minutes"
-        if minuteStrings.count < 256 { minuteStrings[value] = formatted }
-        return formatted
     }
 
     static func dates(for entry: Entry, now: Date, grouped: Bool, timeZone: TimeZone) -> StoryListModel.RowDates {
@@ -1028,11 +1070,9 @@ enum StoryRowFormatters {
         let refreshAt = entry.date.addingTimeInterval((floor(elapsed / unit) + 1) * unit)
         return StoryListModel.RowDates(
             timestamp: entry.timestamp,
-            readingMinutes: entry.readingMinutes,
             details: details(entry, now: now, grouped: grouped, timeZone: timeZone),
             refreshAt: refreshAt,
-            relativeAge: relativeDate(entry.date, now: now),
-            readingMinutesLabel: readingMinutes(entry.readingMinutes)
+            relativeAge: relativeDate(entry.date, now: now)
         )
     }
 }
@@ -1041,7 +1081,6 @@ struct StoryRowDisplay: Equatable, Sendable {
     let id: String
     let headline: String
     let feedTitle: String
-    let feedUrl: String
     let excerpt: String
     let read: Bool
     let starred: Bool
@@ -1055,14 +1094,13 @@ struct StoryRowDisplay: Equatable, Sendable {
         id = entry.id
         headline = entry.headline
         feedTitle = entry.feedTitle
-        feedUrl = entry.feedUrl
         excerpt = entry.excerpt
         read = entry.read
         starred = entry.starred
         details = dates.details
         thumbnailURL = showThumbnails ? entry.imageURL : nil
         let state = entry.read ? "Read" : "Unread"
-        let summary = "\(entry.headline), \(entry.feedTitle), \(dates.relativeAge), \(state), \(dates.readingMinutesLabel) to read"
+        let summary = "\(entry.headline), \(entry.feedTitle), \(state), \(dates.relativeAge)"
         accessibilitySummary = entry.starred ? "\(summary), Starred" : summary
         self.icon = icon
         self.selected = selected
@@ -1079,49 +1117,53 @@ private struct StoryRow: View, Equatable {
 
     @Environment(\.paperTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .headline) private var dotInset: CGFloat = 6
     let display: StoryRowDisplay
+    let wideColumn: Bool
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.display == rhs.display
+        lhs.display == rhs.display && lhs.wideColumn == rhs.wideColumn
     }
 
     var body: some View {
         PerformanceTrace.measure("StoryRow.body") {
             let image = thumbnail?.url == display.thumbnailURL ? thumbnail?.image : nil
-            return HStack(alignment: .top, spacing: 8) {
-                Circle()
-                    .fill(theme.ink.opacity(display.read ? 0 : 0.55))
-                    .frame(width: 6, height: 6)
-                    .padding(.top, 6)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    metadata
-                    Text(display.headline)
-                        .font(.inter(15, display.read ? .regular : .semibold, relativeTo: .headline))
-                        .foregroundStyle(display.read && !display.selected ? theme.muted : theme.ink)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-
-                    if !display.excerpt.isEmpty {
-                        Text(display.excerpt)
-                            .font(.inter(13, relativeTo: .subheadline))
-                            .foregroundStyle(theme.muted)
-                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            return VStack(alignment: .leading, spacing: 2) {
+                metadata
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(display.headline)
+                            .font(.inter(15, display.read ? .regular : .semibold, relativeTo: .headline))
+                            .foregroundStyle(display.read ? theme.muted : theme.ink)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                            .overlay(alignment: .topLeading) {
+                                if !display.read {
+                                    Circle()
+                                        .fill(theme.ink.opacity(0.55))
+                                        .frame(width: 6, height: 6)
+                                        .offset(x: -14, y: dotInset)
+                                }
+                            }
+                        if !display.excerpt.isEmpty {
+                            Text(display.excerpt)
+                                .font(.inter(13, relativeTo: .subheadline))
+                                .foregroundStyle(theme.muted)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : (wideColumn ? 2 : 1))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 56, height: 56)
+                            .clipShape(.rect(cornerRadius: 7, style: .continuous))
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 56, height: 56)
-                        .clipShape(.rect(cornerRadius: 6))
-                }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: display.read)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: display.starred)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(display.accessibilitySummary)
+            .accessibilityAddTraits(display.selected ? .isSelected : [])
             .accessibilityIdentifier(image == nil ? "story-row" : "story-row-with-thumbnail")
             .task(id: ThumbnailRequest(url: display.thumbnailURL, online: display.thumbnailURL != nil && offline.isOnline)) {
                 guard let url = display.thumbnailURL else {
@@ -1136,23 +1178,25 @@ private struct StoryRow: View, Equatable {
     }
 
     private var metadata: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) :
-            AnyLayout(HStackLayout(spacing: 6))
-        return layout {
-            HStack(spacing: 5) {
-                FeedMark(title: display.feedTitle, url: display.feedUrl, icon: display.icon, maximumSize: 16)
-                Text(display.feedTitle)
-                    .font(.inter(11, .semibold, relativeTo: .caption))
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-            }
-            if !typeSize.isAccessibilitySize { Text("·") }
+        HStack(spacing: 5) {
+            FeedMark(title: display.feedTitle, icon: display.icon, maximumSize: 16)
+            Text(display.feedTitle)
+                .font(.inter(12, .semibold, relativeTo: .caption))
+                .foregroundStyle(theme.muted)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            Spacer(minLength: 0)
+            Image(systemName: "star.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(theme.accent)
+                .opacity(display.starred ? 1 : 0)
+                .frame(width: display.starred ? nil : 0)
+                .modifier(StarBounce(filled: display.starred))
             Text(display.details)
+                .font(.inter(11.5, relativeTo: .caption))
+                .monospacedDigit()
+                .foregroundStyle(theme.faint)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 .layoutPriority(1)
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-            if display.starred { Image(systemName: "star.fill").foregroundStyle(theme.signal) }
         }
-        .font(.inter(11, relativeTo: .caption))
-        .foregroundStyle(theme.muted)
     }
 }

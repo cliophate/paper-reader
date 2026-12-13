@@ -17,6 +17,63 @@ final class LibraryLayoutTests: LibraryTestCase {
     }
 
     @MainActor
+    func testPortraitSidebarSectionTitles() throws {
+        let app = try launchLibrary()
+        showSidebar(in: app)
+        for title in ["Saved views", "Sources", "Labels"] {
+            let header = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+            XCTAssertTrue(header.waitForExistence(timeout: 10), title)
+            XCTAssertEqual(header.label, title)
+        }
+        attachScreenshot(in: app, name: "iPad mini Portrait Black sidebar overlay")
+    }
+
+    @MainActor
+    func testCaughtUpRowFollowsOpenArticleAndZerosCount() throws {
+        let app = try launchLibrary(landscape: true)
+        app.segmentedControls["story-filter"].buttons["Unread"].tap()
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Mapping the northern inlet")).firstMatch
+        XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        first.tap()
+        verifyReadButton(in: app)
+        tapArticleButton("Next article", in: app)
+        let retained = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@", "Tides at the inlet", ", Read,"
+        )).firstMatch
+        XCTAssertTrue(retained.waitForExistence(timeout: 15))
+        let caughtUp = app.cells.staticTexts["All caught up"].firstMatch
+        XCTAssertTrue(caughtUp.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertTrue(app.staticTexts["0 unread"].exists)
+        XCTAssertTrue(retained.isHittable)
+        XCTAssertGreaterThan(caughtUp.frame.minY, retained.frame.maxY)
+        XCTAssertLessThan(caughtUp.frame.minY - retained.frame.maxY, 60)
+        attachScreenshot(in: app, name: "iPad mini Landscape Light caught up below open article")
+        app.buttons["Show all"].tap()
+        XCTAssertTrue(caughtUp.waitForNonExistence(timeout: 10))
+        waitForLibrary(in: app)
+    }
+
+    @MainActor
+    func testAppearanceSwatchesSelectTheme() throws {
+        let app = try launchLibrary()
+        openHarbor(in: app)
+        openAppearance(in: app)
+        var selected = app.buttons["reader-theme-Black"]
+        XCTAssertTrue(selected.isSelected)
+        for title in ["Light", "Dark", "System", "Black"] {
+            let choice = app.buttons["reader-theme-\(title)"]
+            XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            choice.tap()
+            XCTAssertTrue(choice.wait(for: \.isSelected, toEqual: true, timeout: 10))
+            XCTAssertFalse(selected.isSelected)
+            selected = choice
+        }
+        closeAppearance(in: app)
+        openAppearance(in: app)
+        XCTAssertTrue(selected.isSelected)
+    }
+
+    @MainActor
     func testDateHeadersAndThumbnails() throws {
         let app = try launchLibrary(illustrated: true)
         XCTAssertTrue(app.staticTexts["Today"].wait(for: \.isHittable, toEqual: true, timeout: 10))
@@ -526,8 +583,9 @@ class LibraryTestCase: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["PAPER_UI_FIXTURES"] = fixtureJSON
         app.launchEnvironment["PAPER_UI_FIXTURE_RUN"] = run
-        app.launchArguments = ["-appearance", landscape ? "Light" : "Black",
-                               connect ? "--clear-test-session" : "--start-test-session"]
+        // A -appearance launch override would prevent changing the theme by touch.
+        app.launchEnvironment["PAPER_UI_APPEARANCE"] = landscape ? "Light" : "Black"
+        app.launchArguments = [connect ? "--clear-test-session" : "--start-test-session"]
         // Each initial launch clears the simulator-only session and opens an isolated temporary library.
         addTeardownBlock {
             await MainActor.run { XCUIApplication().terminate() }
@@ -803,6 +861,7 @@ class LibraryTestCase: XCTestCase {
         confirm.tap()
         XCTAssertTrue(app.buttons["Show all"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["All caught up"].exists)
+        XCTAssertTrue(app.staticTexts["0 unread"].exists)
         attachScreenshot(in: app, name: "iPad mini Landscape Light caught up")
         XCTAssertTrue(undo.wait(for: \.isEnabled, toEqual: true, timeout: 15))
         undo.tap()
@@ -1039,7 +1098,7 @@ class LibraryTestCase: XCTestCase {
         XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let anchor = button.frame
         button.tap()
-        let theme = app.segmentedControls["reader-theme"]
+        let theme = app.buttons["reader-theme-Light"]
         XCTAssertTrue(theme.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(app.buttons["Done"].exists)
         XCTAssertGreaterThan(anchor.midY, app.windows.firstMatch.frame.maxY - 100)
@@ -1047,7 +1106,10 @@ class LibraryTestCase: XCTestCase {
         // The 400 pt popover can shift left to stay inside a narrow split.
         let window = app.windows.firstMatch.frame
         let expected = min(anchor.midX, window.maxX - 200)
-        XCTAssertEqual(theme.frame.midX, expected, accuracy: 24, "Expected Appearance above Aa")
+        let system = app.buttons["reader-theme-System"]
+        XCTAssertTrue(system.waitForExistence(timeout: 10))
+        let center = (theme.frame.midX + system.frame.midX) / 2
+        XCTAssertEqual(center, expected, accuracy: 24, "Expected Appearance above Aa")
         let last = app.buttons["reader-font-opendyslexic"]
         if !last.isHittable { app.buttons["reader-font-newsreader"].swipeUp() }
         XCTAssertTrue(last.isHittable, "The last font should be reachable")
@@ -1057,8 +1119,9 @@ class LibraryTestCase: XCTestCase {
     @MainActor
     fileprivate func closeAppearance(in app: XCUIApplication) {
         let window = app.windows.firstMatch
-        let theme = app.segmentedControls["reader-theme"]
-        let side: CGFloat = theme.frame.midX >= window.frame.midX ? 0.05 : 0.95
+        let theme = app.buttons["reader-theme-Light"]
+        let center = (theme.frame.midX + app.buttons["reader-theme-System"].frame.midX) / 2
+        let side: CGFloat = center >= window.frame.midX ? 0.05 : 0.95
         window.coordinate(withNormalizedOffset: CGVector(dx: side, dy: 0.75)).tap()
         if !theme.waitForNonExistence(timeout: 10) {
             window.coordinate(withNormalizedOffset: CGVector(dx: side, dy: 0.9)).tap()

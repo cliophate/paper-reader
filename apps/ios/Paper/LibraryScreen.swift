@@ -352,7 +352,7 @@ struct LibraryScreen: View {
             return VStack(spacing: 0) {
                 List(selection: destination) {
                     Text("Paper")
-                        .font(.inter(30, .semibold, relativeTo: .title))
+                        .font(.inter(24, .semibold, relativeTo: .title))
                         .foregroundStyle(theme.ink)
                         .accessibilityAddTraits(.isHeader)
                         .listRowBackground(theme.panel)
@@ -391,6 +391,7 @@ struct LibraryScreen: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .environment(\.defaultMinListRowHeight, 40)
                 .scrollContentBackground(.hidden)
                 .scrollEdgeEffectStyle(.hard, for: .all)
                 .refreshable { await refresh() }
@@ -535,7 +536,7 @@ struct LibraryScreen: View {
                 ForEach(navigation.savedViews) { view in
                     let count = sidebarCounts.views[view.id]
                     sidebarLink(view.title, to: .view(view.id), count: count?.count, capped: count?.capped == true) {
-                        Image(systemName: "magnifyingglass")
+                        Image(systemName: "line.3.horizontal.decrease")
                     }
                 }
             } header: {
@@ -553,7 +554,7 @@ struct LibraryScreen: View {
                     let destination = Stream.category(folder.id)
                     let expanded = !collapsedFolderIDs.contains(folder.id)
                     FolderRow(folder: folder, expanded: expanded, toggle: { toggleFolder(folder.id) }) {
-                        sidebarLink(folder.title, to: destination, count: tree.counts[destination], indent: 28) {
+                        sidebarLink(folder.title, to: destination, count: tree.counts[destination], indent: 18) {
                             Image(systemName: "folder")
                         }
                     } content: {
@@ -589,15 +590,14 @@ struct LibraryScreen: View {
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
-            .font(.inter(10, .semibold, relativeTo: .caption))
-            .textCase(.uppercase)
-            .tracking(0.7)
+            .font(.inter(13, .semibold, relativeTo: .footnote))
+            .textCase(nil)
             .foregroundStyle(theme.muted)
     }
 
     private func feedRow(_ feed: Feed, icon: URL?, count: Int?, nested: Bool = false) -> some View {
-        sidebarLink(feed.title, to: .feed(feed.id), count: count, indent: nested ? 48 : 0) {
-            FeedMark(title: feed.title, url: feed.url, icon: icon)
+        sidebarLink(feed.title, to: .feed(feed.id), count: count, indent: nested ? 32 : 0) {
+            FeedMark(title: feed.title, icon: icon)
         }
     }
 
@@ -606,6 +606,7 @@ struct LibraryScreen: View {
         @ViewBuilder mark: () -> Mark
     ) -> some View {
         let selected = self.destination.wrappedValue == .stream(destination)
+        let isFeed: Bool = if case .feed = destination { true } else { false }
         return NavigationLink(value: Destination.stream(destination)) {
             HStack(spacing: 8) {
                 mark()
@@ -613,16 +614,20 @@ struct LibraryScreen: View {
                     .accessibilityHidden(true)
                 Text(title)
                     .font(.inter(14, selected ? .semibold : .regular))
+                    .foregroundStyle(theme.ink.opacity(isFeed ? 0.88 : 1))
                 Spacer(minLength: 4)
                 SidebarCount(count: count, capped: capped)
             }
             .padding(.leading, indent)
-            .foregroundStyle(selected ? theme.signal : theme.muted)
+            .foregroundStyle(theme.faint)
+            .background(StoryCellFocus())
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
         .accessibilityValue(countLabel(count, capped: capped))
-        .listRowBackground(selected ? theme.selected : theme.panel)
+        .focusEffectDisabled()
+        .listRowInsets(.init(top: 0, leading: 12, bottom: 0, trailing: 12))
+        .listRowBackground(PaperRowBackground(selected: selected))
     }
 
     private func countLabel(_ count: Int?, capped: Bool) -> String {
@@ -634,12 +639,21 @@ struct LibraryScreen: View {
     private func featureLink(_ title: String, symbol: String, to destination: Destination) -> some View {
         let selected = features.destination == destination
         return NavigationLink(value: destination) {
-            Label(title, systemImage: symbol)
-                .font(.inter(14, selected ? .semibold : .regular))
-                .foregroundStyle(selected ? theme.signal : theme.muted)
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .foregroundStyle(theme.faint)
+                    .frame(minWidth: 21)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.inter(14, selected ? .semibold : .regular))
+                    .foregroundStyle(theme.ink)
+            }
+            .background(StoryCellFocus())
         }
         .accessibilityIdentifier("sidebar-\(title.lowercased())")
-        .listRowBackground(selected ? theme.selected : theme.panel)
+        .focusEffectDisabled()
+        .listRowInsets(.init(top: 0, leading: 12, bottom: 0, trailing: 12))
+        .listRowBackground(PaperRowBackground(selected: selected))
     }
 
     private func detailColumn(filter: StoryFilter, standaloneFeature: Bool = false) -> some View {
@@ -659,8 +673,8 @@ struct LibraryScreen: View {
                     onExpired: onExpired, onUpdate: refresh
                 )
             } else {
-                ContentUnavailableView("Select an article", systemImage: "doc.text")
-                    .font(.inter(16))
+                Text("Select an article")
+                    .font(.inter(14))
                     .foregroundStyle(theme.muted)
             }
         }
@@ -733,14 +747,13 @@ private struct FolderRow<Label: View, Content: View>: View {
         label()
             .overlay(alignment: .leading) {
                 if !folder.feeds.isEmpty {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .default) { toggle() }
-                    } label: {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    Button(action: toggle) {
+                        Image(systemName: "chevron.right")
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: expanded)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(theme.faint)
-                            .padding(.leading, 16)
-                            .frame(width: 44, height: 44, alignment: .leading)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)

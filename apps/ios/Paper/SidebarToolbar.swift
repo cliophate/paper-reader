@@ -14,8 +14,6 @@ struct SidebarToolbar: View {
                 .frame(width: 44)
                 .accessibilityIdentifier("library-settings")
             status
-                .frame(maxWidth: .infinity)
-                .padding(.trailing, 44)
         }
     }
 
@@ -41,10 +39,10 @@ struct SidebarToolbar: View {
                     Text("Refresh")
                 }
             }
-            .multilineTextAlignment(.center)
+            .multilineTextAlignment(.leading)
             .font(.inter(12, relativeTo: .caption))
             .foregroundStyle(theme.muted)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
