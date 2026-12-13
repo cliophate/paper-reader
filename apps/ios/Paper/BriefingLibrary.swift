@@ -251,7 +251,7 @@ struct BriefingReader: View {
 
     private var cacheKey: String { "briefing:\(summary.id)" }
 
-    var body: some View {
+    private var document: some View {
         Group {
             if let detail, !webError {
                 BriefingWebView(document: detail.document(server: model.api.server),
@@ -271,38 +271,6 @@ struct BriefingReader: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.readerBackground.ignoresSafeArea())
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.readerBackground, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Appearance", systemImage: "textformat") {
-                    presentation.appearanceAnchor = presentation.appearanceViews.anchor ?? .top
-                    presentation.showingAppearance = true
-                }
-                .background(AppearanceMarker(views: presentation.appearanceViews, location: .button))
-                .accessibilityIdentifier("reader-appearance")
-            }
-            if let detail {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(detail.summary.isRead ? "Briefing read" : "Mark briefing read",
-                           systemImage: detail.summary.isRead ? "checkmark" : "archivebox") {
-                        confirmingRead = true
-                    }
-                    .disabled(detail.summary.isRead || !model.offline.isOnline || markingRead)
-                }
-            }
-        }
-        .confirmationDialog("Mark briefing read?", isPresented: $confirmingRead, titleVisibility: .visible) {
-            Button("Mark briefing and stories read") { Task { await markRead() } }
-        } message: {
-            Text("This also marks the available source stories as read.")
-        }
-        .sheet(item: $link) { link in
-            SafariSheet(url: link.url)
-                .ignoresSafeArea()
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if detail != nil, let issue, !webError {
                 HStack {
@@ -316,6 +284,38 @@ struct BriefingReader: View {
                 .padding(12)
                 .background(theme.panel)
             }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            document
+            ColumnBar(reader: true) {
+                if let detail {
+                    Button(detail.summary.isRead ? "Briefing read" : "Mark briefing read",
+                           systemImage: detail.summary.isRead ? "circle" : "circle.fill") {
+                        confirmingRead = true
+                    }
+                    .disabled(detail.summary.isRead || !model.offline.isOnline || markingRead)
+                }
+                ReaderAppearanceButton(isPresented: $presentation.showingAppearance, settings: model.readingSettings,
+                                       api: model.api, onExpired: onExpired)
+            }
+            .buttonStyle(ColumnButtonStyle())
+            .foregroundStyle(theme.muted)
+        }
+        .background(theme.readerBackground.ignoresSafeArea())
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(theme.readerBackground, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .confirmationDialog("Mark briefing read?", isPresented: $confirmingRead, titleVisibility: .visible) {
+            Button("Mark briefing and stories read") { Task { await markRead() } }
+        } message: {
+            Text("This also marks the available source stories as read.")
+        }
+        .sheet(item: $link) { link in
+            SafariSheet(url: link.url)
+                .ignoresSafeArea()
         }
         .task(id: retry) { await load() }
         .refreshable { await load() }

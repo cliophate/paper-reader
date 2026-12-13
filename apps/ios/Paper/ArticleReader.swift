@@ -8,10 +8,34 @@ struct ReaderPresentation {
     var share: BrowserLink?
 }
 
+struct ReaderAppearanceButton: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Binding var isPresented: Bool
+    let settings: ReadingSettings
+    let api: PaperAPI
+    let onExpired: @MainActor () -> Void
+
+    var body: some View {
+        Button {
+            isPresented = true
+        } label: {
+            Text("Aa").font(.inter(18, .semibold))
+        }
+        .accessibilityLabel("Appearance")
+        .accessibilityIdentifier("reader-appearance")
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            ReaderAppearance(compactSheet: horizontalSizeClass == .compact, settings: settings,
+                             api: api, onExpired: onExpired)
+                .buttonStyle(.automatic)
+                .labelStyle(.automatic)
+                .presentationCompactAdaptation(.sheet)
+        }
+    }
+}
+
 struct ArticleReader: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("readerTextSize") private var textSize = 19
     @State private var highlightingIssue: String?
@@ -326,7 +350,8 @@ struct ArticleReader: View {
             .keyboardShortcut(shortcut("s"))
             .disabled(updating)
             fullArticleButton
-            appearanceButton
+            ReaderAppearanceButton(isPresented: $presentation.showingAppearance, settings: settings,
+                                   api: api, onExpired: onExpired)
             VStack {
                 Button("Next article", systemImage: "chevron.down") { move(by: 1) }
                     .keyboardShortcut(shortcut("j"))
@@ -499,23 +524,6 @@ struct ArticleReader: View {
         }
         .keyboardShortcut(shortcut("o"))
         .disabled(originalURL == nil)
-    }
-
-    private var appearanceButton: some View {
-        Button {
-            presentation.showingAppearance = true
-        } label: {
-            Text("Aa").font(.inter(18, .semibold))
-        }
-        .accessibilityLabel("Appearance")
-        .accessibilityIdentifier("reader-appearance")
-        .popover(isPresented: $presentation.showingAppearance, arrowEdge: .bottom) {
-            ReaderAppearance(compactSheet: horizontalSizeClass == .compact, settings: settings,
-                             api: api, onExpired: onExpired)
-                .buttonStyle(.automatic)
-                .labelStyle(.automatic)
-                .presentationCompactAdaptation(.sheet)
-        }
     }
 
     private var markRead: some View {
