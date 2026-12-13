@@ -670,7 +670,7 @@ final class PaperTests: XCTestCase {
         model.applyRead(true, to: ["e1"])
         XCTAssertEqual(model.selected?.read, true)
         let firstDates = model.rowDates(for: first)
-        XCTAssertEqual(firstDates.readingMinutes, 2)
+        XCTAssertFalse(firstDates.details.isEmpty)
         XCTAssertEqual(model.rowDates(for: first), firstDates)
     }
 

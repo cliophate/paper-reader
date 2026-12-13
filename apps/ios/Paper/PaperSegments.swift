@@ -35,30 +35,23 @@ struct PaperSegments<Value: Equatable>: UIViewRepresentable {
                 control.selectedSegmentIndex = targetIndex
             }
             let style = Coordinator.Style(
-                selectedTint: theme.selected,
+                track: theme.segmentTrack,
+                selectedTint: theme.segmentThumb,
                 muted: theme.muted,
                 signal: theme.signal,
-                sizeToContent: sizeToContent,
                 contentSizeCategory: control.traitCollection.preferredContentSizeCategory
             )
             guard context.coordinator.appliedStyle != style else { return }
             context.coordinator.appliedStyle = style
-            control.selectedSegmentTintColor = UIColor(theme.selected)
-            let font = UIFont(name: "Inter-SemiBold", size: 13) ?? .systemFont(ofSize: 13, weight: .semibold)
-            let metrics = UIFontMetrics(forTextStyle: .footnote)
-            if sizeToContent {
-                let normal = UIFont(name: "Inter-Regular", size: 13) ?? .systemFont(ofSize: 13)
-                control.setTitleTextAttributes([
-                    .foregroundColor: UIColor(theme.muted),
-                    .font: metrics.scaledFont(for: normal, maximumPointSize: 16, compatibleWith: control.traitCollection),
-                ], for: .normal)
-            }
-            control.setTitleTextAttributes([
-                .foregroundColor: UIColor(theme.signal),
-                .font: sizeToContent
-                    ? metrics.scaledFont(for: font, maximumPointSize: 16, compatibleWith: control.traitCollection)
-                    : UIFont.systemFont(ofSize: 13, weight: .semibold),
-            ], for: .selected)
+            control.backgroundColor = UIColor(style.track)
+            control.selectedSegmentTintColor = UIColor(style.selectedTint)
+            let font = UIFont(name: Font.InterWeight.semibold.rawValue, size: 13).map {
+                UIFontMetrics(forTextStyle: .footnote).scaledFont(
+                    for: $0, maximumPointSize: 16, compatibleWith: control.traitCollection
+                )
+            } ?? UIFont.preferredFont(forTextStyle: .footnote)
+            control.setTitleTextAttributes([.foregroundColor: UIColor(theme.muted), .font: font], for: .normal)
+            control.setTitleTextAttributes([.foregroundColor: UIColor(theme.signal), .font: font], for: .selected)
         }
     }
 
@@ -67,10 +60,10 @@ struct PaperSegments<Value: Equatable>: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject {
         struct Style: Equatable {
+            let track: Color
             let selectedTint: Color
             let muted: Color
             let signal: Color
-            let sizeToContent: Bool
             let contentSizeCategory: UIContentSizeCategory
         }
 

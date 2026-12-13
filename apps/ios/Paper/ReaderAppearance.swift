@@ -36,19 +36,22 @@ struct ReaderAppearance: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .frame(idealWidth: 400, maxWidth: 400)
-        .background(theme.panel)
+        .background(theme.panelStrong)
         .foregroundStyle(theme.ink)
         .font(.inter(15))
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            segmented("Theme") {
-                PaperSegments(selection: $appearance, values: [.light, .dark, .black, .system],
-                              title: \.rawValue, label: "Theme", identifier: "reader-theme")
+        VStack(alignment: .leading, spacing: 16) {
+            section("Theme") {
+                HStack(spacing: 0) {
+                    ForEach([Appearance.light, .dark, .black, .system]) { choice in
+                        swatch(choice)
+                    }
+                }
             }
 
-            segmented("Column") {
+            section("Column") {
                 PaperSegments(selection: Binding(
                     get: { settings.column }, set: { change(.columnWidth, to: $0.rawValue) }
                 ), values: ReaderColumn.allCases, title: \.title, label: "Column")
@@ -56,7 +59,7 @@ struct ReaderAppearance: View {
 
             VStack(spacing: 0) {
                 Stepper(value: $textSize, in: 14...32) {
-                    setting("Size", icon: "textformat.size", value: "\(textSize) px")
+                    setting("Size", icon: "textformat.size", value: "\(textSize)")
                 }
                 .accessibilityIdentifier("reader-text-size")
                 Divider()
@@ -64,13 +67,11 @@ struct ReaderAppearance: View {
                     get: { settings.lineSpacing },
                     set: { change(.lineHeight, to: ReadingPreferences.lineHeightValue($0)) }
                 ), in: 12...22) {
-                    setting("Line spacing", icon: "line.3.horizontal",
+                    setting("Line spacing", icon: "arrow.up.and.down",
                             value: ReadingPreferences.lineHeightValue(settings.lineSpacing))
                 }
                 .accessibilityIdentifier("reader-line-spacing")
             }
-            .padding(.horizontal, 14)
-            .background(theme.panelStrong, in: .rect(cornerRadius: 14))
 
             let grid = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 16)) :
                 AnyLayout(HStackLayout(alignment: .top, spacing: 12))
@@ -78,10 +79,8 @@ struct ReaderAppearance: View {
                 fontChoices("Serif", serif: true)
                 fontChoices("Sans serif", serif: false)
             }
-            .padding(12)
-            .background(theme.panelStrong, in: .rect(cornerRadius: 14))
 
-            Text("Theme and text size stay on this device. Font, spacing and column sync.")
+            Text("Theme and size stay here. Other settings sync.")
                 .font(.inter(12, relativeTo: .footnote))
                 .foregroundStyle(theme.muted)
 
@@ -94,7 +93,7 @@ struct ReaderAppearance: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.top, 4)
+        .padding(.top, 16)
         .padding(.bottom, 16)
     }
 
@@ -103,47 +102,74 @@ struct ReaderAppearance: View {
             Text(value).monospacedDigit().foregroundStyle(theme.muted)
         } label: {
             Label(title, systemImage: icon)
+                .font(.inter(13, .semibold, relativeTo: .footnote))
+                .foregroundStyle(theme.muted)
         }
         .frame(minHeight: 52)
     }
 
-    private func segmented(_ title: String, @ViewBuilder picker: () -> some View) -> some View {
+    private func swatch(_ choice: Appearance) -> some View {
+        let selected = appearance == choice
+        return Button {
+            appearance = choice
+        } label: {
+            VStack(spacing: 4) {
+                HStack(spacing: 0) {
+                    choice.palette(for: .light).readerBackground
+                    choice.palette(for: .dark).readerBackground
+                }
+                .frame(width: 40, height: 40)
+                .clipShape(Circle())
+                .overlay { Circle().strokeBorder(theme.line) }
+                .padding(4)
+                .overlay {
+                    if selected { Circle().strokeBorder(theme.accent, lineWidth: 2) }
+                }
+                Text(choice.rawValue)
+                    .font(.inter(11, relativeTo: .caption2))
+                    .foregroundStyle(selected ? theme.ink : theme.muted)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(choice.rawValue)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("reader-theme-\(choice.rawValue)")
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title)
+            .font(.inter(13, .semibold, relativeTo: .footnote))
+            .foregroundStyle(theme.muted)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func section(_ title: String, @ViewBuilder picker: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).accessibilityHidden(true)
+            heading(title)
             picker()
         }
     }
 
     private func fontChoices(_ title: String, serif: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.inter(12, .semibold, relativeTo: .footnote))
-                .foregroundStyle(theme.muted)
-                .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 0) {
+            heading(title)
             ForEach(ReaderFont.allCases.filter { $0.serif == serif }) { font in
                 Button {
                     change(.font, to: font.rawValue)
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(font.title)
-                            .font(.custom(font.previewPostScriptName, size: 15, relativeTo: .body))
-                            .foregroundStyle(settings.font == font ? theme.signal : theme.ink)
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(font == .opendyslexic ? 1 : nil)
-                            .minimumScaleFactor(font == .opendyslexic ? 0.75 : 1)
-                        Spacer(minLength: 0)
-                        Image(systemName: "checkmark")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(theme.signal)
-                            .opacity(settings.font == font ? 1 : 0)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, 6)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(settings.font == font ? theme.selected : Color.clear, in: .rect(cornerRadius: 8))
-                    .contentShape(Rectangle())
+                    Text(font == .atkinson ? "Atkinson" : font.title)
+                        .font(.custom(font.previewPostScriptName, size: 15, relativeTo: .body))
+                        .foregroundStyle(settings.font == font ? theme.signal : theme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(font.title)
                 .accessibilityAddTraits(settings.font == font ? .isSelected : [])
                 .accessibilityIdentifier("reader-font-\(font.rawValue)")
             }

@@ -156,7 +156,7 @@ struct BriefingLibrary: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected == briefing.id ? [.isSelected] : [])
         .accessibilityIdentifier("library-briefing-\(briefing.id)")
-        .listRowBackground(selected == briefing.id ? theme.selected : theme.panel)
+        .listRowBackground(PaperRowBackground(selected: selected == briefing.id))
     }
 
     private func generate(_ kind: BriefingKind) async {
@@ -297,9 +297,16 @@ struct BriefingReader: View {
                         confirmingRead = true
                     }
                     .disabled(detail.summary.isRead || !model.offline.isOnline || markingRead)
+                } else {
+                    Color.clear.frame(height: 44)
                 }
+                // Reserve Star and Full article so Aa stays in the fourth slot.
+                Color.clear.frame(height: 44)
+                Color.clear.frame(height: 44)
                 ReaderAppearanceButton(isPresented: $presentation.showingAppearance, settings: model.readingSettings,
                                        api: model.api, onExpired: onExpired)
+                Color.clear.frame(height: 44)
+                Color.clear.frame(height: 44)
             }
             .buttonStyle(ColumnButtonStyle())
             .foregroundStyle(theme.muted)

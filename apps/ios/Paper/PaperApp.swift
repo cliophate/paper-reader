@@ -223,6 +223,10 @@ private struct PaperRoot: View {
     @concurrent
     private nonisolated static func resetSimulatorDefaults(startTestSession: Bool) async {
         let defaults = UserDefaults.standard
+        if let name = ProcessInfo.processInfo.environment["PAPER_UI_APPEARANCE"],
+           let initial = Appearance(rawValue: name) {
+            defaults.set(initial.rawValue, forKey: "appearance")
+        }
         defaults.removeObject(forKey: "storyThumbnails")
         defaults.removeObject(forKey: "readerPortraitLevel")
         defaults.removeObject(forKey: "readerLandscapeLevel")
