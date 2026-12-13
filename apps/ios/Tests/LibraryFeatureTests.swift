@@ -81,6 +81,24 @@ final class LibraryFeatureTests: XCTestCase {
         XCTAssertNil(savedAgain)
     }
 
+    func testSavedReaderNotesUseLibraryFallbackAndClearWithDownloads() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let page = try fixture("highlight-search", as: LibraryAnnotationPage.self)
+        try await store.saveLibraryFeature(page, as: "highlight-library")
+        let entry = "synthetic-entry-12"
+        let fallback = try await store.savedAnnotations(entry)
+        XCTAssertEqual(fallback?.map(\.id), [90, 88])
+        XCTAssertEqual(fallback?.last?.anchor, page.parents[88])
+        try await store.saveLibraryFeature([LibraryAnnotation](), as: "annotations:" + entry)
+        let cached = try await store.savedAnnotations(entry)
+        XCTAssertEqual(cached, [])
+        try await store.clear()
+        let cleared = try await store.savedAnnotations(entry)
+        XCTAssertNil(cleared)
+    }
+
     func testHighlightFeedCacheEvictsOldestMetadata() async throws {
         let directory = URL.temporaryDirectory.appending(path: "Paper highlight feeds test \(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }

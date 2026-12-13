@@ -35,6 +35,7 @@ struct PaperApp: App {
 }
 
 private struct PaperRoot: View {
+    @AppStorage("pencilHighlights") private var pencilHighlights = true
     @AppStorage("appearance") private var appearance: Appearance = .system
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -114,6 +115,8 @@ private struct PaperRoot: View {
                     }
                     .listRowBackground(theme.panel)
                     DiagnosticsSettings().listRowBackground(theme.panel)
+                    Toggle("Pencil highlights text", isOn: $pencilHighlights)
+                        .listRowBackground(theme.panel)
                     if let issue {
                         Text(issue)
                             .foregroundStyle(theme.signal)
@@ -295,7 +298,11 @@ private struct PaperRoot: View {
                 } else if mode == .deviceFlow, api.token == nil {
                     throw PaperError.expiredSignIn
                 }
-                library = api.token == saved.token ? savedLibrary : LibraryModel(api: api)
+                if api.token == saved.token {
+                    library = savedLibrary
+                } else {
+                    library = try await preparedLibrary(api: api)
+                }
                 PaperBackground.schedule()
             } catch PaperError.expiredSignIn {
                 signOut(message: PaperError.expiredSignIn.localizedDescription)
@@ -305,6 +312,14 @@ private struct PaperRoot: View {
                 issue = error.localizedDescription
             }
         }
+    }
+
+    // The reader can enqueue a Pencil stroke as soon as the library appears.
+    @MainActor private func preparedLibrary(api: PaperAPI) async throws -> LibraryModel {
+        let model = LibraryModel(api: api)
+        await model.highlights.loadIfNeeded()
+        try Task.checkCancellation()
+        return model
     }
 
     @MainActor private func signInToServer() async {
@@ -329,10 +344,11 @@ private struct PaperRoot: View {
                 if try await api.signInMode() == .tokenless { api.token = nil }
             }
             try Task.checkCancellation()
+            let connected = try await preparedLibrary(api: api)
             try await SessionKeychain.saveAsync(.init(server: server.url, token: api.token))
             hasSavedSession = true
             savedSessionHasToken = api.token != nil
-            library = LibraryModel(api: api)
+            library = connected
             PaperBackground.schedule()
             showingNoLoginNote = api.token == nil
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
@@ -354,8 +370,10 @@ private struct PaperRoot: View {
             if mode == .tokenless {
                 if savedSessionHasToken {
                     try await SessionKeychain.saveAsync(.init(server: api.server.url, token: nil))
+                    let replacement = try await preparedLibrary(api: PaperAPI(server: api.server))
+                    guard self.library === library else { return }
                     library.offline.stop()
-                    self.library = LibraryModel(api: PaperAPI(server: api.server))
+                    self.library = replacement
                     savedSessionHasToken = false
                     issue = nil
                     showingNoLoginNote = true
@@ -461,8 +479,8 @@ final class LibraryModel {
 
     init(api: PaperAPI) {
         self.api = api
-        highlights = HighlightStore(server: api.server)
         offline = OfflineLibrary(api: api)
+        highlights = HighlightStore(server: api.server, offline: offline)
     }
 
     func refresh(onExpired: @escaping @MainActor () -> Void) async {

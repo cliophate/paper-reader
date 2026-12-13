@@ -5,6 +5,12 @@
       "entryId": "synthetic-entry-12",
       "parentId": null,
       "revision": 1,
+      "note": "",
+      "title": "Making a map of the harbor",
+      "author": "Alex Example",
+      "url": "https://notes.example.org/harbor",
+      "createdAt": "2026-09-11T12:00:00.000Z",
+      "publishedAt": "2026-09-10T12:00:00.000Z",
       "anchor": {
         "body": "feed",
         "position": {

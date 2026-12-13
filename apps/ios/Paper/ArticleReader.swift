@@ -40,10 +40,17 @@ struct ArticleReader: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("readerTextSize") private var textSize = 19
     @State private var highlightingIssue: String?
+    @State private var editor: NoteTarget?
+    @State private var export: AnnotationExport.Request?
+    @State private var discussion: DiscussionTarget?
+    @State private var services = ReaderServices()
+    @State private var kirbyStatus: String?
+    @State private var kirbyURL: URL?
+    @State private var kirbyRequest: UUID?
     @State private var removeWithNotes: String?
     @State private var confirmingCancel = false
     @State private var readerTestState = ""
-    @State private var removedHighlight: RemovedHighlight?
+    @State private var highlightUndo: HighlightUndo?
     @Binding var presentation: ReaderPresentation
     @State private var article: Article?
     @State private var buffer = ReaderBuffer()
@@ -94,9 +101,20 @@ struct ArticleReader: View {
             reader
             articleBar
         }
+        .sheet(item: $editor) { NoteEditor(target: $0, store: highlights) }
+        .sheet(item: $export) { HighlightShareSheet(request: $0, api: api, onExpired: onExpired) }
+        .sheet(item: $discussion) { DiscussionSheet(target: $0, api: api, onExpired: onExpired) }
+        .task(id: offline.isOnline && scenePhase == .active) {
+            guard offline.isOnline, scenePhase == .active else { services = ReaderServices(); return }
+            do {
+                let configured = try await api.readerServices()
+                if !Task.isCancelled { services = configured }
+            } catch PaperError.expiredSignIn { onExpired() }
+            catch { if !Task.isCancelled { services = ReaderServices() } }
+        }
     }
 
-    private var reader: some View {
+    private var readerContent: some View {
         ZStack {
             if let issue {
                 ContentUnavailableView {
@@ -108,42 +126,7 @@ struct ArticleReader: View {
                         .buttonStyle(.bordered)
                 }
             } else if let article = displayedArticle {
-                ReaderWebView(
-                    article: article, offline: !offline.isOnline, textSize: textSize, font: settings.font,
-                    lineSpacing: settings.lineSpacing, column: settings.column,
-                    position: position, store: offline,
-                    selected: article.summary.id == entry.id, next: stories.neighbor(1),
-                    onPull: { state in
-                        if state == .ready, pull != .ready { thresholdFeedback += 1 }
-                        pull = state
-                    },
-                    advance: { if stories.selection == article.summary.id { move(by: 1, pull: true) } },
-                    highlights: highlights.highlights(for: article.summary.id),
-                    addHighlight: addHighlight, removeHighlight: requestRemoval,
-                    highlightError: { highlightingIssue = $0 },
-                    onTestState: { if readerTestState != $0 { readerTestState = $0 } },
-                    openLink: { link = BrowserLink(url: $0) },
-                    onError: {
-                        guard stories.selection == article.summary.id else { return }
-                        self.article = nil
-                        issue = "Paper could not display this article."
-                    },
-                    passage: passage
-                )
-                .allowsHitTesting(article.summary.id == entry.id)
-                .overlay(alignment: .bottom) {
-                    if pull != .idle, let next = stories.neighbor(1) {
-                        Label(pull == .ready ? "Release for \(next.headline)" : "Pull up for \(next.headline)",
-                              systemImage: pull == .ready ? "arrow.up.circle.fill" : "arrow.up")
-                            .font(.inter(13, .semibold))
-                            .foregroundStyle(theme.muted)
-                            .lineLimit(2)
-                            .padding(12)
-                            .background(theme.readerBackground)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .sensoryFeedback(.impact(weight: .light), trigger: thresholdFeedback)
+                articleWebView(article)
             } else {
                 ProgressView("Loading article")
                     .foregroundStyle(theme.muted)
@@ -152,144 +135,217 @@ struct ArticleReader: View {
         .font(.inter(14))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sensoryFeedback(.impact(weight: .light), trigger: readerFeedback)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                focusButton
-                moreMenu
-            }
-        }
-        .toolbarBackground(theme.readerBackground, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
-        .sheet(item: $link) { link in
-            SafariSheet(url: link.url)
-                .ignoresSafeArea()
-        }
+    }
+
+    private func articleWebView(_ article: Article) -> some View {
+        ReaderWebView(
+            article: article, offline: !offline.isOnline, textSize: textSize, font: settings.font,
+            lineSpacing: settings.lineSpacing, column: settings.column,
+            position: position, store: offline,
+            selected: article.summary.id == entry.id, next: stories.neighbor(1),
+            onPull: { state in
+                if state == .ready, pull != .ready { thresholdFeedback += 1 }
+                pull = state
+            },
+            advance: { if stories.selection == article.summary.id { move(by: 1, pull: true) } },
+            highlights: highlights.highlights(for: article.summary.id),
+            services: offline.isOnline ? services : ReaderServices(),
+            passageAction: perform, editNote: { editor = highlights.target($0, in: entry.id) },
+            removeHighlight: requestRemoval,
+            highlightError: { highlightingIssue = $0 },
+            onTestState: { if readerTestState != $0 { readerTestState = $0 } },
+            openLink: { link = BrowserLink(url: $0) },
+            onError: {
+                guard stories.selection == article.summary.id else { return }
+                self.article = nil
+                issue = "Paper could not display this article."
+            },
+            passage: passage
+        )
+        .allowsHitTesting(article.summary.id == entry.id)
         .overlay(alignment: .bottom) {
-            if let removedHighlight { undoToast(removedHighlight) }
+            if pull != .idle, let next = stories.neighbor(1) {
+                Label(pull == .ready ? "Release for \(next.headline)" : "Pull up for \(next.headline)",
+                      systemImage: pull == .ready ? "arrow.up.circle.fill" : "arrow.up")
+                    .font(.inter(13, .semibold))
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(2)
+                    .padding(12)
+                    .background(theme.readerBackground)
+                    .allowsHitTesting(false)
+            }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let fullTextIssue {
-                HStack {
-                    Text(fullTextIssue).foregroundStyle(theme.muted)
-                    Spacer()
-                    Button("Retry") { requestFullText(refresh: true) }
-                        .disabled(!offline.isOnline || extraction != nil)
-                    Button("Dismiss", systemImage: "xmark") { self.fullTextIssue = nil }
-                        .labelStyle(.iconOnly)
+        .sensoryFeedback(.impact(weight: .light), trigger: thresholdFeedback)
+    }
+
+    private var readerWithControls: some View {
+        readerContent
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    focusButton
+                    moreMenu
                 }
-                .font(.inter(13))
-                .padding(12)
-                .background(theme.panel)
             }
-            if let message = highlights.issue(for: entry.id) {
-                highlightStatus(message)
+            .toolbarBackground(theme.readerBackground, for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+            .sheet(item: $link) { link in
+                SafariSheet(url: link.url)
+                    .ignoresSafeArea()
             }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            #if DEBUG && targetEnvironment(simulator)
-            if PaperAPI.hasSimulatorFixtures {
-                VStack {
-                    Text(readerTestState).accessibilityIdentifier("reader-test-state")
-                    if let id = highlights.testLastClientID {
-                        Text(id.uuidString).accessibilityIdentifier("reader-test-client-id")
+            .overlay(alignment: .bottom) {
+                if let highlightUndo { undoToast(highlightUndo) }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { readerStatus }
+            .overlay(alignment: .bottomTrailing) {
+                #if DEBUG && targetEnvironment(simulator)
+                if PaperAPI.hasSimulatorFixtures {
+                    VStack {
+                        Text(readerTestState).accessibilityIdentifier("reader-test-state")
+                        if let id = highlights.testLastClientID {
+                            Text(id.uuidString).accessibilityIdentifier("reader-test-client-id")
+                        }
                     }
+                    .font(.system(size: 1))
+                    .foregroundStyle(theme.readerBackground)
+                    .allowsHitTesting(false)
                 }
-                .font(.system(size: 1))
-                .foregroundStyle(theme.readerBackground)
-                .allowsHitTesting(false)
+                #endif
             }
-            #endif
+    }
+
+    @ViewBuilder
+    private var readerStatus: some View {
+        if let fullTextIssue {
+            HStack {
+                Text(fullTextIssue).foregroundStyle(theme.muted)
+                Spacer()
+                Button("Retry") { requestFullText(refresh: true) }
+                    .disabled(!offline.isOnline || extraction != nil)
+                Button("Dismiss", systemImage: "xmark") { self.fullTextIssue = nil }
+                    .labelStyle(.iconOnly)
+            }
+            .font(.inter(13))
+            .padding(12)
+            .background(theme.panel)
         }
-        .task(id: scenePhase == .active ? entry.id : nil) {
-            if scenePhase == .active { await highlights.refresh(entryId: entry.id, api: api, onExpired: onExpired) }
+        if let kirbyStatus {
+            HStack {
+                Text(kirbyStatus)
+                Spacer()
+                if let kirbyURL { Link("Open Kirby", destination: kirbyURL) }
+                Button("Dismiss", systemImage: "xmark") { self.kirbyStatus = nil }.labelStyle(.iconOnly)
+            }
+            .font(.inter(14))
+            .padding(12)
+            .background(theme.panel)
         }
-        .alert("Highlight", isPresented: Binding(
-            get: { highlightingIssue != nil }, set: { if !$0 { highlightingIssue = nil } }
-        )) {
-            Button("OK") { highlightingIssue = nil }
-        } message: {
-            Text(highlightingIssue ?? "")
+        if let message = highlights.issue(for: entry.id) {
+            highlightStatus(message)
         }
-        .alert("Remove highlight and its notes?", isPresented: Binding(
-            get: { removeWithNotes != nil }, set: { if !$0 { removeWithNotes = nil } }
-        )) {
-            Button("Remove", role: .destructive) {
-                if let id = removeWithNotes { removeHighlight(id) }
+    }
+
+    private var readerWithAlerts: some View {
+        readerWithControls
+            .task(id: scenePhase == .active ? entry.id : nil) {
+                if scenePhase == .active { await highlights.refresh(entryId: entry.id, api: api, onExpired: onExpired) }
+            }
+            .alert("Highlight", isPresented: Binding(
+                get: { highlightingIssue != nil }, set: { if !$0 { highlightingIssue = nil } }
+            )) {
+                Button("OK") { highlightingIssue = nil }
+            } message: {
+                Text(highlightingIssue ?? "")
+            }
+            .alert("Remove highlight and its notes?", isPresented: Binding(
+                get: { removeWithNotes != nil }, set: { if !$0 { removeWithNotes = nil } }
+            )) {
+                Button("Remove", role: .destructive) {
+                    if let id = removeWithNotes { removeHighlight(id) }
+                    removeWithNotes = nil
+                }
+                Button("Cancel", role: .cancel) { removeWithNotes = nil }
+            }
+            .alert("Discard the pending highlight change?", isPresented: $confirmingCancel) {
+                Button("Discard change", role: .destructive) {
+                    highlights.cancelFailedChange(for: entry.id)
+                    Task { await highlights.refresh(entryId: entry.id, api: api, onExpired: onExpired) }
+                }
+                Button("Keep change", role: .cancel) {}
+            }
+    }
+
+    private var reader: some View {
+        readerWithAlerts
+            .onChange(of: entry.id) {
+                editor = nil
+                export = nil
+                discussion = nil
+                kirbyRequest = nil
+                kirbyStatus = nil
+                kirbyURL = nil
+                extraction = nil
+                fullTextIssue = nil
+                showingFeed = false
+                link = nil
+                highlightUndo = nil
                 removeWithNotes = nil
+                highlightingIssue = nil
+                confirmingCancel = false
+                readerTestState = ""
+                pull = .idle
             }
-            Button("Cancel", role: .cancel) { removeWithNotes = nil }
-        }
-        .alert("Discard the pending highlight change?", isPresented: $confirmingCancel) {
-            Button("Discard change", role: .destructive) {
-                highlights.cancelFailedChange(for: entry.id)
-                Task { await highlights.refresh(entryId: entry.id, api: api, onExpired: onExpired) }
+            .onDisappear { buffer.retain([]) }
+            .task(id: automaticTarget) {
+                guard let target = automaticTarget else { return }
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                let learned = target.mode == .auto ? await offline.learnedFullText(for: entry.feedId) : false
+                guard !Task.isCancelled, target == automaticTarget, extraction == nil,
+                      target.mode.shouldFetch(learned: learned || settings.learnedFullText(for: entry.feedId)),
+                      settings.beginAutomaticFullText(for: entry.id) else { return }
+                requestFullText(automatic: true)
             }
-            Button("Keep change", role: .cancel) {}
-        }
-        .onChange(of: entry.id) {
-            extraction = nil
-            fullTextIssue = nil
-            showingFeed = false
-            link = nil
-            removedHighlight = nil
-            removeWithNotes = nil
-            highlightingIssue = nil
-            confirmingCancel = false
-            readerTestState = ""
-            pull = .idle
-        }
-        .onDisappear { buffer.retain([]) }
-        .task(id: automaticTarget) {
-            guard let target = automaticTarget else { return }
-            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            let learned = target.mode == .auto ? await offline.learnedFullText(for: entry.feedId) : false
-            guard !Task.isCancelled, target == automaticTarget, extraction == nil,
-                  target.mode.shouldFetch(learned: learned || settings.learnedFullText(for: entry.feedId)),
-                  settings.beginAutomaticFullText(for: entry.id) else { return }
-            requestFullText(automatic: true)
-        }
-        .task(id: extraction) {
-            if let extraction { await loadFullText(extraction) }
-        }
-        .task(id: neighbors) {
-            let ids = neighbors
-            buffer.retain(Set(ids.adjacent + [ids.current]))
-            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-            if ids.next == nil, stories.hasMore, !stories.loading {
-                await stories.load(api: api, offline: offline, filter: filter, replacing: false, onExpired: onExpired)
+            .task(id: extraction) {
+                if let extraction { await loadFullText(extraction) }
             }
-            for id in ids.adjacent {
-                guard !Task.isCancelled else { return }
-                _ = try? await buffer.load(id, api: api, offline: offline, prefetch: true)
-            }
-        }
-        .task(id: Load(id: entry.id, retry: retry)) {
-            issue = nil
-            do {
-                if article == nil, let initialArticle { buffer.replace(initialArticle) }
-                var loaded = try await buffer.load(entry.id, api: api, offline: offline)
-                try Task.checkCancellation()
-                // Older downloads predate the kind field. Use the live list when available.
-                if loaded.summary.kind == nil { loaded.summary.kind = entry.kind }
-                let saved = await offline.readingPosition(entry, article: loaded.summary)
-                try Task.checkCancellation()
-                position = saved
-                if passage?.body == .feed { showingFeed = loaded.feedBody != nil }
-                article = loaded
-                if stories.selected?.id == entry.id, stories.selected?.read == false {
-                    change(.read, automatic: true)
+            .task(id: neighbors) {
+                let ids = neighbors
+                buffer.retain(Set(ids.adjacent + [ids.current]))
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                if ids.next == nil, stories.hasMore, !stories.loading {
+                    await stories.load(api: api, offline: offline, filter: filter, replacing: false, onExpired: onExpired)
                 }
-            } catch PaperError.expiredSignIn {
-                if !Task.isCancelled { onExpired() }
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                if case PaperError.unreachable = error { offline.disconnected() }
-                article = nil
-                issue = error.localizedDescription
+                for id in ids.adjacent {
+                    guard !Task.isCancelled else { return }
+                    _ = try? await buffer.load(id, api: api, offline: offline, prefetch: true)
+                }
             }
-        }
+            .task(id: Load(id: entry.id, retry: retry)) {
+                issue = nil
+                do {
+                    if article == nil, let initialArticle { buffer.replace(initialArticle) }
+                    var loaded = try await buffer.load(entry.id, api: api, offline: offline)
+                    try Task.checkCancellation()
+                    // Older downloads predate the kind field. Use the live list when available.
+                    if loaded.summary.kind == nil { loaded.summary.kind = entry.kind }
+                    let saved = await offline.readingPosition(entry, article: loaded.summary)
+                    try Task.checkCancellation()
+                    position = saved
+                    if passage?.body == .feed { showingFeed = loaded.feedBody != nil }
+                    article = loaded
+                    if stories.selected?.id == entry.id, stories.selected?.read == false {
+                        change(.read, automatic: true)
+                    }
+                } catch PaperError.expiredSignIn {
+                    if !Task.isCancelled { onExpired() }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if case PaperError.unreachable = error { offline.disconnected() }
+                    article = nil
+                    issue = error.localizedDescription
+                }
+            }
     }
 
     private struct AutomaticTarget: Equatable {
@@ -395,45 +451,58 @@ struct ArticleReader: View {
     private var moreMenu: some View {
         Menu("More", systemImage: "ellipsis") {
             safariButton
+            exportHighlightsButton
             Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
                 .keyboardShortcut(shortcut("k"))
                 .disabled(!stories.hasPrevious)
-            if fullTextAvailable {
-                Section {
-                    if displayedArticle?.fullText == true, article?.feedBody != nil {
-                        Button("Show feed version", systemImage: "doc.plaintext") {
-                            fullTextIssue = nil
-                            showingFeed = true
-                        }
-                        .disabled(!offline.isOnline || extraction != nil)
-                    }
-                    Button("Refresh full article", systemImage: "arrow.clockwise") {
-                        requestFullText(refresh: true)
-                    }
-                    .disabled(!offline.isOnline || extraction != nil)
-                    if !offline.isOnline { Text("Connect to load the full article.") }
-                    Picker("Full text for this feed", selection: Binding(
-                        get: { settings.fullTextMode(for: entry.feedId) },
-                        set: { mode in
-                            Task {
-                                await settings.set(.fullText(entry.feedId), to: mode.rawValue,
-                                                   api: api, onExpired: onExpired)
-                            }
-                        }
-                    )) {
-                        ForEach(FullTextMode.allCases, id: \.self) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                }
-            }
+            if fullTextAvailable { fullTextMenu }
             Button("Copy link", systemImage: "link") {
                 if let originalURL { UIPasteboard.general.url = originalURL }
             }
             .disabled(originalURL == nil)
         }
         .accessibilityIdentifier("reader-more")
+    }
+
+    private var exportHighlightsButton: some View {
+        Button("Export highlights", systemImage: "square.and.arrow.up") {
+            let rows = highlights.rows(for: entry.id)
+            let page = LibraryAnnotationPage(items: rows, parents: [:], next: nil)
+            export = AnnotationExport.Request(articleID: entry.id, cached: page, online: false,
+                                              changes: HighlightStore.Changes(edits: []))
+        }
+        .disabled(highlights.rows(for: entry.id).isEmpty)
+    }
+
+    private var fullTextMenu: some View {
+        Section {
+            if displayedArticle?.fullText == true, article?.feedBody != nil {
+                Button("Show feed version", systemImage: "doc.plaintext") {
+                    fullTextIssue = nil
+                    showingFeed = true
+                }
+                .disabled(!offline.isOnline || extraction != nil)
+            }
+            Button("Refresh full article", systemImage: "arrow.clockwise") {
+                requestFullText(refresh: true)
+            }
+            .disabled(!offline.isOnline || extraction != nil)
+            if !offline.isOnline { Text("Connect to load the full article.") }
+            Picker("Full text for this feed", selection: Binding(
+                get: { settings.fullTextMode(for: entry.feedId) },
+                set: { mode in
+                    Task {
+                        await settings.set(.fullText(entry.feedId), to: mode.rawValue,
+                                           api: api, onExpired: onExpired)
+                    }
+                }
+            )) {
+                ForEach(FullTextMode.allCases, id: \.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.menu)
+        }
     }
 
     private struct Load: Equatable {
@@ -461,9 +530,43 @@ struct ArticleReader: View {
         .background(theme.panel)
     }
 
-    private func addHighlight(_ anchor: PassageAnchor) {
-        guard article?.summary.id == entry.id, stories.selection == entry.id else { return }
-        if highlights.add(anchor, to: entry.id) { Diagnostics.record(.highlightCreated) }
+    private func perform(_ action: PassageAction, anchor: PassageAnchor) {
+        guard let article = displayedArticle, article.summary.id == entry.id, stories.selection == entry.id else { return }
+        switch action {
+        case .highlight, .pencil:
+            let client = UUID()
+            guard highlights.add(anchor, to: entry.id, article: article, clientId: client) else { return }
+            Diagnostics.record(action == .pencil ? .highlightCreatedPencil : .highlightCreated)
+            if action == .pencil {
+                highlightUndo = HighlightUndo(highlightID: client.uuidString, anchor: anchor, added: true)
+            }
+        case .note:
+            editor = highlights.noteTarget(for: anchor, in: article)
+        case .discuss:
+            guard offline.isOnline, services.discussionConfigured == true else { return }
+            discussion = DiscussionTarget(entryId: entry.id, fullText: article.fullText, quote: anchor.quote.exact)
+            Diagnostics.record(.discussOpened)
+        case .kirby:
+            guard offline.isOnline, services.kirbyConfigured == true, kirbyRequest == nil else { return }
+            let request = UUID()
+            kirbyRequest = request
+            kirbyStatus = "Creating Kirby draft"
+            kirbyURL = nil
+            Task {
+                defer { if kirbyRequest == request { kirbyRequest = nil } }
+                do {
+                    let url = try await api.createKirbyNote(title: article.summary.title, sourceUrl: article.url,
+                                                          quote: anchor.quote.exact)
+                    guard kirbyRequest == request else { return }
+                    Diagnostics.record(.kirbyNoteCreated)
+                    kirbyURL = url
+                    kirbyStatus = "Kirby note draft created"
+                } catch PaperError.expiredSignIn { onExpired() }
+                catch {
+                    if kirbyRequest == request { kirbyStatus = "Couldn't create Kirby note. " + error.localizedDescription }
+                }
+            }
+        }
     }
 
     private func requestRemoval(_ id: String) {
@@ -477,16 +580,19 @@ struct ArticleReader: View {
         guard highlights.remove(id, from: entry.id) else { return }
         Diagnostics.record(.highlightRemoved)
         if offerUndo, let anchor {
-            removedHighlight = RemovedHighlight(highlightID: id, anchor: anchor)
+            highlightUndo = HighlightUndo(highlightID: id, anchor: anchor)
         }
     }
 
-    private func undoToast(_ removal: RemovedHighlight) -> some View {
+    private func undoToast(_ removal: HighlightUndo) -> some View {
         HStack(spacing: 12) {
-            Text("Highlight removed")
+            Text(removal.added ? "Highlighted" : "Highlight removed")
             Button {
-                if highlights.undoRemoval(removal.highlightID, anchor: removal.anchor, in: entry.id) {
-                    removedHighlight = nil
+                if removal.added {
+                    requestRemoval(removal.highlightID)
+                    highlightUndo = nil
+                } else if highlights.undoRemoval(removal.highlightID, anchor: removal.anchor, in: entry.id) {
+                    highlightUndo = nil
                 }
             } label: {
                 Text("Undo")
@@ -505,7 +611,7 @@ struct ArticleReader: View {
         .task(id: removal.id) {
             do { try await Task.sleep(for: .seconds(15)) }
             catch { return }
-            if removedHighlight?.id == removal.id { removedHighlight = nil }
+            if highlightUndo?.id == removal.id { highlightUndo = nil }
         }
     }
 
@@ -566,10 +672,11 @@ struct ArticleReader: View {
     }
 }
 
-private struct RemovedHighlight: Identifiable {
+private struct HighlightUndo: Identifiable {
     let id = UUID()
     let highlightID: String
     let anchor: PassageAnchor
+    var added = false
 }
 
 struct BrowserLink: Identifiable {
@@ -579,9 +686,20 @@ struct BrowserLink: Identifiable {
 
 struct ActivitySheet: UIViewControllerRepresentable {
     let url: URL
+    var text: String? = nil
+    var onComplete: (@MainActor @Sendable () -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        var items: [Any] = [url]
+        if let text { items.append(text) }
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let onComplete {
+            controller.completionWithItemsHandler = { _, completed, _, error in
+                guard completed, error == nil else { return }
+                Task { @MainActor in onComplete() }
+            }
+        }
+        return controller
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

@@ -264,6 +264,10 @@ final class OfflineLibrary {
         try? await store.saveBriefing(detail)
     }
 
+    func savedAnnotations(_ entryId: String) async -> [LibraryAnnotation]? {
+        try? await store.savedAnnotations(entryId)
+    }
+
     func libraryFeature<Value: Codable & Sendable>(_ key: String) async -> Value? {
         try? await store.libraryFeature(key)
     }
