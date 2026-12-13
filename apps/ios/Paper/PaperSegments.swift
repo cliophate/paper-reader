@@ -21,43 +21,45 @@ struct PaperSegments<Value: Equatable>: UIViewRepresentable {
     }
 
     func updateUIView(_ control: UISegmentedControl, context: Context) {
-        context.coordinator.picker = self
-        for (index, value) in values.enumerated() {
-            let text = title(value)
-            if control.titleForSegment(at: index) != text { control.setTitle(text, forSegmentAt: index) }
-        }
-        if control.apportionsSegmentWidthsByContent != sizeToContent {
-            control.apportionsSegmentWidthsByContent = sizeToContent
-        }
-        let targetIndex = values.firstIndex(of: selection) ?? UISegmentedControl.noSegment
-        if control.selectedSegmentIndex != targetIndex {
-            control.selectedSegmentIndex = targetIndex
-        }
-        let style = Coordinator.Style(
-            selectedTint: theme.selected,
-            muted: theme.muted,
-            signal: theme.signal,
-            sizeToContent: sizeToContent,
-            contentSizeCategory: control.traitCollection.preferredContentSizeCategory
-        )
-        guard context.coordinator.appliedStyle != style else { return }
-        context.coordinator.appliedStyle = style
-        control.selectedSegmentTintColor = UIColor(theme.selected)
-        let font = UIFont(name: "Inter-SemiBold", size: 13) ?? .systemFont(ofSize: 13, weight: .semibold)
-        let metrics = UIFontMetrics(forTextStyle: .footnote)
-        if sizeToContent {
-            let normal = UIFont(name: "Inter-Regular", size: 13) ?? .systemFont(ofSize: 13)
+        PerformanceTrace.measure("PaperSegments.update") {
+            context.coordinator.picker = self
+            for (index, value) in values.enumerated() {
+                let text = title(value)
+                if control.titleForSegment(at: index) != text { control.setTitle(text, forSegmentAt: index) }
+            }
+            if control.apportionsSegmentWidthsByContent != sizeToContent {
+                control.apportionsSegmentWidthsByContent = sizeToContent
+            }
+            let targetIndex = values.firstIndex(of: selection) ?? UISegmentedControl.noSegment
+            if control.selectedSegmentIndex != targetIndex {
+                control.selectedSegmentIndex = targetIndex
+            }
+            let style = Coordinator.Style(
+                selectedTint: theme.selected,
+                muted: theme.muted,
+                signal: theme.signal,
+                sizeToContent: sizeToContent,
+                contentSizeCategory: control.traitCollection.preferredContentSizeCategory
+            )
+            guard context.coordinator.appliedStyle != style else { return }
+            context.coordinator.appliedStyle = style
+            control.selectedSegmentTintColor = UIColor(theme.selected)
+            let font = UIFont(name: "Inter-SemiBold", size: 13) ?? .systemFont(ofSize: 13, weight: .semibold)
+            let metrics = UIFontMetrics(forTextStyle: .footnote)
+            if sizeToContent {
+                let normal = UIFont(name: "Inter-Regular", size: 13) ?? .systemFont(ofSize: 13)
+                control.setTitleTextAttributes([
+                    .foregroundColor: UIColor(theme.muted),
+                    .font: metrics.scaledFont(for: normal, maximumPointSize: 16, compatibleWith: control.traitCollection),
+                ], for: .normal)
+            }
             control.setTitleTextAttributes([
-                .foregroundColor: UIColor(theme.muted),
-                .font: metrics.scaledFont(for: normal, maximumPointSize: 16, compatibleWith: control.traitCollection),
-            ], for: .normal)
+                .foregroundColor: UIColor(theme.signal),
+                .font: sizeToContent
+                    ? metrics.scaledFont(for: font, maximumPointSize: 16, compatibleWith: control.traitCollection)
+                    : UIFont.systemFont(ofSize: 13, weight: .semibold),
+            ], for: .selected)
         }
-        control.setTitleTextAttributes([
-            .foregroundColor: UIColor(theme.signal),
-            .font: sizeToContent
-                ? metrics.scaledFont(for: font, maximumPointSize: 16, compatibleWith: control.traitCollection)
-                : UIFont.systemFont(ofSize: 13, weight: .semibold),
-        ], for: .selected)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }

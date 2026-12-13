@@ -80,6 +80,10 @@ private func makeHeartbeatTimer(
                     metrics.loggedStall = false
                     let ms = heartbeatMilliseconds(since.duration(to: now))
                     metrics.samples += 1
+                    metrics.recent.append((ms: ms, phase: phase))
+                    if metrics.recent.count > MainActorHeartbeat.recentWindow {
+                        metrics.recent.removeFirst(metrics.recent.count - MainActorHeartbeat.recentWindow)
+                    }
                     if ms > metrics.maxLatencyMs {
                         metrics.maxLatencyMs = ms
                         metrics.worstPhase = phase
@@ -98,15 +102,29 @@ private func makeHeartbeatTimer(
 @MainActor
 final class MainActorHeartbeat {
     static let shared = MainActorHeartbeat()
+    nonisolated static let recentWindow = 8
 
     struct Metrics: Sendable {
         var samples = 0
         var maxLatencyMs = 0
         var worstPhase = "none"
+        var maxSelfMs = 0
+        var slowestSelfPhase = "none"
         var activePhase = "idle"
         var inFlightPhase = "idle"
         var inFlightSince: ContinuousClock.Instant?
         var loggedStall = false
+        var recent: [(ms: Int, phase: String)] = []
+    }
+
+    struct Snapshot: Sendable {
+        let samples: Int
+        let maxMs: Int
+        let phase: String
+        let recentMs: Int
+        let recentPhase: String
+        let selfMaxMs: Int
+        let selfPhase: String
     }
 
     private let signposter = OSSignposter(subsystem: "io.github.cliophate.paper", category: "MainActor")
@@ -144,25 +162,33 @@ final class MainActorHeartbeat {
             metrics.samples = 0
             metrics.maxLatencyMs = 0
             metrics.worstPhase = "none"
+            metrics.maxSelfMs = 0
+            metrics.slowestSelfPhase = "none"
             metrics.inFlightSince = nil
             metrics.inFlightPhase = "idle"
             metrics.loggedStall = false
+            metrics.recent.removeAll(keepingCapacity: true)
         }
     }
 
     func measure<T>(_ name: StaticString, _ body: @MainActor () throws -> T) rethrows -> T {
         let interval = signposter.beginInterval(name)
         let phase = String(describing: name)
+        let started = ContinuousClock.now
         let previous = sharedState.withLock { metrics -> String in
             let prior = metrics.activePhase
             metrics.activePhase = phase
-            if metrics.inFlightSince != nil, metrics.inFlightPhase == "idle" {
-                metrics.inFlightPhase = phase
-            }
             return prior
         }
         defer {
-            sharedState.withLock { $0.activePhase = previous }
+            let elapsedMs = heartbeatMilliseconds(started.duration(to: .now))
+            sharedState.withLock { metrics in
+                metrics.activePhase = previous
+                if elapsedMs > metrics.maxSelfMs {
+                    metrics.maxSelfMs = elapsedMs
+                    metrics.slowestSelfPhase = phase
+                }
+            }
             signposter.endInterval(name, interval)
         }
         return try body()
@@ -175,24 +201,43 @@ final class MainActorHeartbeat {
         return try await body()
     }
 
-    nonisolated func snapshot() -> (samples: Int, maxMs: Int, phase: String) {
+    nonisolated func snapshot() -> Snapshot {
         sharedState.withLock { metrics in
             var maxMs = metrics.maxLatencyMs
             var phase = metrics.worstPhase
+            var recentMs = 0
+            var recentPhase = "none"
+            for sample in metrics.recent where sample.ms >= recentMs {
+                recentMs = sample.ms
+                recentPhase = sample.phase
+            }
             if let since = metrics.inFlightSince {
                 let live = heartbeatMilliseconds(since.duration(to: .now))
+                let livePhase = metrics.inFlightPhase != "idle" ? metrics.inFlightPhase : metrics.activePhase
                 if live > maxMs {
                     maxMs = live
-                    phase = metrics.inFlightPhase != "idle" ? metrics.inFlightPhase : metrics.activePhase
+                    phase = livePhase
+                }
+                if live > recentMs {
+                    recentMs = live
+                    recentPhase = livePhase
                 }
             }
-            return (metrics.samples, maxMs, phase)
+            return Snapshot(
+                samples: metrics.samples,
+                maxMs: maxMs,
+                phase: phase,
+                recentMs: recentMs,
+                recentPhase: recentPhase,
+                selfMaxMs: metrics.maxSelfMs,
+                selfPhase: metrics.slowestSelfPhase
+            )
         }
     }
 
     nonisolated func report() -> String {
-        let current = snapshot()
-        return "samples=\(current.samples) max=\(current.maxMs)ms phase=\(current.phase)"
+        let s = snapshot()
+        return "samples=\(s.samples) max=\(s.maxMs)ms phase=\(s.phase) recent=\(s.recentMs)ms recentPhase=\(s.recentPhase) selfMax=\(s.selfMaxMs)ms selfPhase=\(s.selfPhase)"
     }
 }
 

@@ -196,7 +196,10 @@ struct LibraryScreen: View {
     }
 
     private func libraryColumns(filter: StoryFilter, width: CGFloat, portrait: Bool) -> some View {
-        let visibility = Binding<NavigationSplitViewVisibility>(get: { columnVisibility }, set: { value in
+        let effectiveVisibility = (!portrait && !hasSelection && columnVisibility == .detailOnly)
+            ? landscapeLevel.visible(hasSelection: false)
+            : columnVisibility
+        let visibility = Binding<NavigationSplitViewVisibility>(get: { effectiveVisibility }, set: { value in
             // During restoration the split view can report an empty detail
             // column as fullscreen. Preserve the user's saved layout.
             if value == .detailOnly, !hasSelection { return }
