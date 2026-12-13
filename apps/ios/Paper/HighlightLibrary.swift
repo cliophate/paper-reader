@@ -104,7 +104,7 @@ struct HighlightLibrary: View {
 
     var body: some View {
         let groups = displayed?.groups ?? []
-        List {
+        List(selection: Binding<Int?>(get: { selected }, set: select)) {
             if let issue {
                 Text(issue).font(.inter(13, relativeTo: .footnote))
                     .foregroundStyle(theme.muted)
@@ -130,9 +130,7 @@ struct HighlightLibrary: View {
             ForEach(groups) { group in
                 Section {
                     ForEach(group.highlights) { item in
-                        Button {
-                            open(group.id, item.id, item.anchor)
-                        } label: {
+                        NavigationLink(value: item.id) {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(item.anchor.quote.exact)
                                     .font(.literata(17, relativeTo: .body))
@@ -147,7 +145,6 @@ struct HighlightLibrary: View {
                             .padding(.vertical, 6)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                         .accessibilityElement(children: .combine)
                         .accessibilityHint("Opens \(group.title) at this passage")
                         .accessibilityAddTraits(selected == item.id ? [.isSelected] : [])
@@ -183,6 +180,16 @@ struct HighlightLibrary: View {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
             await load(term: query)
+        }
+    }
+
+    private func select(_ id: Int?) {
+        guard let id, id != selected, let groups = displayed?.groups else { return }
+        for group in groups {
+            if let highlight = group.highlights.first(where: { $0.id == id }) {
+                open(group.id, highlight.id, highlight.anchor)
+                return
+            }
         }
     }
 

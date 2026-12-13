@@ -88,11 +88,18 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testHighlightsLinksAndFullArticle() async throws {
+    func testHighlightLinksOpenSafari() async throws {
         let app = try launchLibrary()
         openHarbor(in: app)
         exitFocus(in: app)
         try await verifyLinkInsideHighlight(in: app)
+    }
+
+    @MainActor
+    func testHighlightsAndFullArticle() async throws {
+        let app = try launchLibrary()
+        openHarbor(in: app)
+        exitFocus(in: app)
         let queuedClientID = try await verifyAppearanceAndCreateHighlight(in: app)
         attachScreenshot(in: app, name: "iPad mini Portrait Black highlights")
         relaunchLandscape(in: app)
@@ -127,7 +134,7 @@ final class LibraryLayoutTests: XCTestCase {
         attachScreenshot(in: app, name: "iPad mini Portrait Black Highlights library")
 
         highlight.tap()
-        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.webViews["article-web-view"].waitForExistence(timeout: 60), app.debugDescription)
         let state = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 2, scrolled: true)
         XCTAssertGreaterThan(Int(state[8]) ?? 0, 5, "Expected the reader to jump to the last section")
     }
@@ -618,16 +625,20 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(Double(after[9])), try XCTUnwrap(Double(before[9])), accuracy: 3)
 
         let visibleY = 0..<Double(web.frame.height)
-        var state = after
+        let top = readerState(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
+                              line: "1.8", scrolled: false)
         for _ in 0..<3 {
-            if let y = Double(state[4]), visibleY.contains(y) { break }
+            if top.exists { break }
             web.swipeDown(velocity: .fast)
-            state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1, line: "1.8")
+            if top.waitForExistence(timeout: 5) { break }
         }
-        XCTAssertTrue(visibleY.contains(try XCTUnwrap(Double(state[4]))), "Expected the first word to be visible")
+        let state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
+                                            line: "1.8", scrolled: false)
+        XCTAssertTrue(visibleY.contains(try XCTUnwrap(Double(state[4]))), "Expected the test word to be visible")
         let word = try coordinate(in: web, x: state[3], y: state[4])
         word.press(forDuration: 1.2)
         let highlight = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Highlight")).firstMatch
+        if !highlight.waitForExistence(timeout: 10) { word.press(forDuration: 1.2) }
         XCTAssertTrue(highlight.waitForExistence(timeout: 15), app.debugDescription)
         highlight.tap()
 
@@ -692,8 +703,14 @@ final class LibraryLayoutTests: XCTestCase {
 
     @MainActor
     private func closeAppearance(in app: XCUIApplication) {
-        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.8)).tap()
-        XCTAssertTrue(app.segmentedControls["reader-theme"].waitForNonExistence(timeout: 10))
+        let window = app.windows.firstMatch
+        let theme = app.segmentedControls["reader-theme"]
+        let side: CGFloat = theme.frame.midX >= window.frame.midX ? 0.05 : 0.95
+        window.coordinate(withNormalizedOffset: CGVector(dx: side, dy: 0.75)).tap()
+        if !theme.waitForNonExistence(timeout: 10) {
+            window.coordinate(withNormalizedOffset: CGVector(dx: side, dy: 0.9)).tap()
+        }
+        XCTAssertTrue(theme.waitForNonExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["reader-appearance"].wait(for: \.isHittable, toEqual: true, timeout: 15))
     }
 

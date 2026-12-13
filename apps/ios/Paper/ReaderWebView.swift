@@ -482,8 +482,10 @@ struct ReaderWebView: UIViewRepresentable {
                 const range = document.createRange();
                 const word = paragraph?.firstChild;
                 if (word?.nodeType === Node.TEXT_NODE) {
-                    range.setStart(word, 0);
-                    range.setEnd(word, Math.min(3, word.length));
+                    const target = word.textContent.match(/[A-Za-z]{5,}/);
+                    const start = target?.index ?? 0;
+                    range.setStart(word, start);
+                    range.setEnd(word, start + (target?.[0].length ?? Math.min(3, word.length)));
                 }
                 const rect = range.getBoundingClientRect();
                 const loaded = [...document.fonts].some(face =>
