@@ -1,0 +1,48 @@
+{
+  "id": "synthetic-morning",
+  "kind": "morning",
+  "subject": "Morning Paper Briefing | The harbor survey",
+  "status": "on-demand",
+  "windowStart": "2026-09-10T18:00:00.000Z",
+  "cutoff": "2026-09-11T06:00:00.000Z",
+  "createdAt": "2026-09-11T06:10:00.000Z",
+  "deliveredAt": null,
+  "acknowledgedAt": null,
+  "feedback": null,
+  "entryCount": 1,
+  "unreadCount": 1,
+  "missingCount": 0,
+  "selection": {
+    "intro": "The survey crew released a new chart of the harbor.",
+    "news": [
+      {
+        "headline": "A new chart for the harbor",
+        "summary": "The chart traces both channels and the old ferry route.",
+        "role": "lead",
+        "entryIds": [
+          "synthetic-entry-12"
+        ]
+      }
+    ],
+    "worthNoticing": [],
+    "social": []
+  },
+  "sourceIds": [
+    "synthetic-entry-12"
+  ],
+  "sources": [
+    {
+      "id": "synthetic-entry-12",
+      "url": "https://notes.example.org/harbor",
+      "title": "Making a map of the harbor",
+      "feedTitle": "Field Notes",
+      "author": "Alex Example",
+      "read": false,
+      "thumbnailUrl": "",
+      "kind": "article",
+      "text": ""
+    }
+  ],
+  "html": "<html><body>Synthetic email</body></html>",
+  "text": "Synthetic email"
+}

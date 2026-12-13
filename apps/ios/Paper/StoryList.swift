@@ -344,6 +344,15 @@ struct StoryFilter: Hashable {
 
 @Observable @MainActor
 final class StoryListModel {
+    init(article: Entry? = nil) {
+        if let article {
+            entries = [article]
+            selection = article.id
+            loading = false
+            replacing = false
+        }
+    }
+
     var search = ""
     var searchPresented = false
     var selection: String? {

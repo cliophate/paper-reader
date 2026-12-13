@@ -37,6 +37,7 @@ struct LibraryScreen: View {
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var stories = StoryListModel()
     @State private var reader = ReaderPresentation()
+    @State private var features = LibraryFeatureRoutes()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("readerPortraitLevel") private var portraitLevel: ReaderLevel = .article
     @AppStorage("readerLandscapeLevel") private var landscapeLevel: ReaderLevel = .list
@@ -61,70 +62,27 @@ struct LibraryScreen: View {
         let activeReadFilter = active == .starred ? $starredReadFilter : $readFilter
         let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines),
                                  readFilter: activeReadFilter.wrappedValue)
-        let visibility = Binding(get: { columnVisibility }, set: { value in
-            // During restoration the split view can report an empty detail
-            // column as fullscreen. Preserve the user's saved layout.
-            if value == .detailOnly, stories.selection == nil { return }
-            guard value != columnVisibility else { return }
-            if setInitialColumns, sizeClass != .compact, let level = ReaderLevel(visibility: value) {
-                choose(level)
-            } else {
-                columnVisibility = value
-            }
-        })
-        return NavigationSplitView(columnVisibility: visibility, preferredCompactColumn: $compactColumn) {
-            sidebar
-                .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
-        } content: {
-            ScrollViewReader { proxy in
-                StoryList(
-                    stories: stories, readFilter: activeReadFilter, api: model.api, offline: model.offline, filter: filter,
-                    navigation: stories.sidebar(model.navigation), openStream: { destination in
-                        readFilter = .unread
-                        stream = destination
-                    },
-                    onExpired: onExpired, onUpdate: refresh
-                )
-                .id(active)
-                .onChange(of: stories.selection, initial: true) {
-                    if columnVisibility != .detailOnly, let id = stories.selection { proxy.scrollTo(id) }
-                }
-                .onChange(of: columnVisibility) {
-                    if columnVisibility != .detailOnly, let id = stories.selection { proxy.scrollTo(id) }
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 300, ideal: 356, max: 430)
-            .background {
-                if width >= 900 {
-                    InitialColumnVisibility { splitView in
-                        guard !setInitialColumns else { return }
-                        setInitialColumns = true
-                        restoreColumns()
-                        if columnVisibility == .doubleColumn {
-                            UIView.performWithoutAnimation { splitView?.hide(.primary) }
-                        }
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Settings", systemImage: "gearshape", action: showSettings)
-                        .accessibilityIdentifier("library-settings")
-                }
-            }
-        } detail: {
-            detailColumn(filter: filter)
-                .onGeometryChange(for: Bool.self) { $0.size.width > 0 && width < 900 } action: { hasLayout in
-                    guard hasLayout, !setInitialColumns else { return }
-                    setInitialColumns = true
+        let columns = libraryColumns(active: active, filter: filter, readFilter: activeReadFilter, width: width)
+        let navigation = columns.modifier(LibraryFeatureNavigation(
+            routes: features,
+            onDestination: {
+                if portrait, features.destination == nil {
+                    compactColumn = .sidebar
+                    columnVisibility = .all
+                } else {
+                    compactColumn = .content
                     restoreColumns()
                 }
-        }
-        .navigationSplitViewStyle(.balanced)
-        .environment(model.offline)
-        .background(theme.bg.ignoresSafeArea())
+            },
+            onReader: {
+                reader.showingAppearance = false
+                reader.share = nil
+                if !portrait, features.reader != nil {
+                    restoreColumns()
+                    compactColumn = .detail
+                }
+            }
+        ))
         .onChange(of: stream) {
             stories.search = ""
             stories.searchPresented = false
@@ -133,12 +91,13 @@ struct LibraryScreen: View {
             if width < 900 { columnVisibility = .doubleColumn }
         }
         .onChange(of: stories.selection) { old, new in
+            guard features.destination == nil else { return }
             reader.showingAppearance = false
             reader.share = nil
             if old == nil || new == nil { restoreColumns() }
             if new != nil { compactColumn = .detail }
         }
-        .task(id: filter) {
+        let lists = navigation.task(id: filter) {
             await stories.reset(to: filter, api: model.api, offline: model.offline, onExpired: onExpired)
         }
         .task(id: model.offline.version) { await stories.reloadLocal(model.offline, filter: filter) }
@@ -166,7 +125,7 @@ struct LibraryScreen: View {
                 Task { await stories.reloadCurrent(api: model.api, offline: model.offline, onExpired: onExpired) }
             }
         }
-        .task(id: scenePhase) {
+        let sync = lists.task(id: scenePhase) {
             if scenePhase == .active { await refresh() }
         }
         .task(id: scenePhase) {
@@ -180,7 +139,7 @@ struct LibraryScreen: View {
                 await model.highlights.syncWhileActive(api: model.api, onExpired: onExpired)
             }
         }
-        .alert("Article update failed", isPresented: Binding(
+        return sync.alert("Article update failed", isPresented: Binding<Bool>(
             get: { stories.actionIssue != nil },
             set: { if !$0 { stories.actionIssue = nil } }
         )) {
@@ -188,7 +147,7 @@ struct LibraryScreen: View {
         } message: {
             Text(stories.actionIssue ?? "")
         }
-        .alert("Article sync", isPresented: Binding(
+        .alert("Article sync", isPresented: Binding<Bool>(
             get: { model.offline.notice != nil },
             set: { if !$0 { model.offline.dismissNotice() } }
         )) {
@@ -198,9 +157,117 @@ struct LibraryScreen: View {
         }
     }
 
+    @ViewBuilder
+    private func libraryColumns(active: Stream, filter: StoryFilter, readFilter: Binding<ReadFilter>,
+                                width: CGFloat) -> some View {
+        if portrait, features.destination != nil {
+            PortraitFeatureLibrary(routes: features, model: model, onExpired: onExpired) {
+                detailColumn(filter: filter, standaloneFeature: true)
+            }
+        } else {
+            splitView(active: active, filter: filter, readFilter: readFilter, width: width)
+        }
+    }
+
+    private func splitView(active: Stream, filter: StoryFilter, readFilter activeReadFilter: Binding<ReadFilter>,
+                           width: CGFloat) -> some View {
+        let visibility = Binding<NavigationSplitViewVisibility>(get: { columnVisibility }, set: { value in
+            // During restoration the split view can report an empty detail
+            // column as fullscreen. Preserve the user's saved layout.
+            if value == .detailOnly, !hasSelection { return }
+            guard value != columnVisibility else { return }
+            if setInitialColumns, sizeClass != .compact, let level = ReaderLevel(visibility: value) {
+                choose(level)
+            } else {
+                columnVisibility = value
+            }
+        })
+        return NavigationSplitView(columnVisibility: visibility, preferredCompactColumn: $compactColumn) {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
+        } content: {
+            if features.destination != nil {
+                features.list(model: model, onExpired: onExpired)
+                    .navigationSplitViewColumnWidth(min: 300, ideal: 356, max: 430)
+            } else {
+                storyColumn(active: active, filter: filter, readFilter: activeReadFilter, width: width)
+            }
+        } detail: {
+            detailColumn(filter: filter)
+                .onGeometryChange(for: Bool.self) { $0.size.width > 0 && width < 900 } action: { hasLayout in
+                    guard hasLayout, !setInitialColumns else { return }
+                    setInitialColumns = true
+                    restoreColumns()
+                }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .environment(model.offline)
+        .background(theme.bg.ignoresSafeArea())
+    }
+
+    private func storyColumn(active: Stream, filter: StoryFilter, readFilter activeReadFilter: Binding<ReadFilter>,
+                             width: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            StoryList(
+                stories: stories, readFilter: activeReadFilter, api: model.api, offline: model.offline, filter: filter,
+                navigation: stories.sidebar(model.navigation), openStream: { destination in
+                    readFilter = .unread
+                    stream = destination
+                },
+                onExpired: onExpired, onUpdate: refresh
+            )
+            .id(active)
+            .onChange(of: stories.selection, initial: true) {
+                if columnVisibility != .detailOnly, let id = stories.selection { proxy.scrollTo(id) }
+            }
+            .onChange(of: columnVisibility) {
+                if columnVisibility != .detailOnly, let id = stories.selection { proxy.scrollTo(id) }
+            }
+        }
+        .navigationSplitViewColumnWidth(min: 300, ideal: 356, max: 430)
+        .background {
+            if width >= 900 {
+                InitialColumnVisibility { splitView in
+                    guard !setInitialColumns else { return }
+                    setInitialColumns = true
+                    restoreColumns()
+                    if columnVisibility == .doubleColumn {
+                        UIView.performWithoutAnimation { splitView?.hide(.primary) }
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Settings", systemImage: "gearshape", action: showSettings)
+                    .accessibilityIdentifier("library-settings")
+            }
+        }
+    }
+
+    private var destination: Binding<Destination?> {
+        Binding(get: { features.destination ?? stream.map(Destination.stream) }, set: { value in
+            // Removing the split view in portrait can clear its sidebar selection.
+            if value == nil, portrait, features.destination != nil { return }
+            if case .stream(let selected) = value {
+                if features.destination != nil { features.destination = nil }
+                if stream != selected { stream = selected }
+            } else {
+                if features.destination != value { features.destination = value }
+                if value == nil, stream != nil { stream = nil }
+            }
+        })
+    }
+
+    private var hasSelection: Bool {
+        features.destination != nil ? features.reader != nil : stories.selection != nil
+    }
+
     private var sidebar: some View {
         let navigation = stories.sidebar(model.navigation)
-        return List(selection: $stream) {
+        return List(selection: destination) {
             Section {
                 sidebarLink("All", to: .all, count: navigation?.unread) {
                     Image(systemName: "tray")
@@ -209,6 +276,14 @@ struct LibraryScreen: View {
                     Image(systemName: "star")
                 }
             }
+            #if DEBUG && targetEnvironment(simulator)
+            if PaperAPI.simulatorFixtures?["/api/briefings"] != nil {
+                Section {
+                    featureLink("Briefings", symbol: "newspaper", to: .briefings)
+                    featureLink("Highlights", symbol: "highlighter", to: .highlights)
+                }
+            }
+            #endif
             if let navigation {
                 if !navigation.savedViews.isEmpty {
                     Section {
@@ -288,28 +363,45 @@ struct LibraryScreen: View {
         _ title: String, to destination: Stream, count: Int?, indent: CGFloat = 0,
         @ViewBuilder mark: () -> Mark
     ) -> some View {
-        NavigationLink(value: destination) {
+        NavigationLink(value: Destination.stream(destination)) {
             HStack(spacing: 8) {
                 mark()
                     .frame(minWidth: 21)
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(.inter(14, stream == destination ? .semibold : .regular))
+                    .font(.inter(14, self.destination.wrappedValue == .stream(destination) ? .semibold : .regular))
                 Spacer(minLength: 4)
                 SidebarCount(count: count)
             }
             .padding(.leading, indent)
-            .foregroundStyle(stream == destination ? theme.signal : theme.muted)
+            .foregroundStyle(self.destination.wrappedValue == .stream(destination) ? theme.signal : theme.muted)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
         .accessibilityValue(countLabel(count, starred: destination == .starred))
-        .listRowBackground(stream == destination ? theme.selected : theme.panel)
+        .listRowBackground(self.destination.wrappedValue == .stream(destination) ? theme.selected : theme.panel)
     }
 
-    private func detailColumn(filter: StoryFilter) -> some View {
+    private func featureLink(_ title: String, symbol: String, to destination: Destination) -> some View {
+        let selected = features.destination == destination
+        return NavigationLink(value: destination) {
+            Label(title, systemImage: symbol)
+                .font(.inter(14, selected ? .semibold : .regular))
+                .foregroundStyle(selected ? theme.signal : theme.muted)
+        }
+        .accessibilityIdentifier("sidebar-\(title.lowercased())")
+        .listRowBackground(selected ? theme.selected : theme.panel)
+    }
+
+    private func detailColumn(filter: StoryFilter, standaloneFeature: Bool = false) -> some View {
         ZStack {
-            if let entry = stories.selected {
+            if features.destination != nil {
+                features.detail(model: model, presentation: $reader,
+                                focused: standaloneFeature || columnVisibility == .detailOnly,
+                                toggleFocus: {
+                                    if standaloneFeature { features.reader = nil } else { toggleFocus() }
+                                }, onExpired: onExpired, onUpdate: refresh)
+            } else if let entry = stories.selected {
                 ArticleReader(
                     presentation: $reader, entry: entry, api: model.api, offline: model.offline,
                     stories: stories, filter: filter,
@@ -343,13 +435,13 @@ struct LibraryScreen: View {
 
     private func restoreColumns() {
         let level = portrait ? portraitLevel : landscapeLevel
-        columnVisibility = level.visible(hasSelection: stories.selection != nil)
+        columnVisibility = level.visible(hasSelection: hasSelection)
     }
 
     private func choose(_ level: ReaderLevel) {
         if portrait { portraitLevel = level }
         else { landscapeLevel = level }
-        columnVisibility = level.visible(hasSelection: stories.selection != nil)
+        columnVisibility = level.visible(hasSelection: hasSelection)
     }
 
     private func toggleFocus() {

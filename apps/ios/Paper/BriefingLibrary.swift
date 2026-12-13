@@ -1,0 +1,375 @@
+import SwiftUI
+
+@Observable @MainActor
+final class BriefingLibraryModel {
+    private(set) var summaries: [BriefingSummary]?
+    private(set) var issue: String?
+    private var request = UUID()
+    private var updatesDuringRefresh: [String: BriefingSummary]?
+
+    func refresh(model: LibraryModel, onExpired: @MainActor () -> Void) async {
+        let current = UUID()
+        request = current
+        updatesDuringRefresh = [:]
+        defer { if request == current { updatesDuringRefresh = nil } }
+        if summaries == nil {
+            let cached: [BriefingSummary]? = await model.offline.libraryFeature("briefing-library")
+            guard !Task.isCancelled, request == current else { return }
+            summaries = cached
+        }
+        do {
+            guard model.offline.canRequestServer else { throw PaperError.unreachable }
+            let response = try await model.api.briefings()
+            try Task.checkCancellation()
+            guard request == current else { return }
+            let items = BriefingSummary.newestFirst(response.map { updatesDuringRefresh?[$0.id] ?? $0 })
+            summaries = items
+            issue = nil
+            await model.offline.saveBriefingSummaries(items)
+        } catch PaperError.expiredSignIn {
+            if !Task.isCancelled { onExpired() }
+        } catch {
+            guard !Task.isCancelled, request == current else { return }
+            issue = summaries == nil ? "Couldn't refresh briefings. Pull down to retry."
+                : "Couldn't refresh briefings. Showing saved briefings."
+        }
+    }
+
+    func update(_ summary: BriefingSummary, offline: OfflineLibrary) async {
+        updatesDuringRefresh?[summary.id] = summary
+        guard let summaries, summaries.contains(where: { $0.id == summary.id && $0 != summary }) else { return }
+        let items = summaries.map { $0.id == summary.id ? summary : $0 }
+        self.summaries = items
+        await offline.saveBriefingSummaries(items)
+    }
+}
+
+struct BriefingLibrary: View {
+    @Environment(\.paperTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var canGenerate = false
+    @State private var starting = false
+    @State private var job: BriefingJob?
+    @State private var generationIssue: String?
+    @State private var pollingPaused = false
+    @State private var checkJob = 0
+
+    let model: LibraryModel
+    let library: BriefingLibraryModel
+    let selected: String?
+    let open: (BriefingSummary) -> Void
+    let onExpired: @MainActor () -> Void
+
+    private var online: Bool { model.offline.isOnline }
+    private var running: Bool { job?.status == .running }
+
+    var body: some View {
+        List {
+            if let issue = library.issue {
+                status(issue)
+            }
+            if starting || (running && !pollingPaused) {
+                ProgressView(job?.kind.map { "Generating \($0.rawValue) briefing" } ?? "Starting briefing")
+                    .listRowBackground(theme.panel)
+            }
+            if let generationIssue {
+                status(generationIssue)
+                if pollingPaused {
+                    Button("Retry") { checkJob += 1 }
+                        .disabled(!model.offline.canRequestServer)
+                        .accessibilityHint("Checks briefing generation again")
+                        .listRowBackground(theme.panel)
+                }
+            } else if job?.status == .failed {
+                status(job?.error ?? "Couldn't generate the briefing.")
+            }
+
+            if let items = library.summaries {
+                if items.isEmpty, library.issue == nil {
+                    ContentUnavailableView("No briefings", systemImage: "newspaper")
+                        .listRowBackground(theme.bg)
+                }
+                ForEach(items) { briefing in briefingRow(briefing) }
+            } else if library.issue == nil {
+                ProgressView("Loading briefings")
+                    .listRowBackground(theme.bg)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(theme.bg.ignoresSafeArea())
+        .navigationTitle("Briefings")
+        .toolbar {
+            if online && canGenerate {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("New briefing", systemImage: "plus") {
+                        ForEach(BriefingKind.allCases, id: \.self) { kind in
+                            Button(kind.title) { Task { await generate(kind) } }
+                        }
+                    }
+                    .disabled(starting || running)
+                }
+            }
+        }
+        .refreshable { await library.refresh(model: model, onExpired: onExpired) }
+        .task(id: scenePhase == .active ? online : nil) {
+            if scenePhase == .active { await library.refresh(model: model, onExpired: onExpired) }
+        }
+        .task(id: scenePhase == .active && model.offline.canRequestServer ? checkJob : nil) {
+            if scenePhase == .active, model.offline.canRequestServer { await trackGeneration() }
+        }
+    }
+
+    private func status(_ text: String) -> some View {
+        Text(text)
+            .font(.inter(13, relativeTo: .footnote))
+            .foregroundStyle(theme.muted)
+            .listRowBackground(theme.panel)
+    }
+
+    private func briefingRow(_ briefing: BriefingSummary) -> some View {
+        Button {
+            open(briefing)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Image(systemName: "circle.fill")
+                    .font(.system(size: 6))
+                    .foregroundStyle(briefing.isRead ? Color.clear : theme.signal)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(briefing.headline)
+                        .font(.literata(18, relativeTo: .headline))
+                        .foregroundStyle(theme.ink)
+                    if let date = briefing.date {
+                        Text(date, format: .dateTime.month(.abbreviated).day().year().hour().minute())
+                    }
+                    Text("\(briefing.kind.title) · \(briefing.readStatus)")
+                }
+                .font(.inter(12, relativeTo: .caption))
+                .foregroundStyle(theme.muted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected == briefing.id ? [.isSelected] : [])
+        .accessibilityIdentifier("library-briefing-\(briefing.id)")
+        .listRowBackground(selected == briefing.id ? theme.selected : theme.panel)
+    }
+
+    private func generate(_ kind: BriefingKind) async {
+        guard !starting, !running else { return }
+        starting = true
+        generationIssue = nil
+        defer { starting = false }
+        do {
+            job = try await model.api.generateBriefing(kind)
+            checkJob += 1
+        } catch PaperError.expiredSignIn {
+            onExpired()
+        } catch PaperError.server(409, _) {
+            checkJob += 1
+        } catch PaperError.unreachable {
+            model.offline.disconnected()
+            generationIssue = PaperError.unreachable.localizedDescription
+            checkJob += 1
+        } catch {
+            generationIssue = error.localizedDescription
+        }
+    }
+
+    private func trackGeneration() async {
+        pollingPaused = false
+        var checkedConfiguration = false
+        var failures = 0
+        var delay = 2
+        while !Task.isCancelled {
+            do {
+                if !checkedConfiguration {
+                    let configured = try await model.api.canGenerateBriefings()
+                    try Task.checkCancellation()
+                    model.offline.reachedServer()
+                    canGenerate = configured
+                    checkedConfiguration = true
+                    guard configured else {
+                        job = nil
+                        generationIssue = nil
+                        return
+                    }
+                }
+                let latest = try await model.api.briefingGeneration()
+                try Task.checkCancellation()
+                model.offline.reachedServer()
+                let previous = job
+                job = latest
+                generationIssue = nil
+                failures = 0
+                delay = 2
+                if latest.status == .completed, previous?.status == .running || previous?.jobId != latest.jobId {
+                    await library.refresh(model: model, onExpired: onExpired)
+                }
+                guard latest.status == .running else { return }
+            } catch PaperError.expiredSignIn {
+                if !Task.isCancelled { onExpired() }
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                if case PaperError.unreachable = error { model.offline.disconnected() }
+                generationIssue = "Couldn't check briefing generation."
+                failures += 1
+                if failures >= 6 {
+                    pollingPaused = true
+                    return
+                }
+            }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            if failures > 0 { delay = min(delay * 2, 30) }
+        }
+    }
+}
+
+struct BriefingReader: View {
+    @Environment(\.paperTheme) private var theme
+    @Binding var presentation: ReaderPresentation
+    @State private var detail: BriefingDetail?
+    @State private var issue: String?
+    @State private var webError = false
+    @State private var link: BrowserLink?
+    @State private var confirmingRead = false
+    @State private var markingRead = false
+    @State private var retry = 0
+    @State private var request = UUID()
+
+    let summary: BriefingSummary
+    let model: LibraryModel
+    let library: BriefingLibraryModel
+    let openArticle: (PaperArticleLink) -> Void
+    let onExpired: @MainActor () -> Void
+    let onUpdate: @MainActor () async -> Void
+
+    private var cacheKey: String { "briefing:\(summary.id)" }
+
+    var body: some View {
+        Group {
+            if let detail, !webError {
+                BriefingWebView(document: detail.document(server: model.api.server),
+                                settings: model.readingSettings, offline: !model.offline.isOnline,
+                                openLink: openLink, onError: { webError = true })
+            } else if webError || issue != nil {
+                ContentUnavailableView {
+                    Label("Could not open briefing", systemImage: "newspaper")
+                } description: {
+                    Text(issue ?? "Paper couldn't display this briefing.")
+                } actions: {
+                    Button("Retry") { retry += 1 }
+                        .buttonStyle(.bordered)
+                }
+            } else {
+                ProgressView("Loading briefing")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(theme.readerBackground.ignoresSafeArea())
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(theme.readerBackground, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Appearance", systemImage: "textformat") {
+                    presentation.appearanceAnchor = presentation.appearanceViews.anchor ?? .top
+                    presentation.showingAppearance = true
+                }
+                .background(AppearanceMarker(views: presentation.appearanceViews, location: .button))
+                .accessibilityIdentifier("reader-appearance")
+            }
+            if let detail {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(detail.summary.isRead ? "Briefing read" : "Mark briefing read",
+                           systemImage: detail.summary.isRead ? "checkmark" : "archivebox") {
+                        confirmingRead = true
+                    }
+                    .disabled(detail.summary.isRead || !model.offline.isOnline || markingRead)
+                }
+            }
+        }
+        .confirmationDialog("Mark briefing read?", isPresented: $confirmingRead, titleVisibility: .visible) {
+            Button("Mark briefing and stories read") { Task { await markRead() } }
+        } message: {
+            Text("This also marks the available source stories as read.")
+        }
+        .sheet(item: $link) { link in
+            SafariSheet(url: link.url)
+                .ignoresSafeArea()
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if detail != nil, let issue, !webError {
+                HStack {
+                    Text(issue)
+                    Spacer()
+                    Button("Dismiss", systemImage: "xmark") { self.issue = nil }
+                        .labelStyle(.iconOnly)
+                }
+                .font(.inter(13, relativeTo: .footnote))
+                .foregroundStyle(theme.muted)
+                .padding(12)
+                .background(theme.panel)
+            }
+        }
+        .task(id: retry) { await load() }
+        .refreshable { await load() }
+    }
+
+    private func openLink(_ url: URL) {
+        if let article = PaperArticleLink(url, server: model.api.server) {
+            openArticle(article)
+        } else {
+            link = BrowserLink(url: url)
+        }
+    }
+
+    private func load() async {
+        let current = UUID()
+        request = current
+        issue = nil
+        webError = false
+        if detail == nil {
+            let cached: BriefingDetail? = await model.offline.libraryFeature(cacheKey)
+            guard !Task.isCancelled, request == current else { return }
+            detail = cached
+        }
+        do {
+            guard model.offline.canRequestServer else { throw PaperError.unreachable }
+            let loaded = try await model.api.briefing(summary.id)
+            try Task.checkCancellation()
+            guard request == current, !markingRead else { return }
+            detail = loaded
+            await model.offline.saveBriefing(loaded)
+        } catch PaperError.expiredSignIn {
+            if !Task.isCancelled { onExpired() }
+        } catch {
+            guard !Task.isCancelled, request == current, !markingRead else { return }
+            issue = detail == nil ? error.localizedDescription : "Couldn't refresh this briefing. Showing the saved copy."
+        }
+    }
+
+    private func markRead() async {
+        guard !markingRead else { return }
+        request = UUID()
+        markingRead = true
+        defer { markingRead = false }
+        do {
+            let marked = try await model.api.markBriefingRead(summary.id)
+            detail = marked
+            issue = nil
+            await library.update(marked.summary, offline: model.offline)
+            await model.offline.saveBriefing(marked)
+            await onUpdate()
+        } catch PaperError.expiredSignIn {
+            onExpired()
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+}

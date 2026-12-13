@@ -25,38 +25,29 @@ struct ReaderWebView: UIViewRepresentable {
     let onTestState: (String) -> Void
     let openLink: (URL) -> Void
     let onError: () -> Void
+    var passage: PassageAnchor? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        configuration.websiteDataStore = .nonPersistent()
-        configuration.setURLSchemeHandler(context.coordinator, forURLScheme: ReaderTemplate.scheme)
+        let configuration = Self.configuration(coordinator: context.coordinator,
+                                              scripts: ["ReaderPassage", "ReaderHighlights", "ReaderAppearance"])
         configuration.allowsInlineMediaPlayback = true
-        let controller = configuration.userContentController
-        for name in ["ReaderPassage", "ReaderHighlights", "ReaderAppearance"] {
-            if let url = Bundle.main.url(forResource: name, withExtension: "js"),
-               let source = try? String(contentsOf: url, encoding: .utf8) {
-                controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd,
-                                                      forMainFrameOnly: true, in: Coordinator.world))
-            }
-        }
         #if DEBUG && targetEnvironment(simulator)
         if PaperAPI.simulatorFixtures != nil {
-            controller.addUserScript(WKUserScript(source: """
+            configuration.userContentController.addUserScript(WKUserScript(source: """
                 (() => {
                     let timer;
-                    addEventListener("scroll", () => {
+                    function reportViewport() {
                         clearTimeout(timer);
                         timer = setTimeout(() => webkit.messageHandlers.readerHighlights.postMessage({kind: "scroll"}), 80);
-                    }, { passive: true });
+                    }
+                    addEventListener("scroll", reportViewport, { passive: true });
+                    addEventListener("resize", reportViewport);
                 })();
                 """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Coordinator.world))
         }
         #endif
-        controller.add(context.coordinator, contentWorld: Coordinator.world, name: "readerHighlights")
-
         let view = SelectionWebView(frame: .zero, configuration: configuration)
         view.isOpaque = false
         view.allowsLinkPreview = false
@@ -74,6 +65,23 @@ struct ReaderWebView: UIViewRepresentable {
         context.coordinator.highlightMenu = highlightMenu
         view.accessibilityIdentifier = "article-web-view"
         return view
+    }
+
+    static func configuration(coordinator: Coordinator, scripts: [String]) -> WKWebViewConfiguration {
+        let configuration = WKWebViewConfiguration()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.setURLSchemeHandler(coordinator, forURLScheme: ReaderTemplate.scheme)
+        let controller = configuration.userContentController
+        for name in scripts {
+            if let url = Bundle.main.url(forResource: name, withExtension: "js"),
+               let source = try? String(contentsOf: url, encoding: .utf8) {
+                controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd,
+                                                      forMainFrameOnly: true, in: Coordinator.world))
+            }
+        }
+        controller.add(coordinator, contentWorld: Coordinator.world, name: "readerHighlights")
+        return configuration
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
@@ -106,6 +114,7 @@ struct ReaderWebView: UIViewRepresentable {
         coordinator.requestedArticle = article
         if coordinator.articleID != article.summary.id {
             coordinator.visit?.flush()
+            coordinator.pendingPassage = passage
             coordinator.visit = ReadingVisit(id: article.summary.id, position: position, store: store)
             let html = ReaderTemplate.render(article, style: style, offline: offline, position: position, next: next?.headline)
             coordinator.render(html, style: style, in: view)
@@ -121,6 +130,7 @@ struct ReaderWebView: UIViewRepresentable {
         coordinator.pull.detach(from: view)
         coordinator.visit?.flush()
         coordinator.readyFallback?.cancel()
+        coordinator.cancelHighlightPaint()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "readerHighlights",
                                                                             contentWorld: Coordinator.world)
     }
@@ -180,8 +190,10 @@ struct ReaderWebView: UIViewRepresentable {
         private var finished = false
         private var tappedHighlight: String?
         private var paintID = UUID()
+        private var highlightPaintTask: Task<Void, Never>?
         private var renderedStyle: ReaderTemplate.Style?
         var requestedArticle: Article?
+        var pendingPassage: PassageAnchor?
         private var renderedArticle: Article?
         private var bodyUpdate = UUID()
         #if DEBUG && targetEnvironment(simulator)
@@ -193,14 +205,19 @@ struct ReaderWebView: UIViewRepresentable {
         private var navigation: WKNavigation?
 
         func render(_ html: String, style: ReaderTemplate.Style, in view: WKWebView) {
-            if documentURL != nil, cover == nil, let snapshot = view.snapshotView(afterScreenUpdates: false) {
-                snapshot.frame = view.bounds
-                snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                snapshot.accessibilityElementsHidden = true
-                view.addSubview(snapshot)
-                cover = snapshot
+            if cover == nil {
+                let snapshot = documentURL != nil ? view.snapshotView(afterScreenUpdates: false) : nil
+                if let placeholder = snapshot ?? (pendingPassage != nil ? UIView() : nil) {
+                    placeholder.backgroundColor = view.backgroundColor
+                    placeholder.frame = view.bounds
+                    placeholder.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                    placeholder.accessibilityElementsHidden = true
+                    view.addSubview(placeholder)
+                    cover = placeholder
+                }
             }
             readyFallback?.cancel()
+            cancelHighlightPaint()
             finished = false
             pull.hasSelection = false
             pull.showingEditMenu = false
@@ -249,8 +266,12 @@ struct ReaderWebView: UIViewRepresentable {
             finished = true
             visit?.begin()
             updateStyle(in: view)
-            if !updateBody(in: view) { paintHighlights(in: view) }
+            if requestedArticle != nil, !updateBody(in: view) { paintHighlights(in: view) }
             updateFooter(in: view)
+            if pendingPassage == nil { uncover() }
+        }
+
+        private func uncover() {
             guard let snapshot = cover else { return }
             cover = nil
             if reduceMotion {
@@ -270,6 +291,7 @@ struct ReaderWebView: UIViewRepresentable {
             renderedArticle = article
             let request = UUID()
             bodyUpdate = request
+            cancelHighlightPaint()
             tappedHighlight = nil
             highlightMenu?.dismissMenu()
             view.callAsyncJavaScript(
@@ -309,19 +331,62 @@ struct ReaderWebView: UIViewRepresentable {
             }
         }
 
+        func cancelHighlightPaint() {
+            highlightPaintTask?.cancel()
+            highlightPaintTask = nil
+            paintID = UUID()
+        }
+
         func paintHighlights(in view: WKWebView) {
-            guard finished, let url = documentURL,
-                  let data = try? JSONEncoder().encode(highlights),
-                  let items = String(data: data, encoding: .utf8) else { return }
+            guard finished, let url = documentURL else { return }
+            cancelHighlightPaint()
             let request = UUID()
             paintID = request
+            let current = highlights
+            let target = pendingPassage
+            highlightPaintTask = Task { [weak self, weak view] in
+                let payload = await Self.encodeHighlights(current, passage: target)
+                guard !Task.isCancelled, let self, let view, self.documentURL == url, self.paintID == request else { return }
+                self.highlightPaintTask = nil
+                guard let payload else {
+                    self.uncover()
+                    return
+                }
+                self.applyHighlights(payload, in: view, url: url, request: request)
+            }
+        }
+
+        @concurrent nonisolated
+        private static func encodeHighlights(_ items: [ReaderHighlight], passage: PassageAnchor?) async
+        -> (items: String, passage: String?)? {
+            let encoder = JSONEncoder()
+            guard !Task.isCancelled, let data = try? encoder.encode(items) else { return nil }
+            let anchor = passage.flatMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
+            return (String(decoding: data, as: UTF8.self), anchor)
+        }
+
+        private func applyHighlights(_ payload: (items: String, passage: String?), in view: WKWebView,
+                                     url: URL, request: UUID) {
+            var arguments = ["page": url.absoluteString, "items": payload.items]
+            var script = "if (location.href !== page) return null; return paperHighlights.render(JSON.parse(items));"
+            if let passage = payload.passage {
+                arguments["passage"] = passage
+                script = """
+                    if (location.href !== page) return false;
+                    paperHighlights.render(JSON.parse(items));
+                    return paperHighlights.reveal(JSON.parse(passage));
+                    """
+            }
             view.callAsyncJavaScript(
-                "if (location.href !== page) return null; return paperHighlights.render(JSON.parse(items));",
-                arguments: ["page": url.absoluteString, "items": items], in: nil, in: Self.world
+                script, arguments: arguments, in: nil, in: Self.world
             ) { [weak self, weak view] result in
                 guard let self, self.documentURL == url, self.paintID == request else { return }
                 if case .failure = result {
                     self.highlightError?("Paper couldn't display highlights in this article.")
+                }
+                if payload.passage != nil {
+                    if case let .success(value as Bool) = result, value { self.pendingPassage = nil }
+                    self.uncover()
                 }
                 #if DEBUG && targetEnvironment(simulator)
                 if let view { self.readTestState(in: view, url: url) }
@@ -352,11 +417,14 @@ struct ReaderWebView: UIViewRepresentable {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, message.frameInfo.request.url == documentURL,
-                  let view = message.webView as? SelectionWebView,
+                  let webView = message.webView,
                   let body = message.body as? [String: Any] else { return }
+            if body["kind"] as? String == "ready" {
+                ready(in: webView)
+                return
+            }
+            guard let view = webView as? SelectionWebView else { return }
             switch body["kind"] as? String {
-            case "ready":
-                ready(in: view)
             case "position":
                 if let value = body["value"] as? Double, value.isFinite {
                     visit?.scroll(to: value)
@@ -416,8 +484,10 @@ struct ReaderWebView: UIViewRepresentable {
                 const range = document.createRange();
                 const word = paragraph?.firstChild;
                 if (word?.nodeType === Node.TEXT_NODE) {
-                    range.setStart(word, 0);
-                    range.setEnd(word, Math.min(3, word.length));
+                    const target = word.textContent.match(/[A-Za-z]{5,}/);
+                    const start = target?.index ?? 0;
+                    range.setStart(word, start);
+                    range.setEnd(word, start + (target?.[0].length ?? Math.min(3, word.length)));
                 }
                 const rect = range.getBoundingClientRect();
                 const loaded = [...document.fonts].some(face =>
@@ -435,11 +505,13 @@ struct ReaderWebView: UIViewRepresentable {
                     range.setEnd(marked, 3);
                 }
                 const mark = range.getBoundingClientRect();
+                const targetBounds = document.querySelector("#fixture-highlight-target")?.getBoundingClientRect();
+                const targetVisible = Boolean(targetBounds && targetBounds.top >= 0 && targetBounds.top < innerHeight);
                 return [font.fontSize, font.fontFamily, CSS.highlights.get("paper-passages")?.size ?? 0,
                         rect.x + rect.width / 2, rect.y + rect.height / 2, loaded, location.pathname,
                         font.getPropertyValue("--reader-line").trim(), visible, top, scrollY,
                         mark.x + mark.width / 2, mark.y + mark.height / 2, font.width,
-                        font.getPropertyValue("--reader-percent").trim()].join(" | ");
+                        targetVisible, font.getPropertyValue("--reader-percent").trim()].join(" | ");
                 """,
                 arguments: [:], in: nil, in: Self.world
             ) { [weak self] result in

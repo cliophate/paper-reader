@@ -27,7 +27,8 @@
     });
 
     document.addEventListener("click", event => {
-        if (!event.isTrusted || !getSelection()?.isCollapsed || event.target.closest?.("a[href]")) return;
+        if (!event.isTrusted || !getSelection()?.isCollapsed ||
+            event.composedPath().some(node => node.matches?.("a[href]"))) return;
         for (const [id, range] of ranges) {
             for (const rect of range.getClientRects()) {
                 if (event.clientX < rect.left || event.clientX > rect.right ||
@@ -46,6 +47,28 @@
     }, true);
 
     globalThis.paperHighlights = {
+        async reveal(anchor) {
+            await paperAppearance.initialLayout;
+            await document.fonts.ready;
+            const projection = passageText(root);
+            const position = locatePassage(passageIndex(projection.text), root.dataset.passageBody, anchor);
+            const range = position && projection.range(position);
+            if (!range) return false;
+            paperAppearance.releaseRestoration();
+            const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+            const visible = () => {
+                const rect = range.getBoundingClientRect();
+                return rect.height > 0 && rect.top >= 0 && rect.top < innerHeight;
+            };
+            await frame();
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const top = scrollY + range.getBoundingClientRect().top - innerHeight / 4;
+                scrollTo({ top, behavior: "instant" });
+                await frame();
+                if (visible()) return true;
+            }
+            return false;
+        },
         takeSelection() {
             const anchor = selectionAnchor();
             if (anchor && anchor.quote.exact.length <= 32000) getSelection().removeAllRanges();

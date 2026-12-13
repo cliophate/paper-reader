@@ -1,0 +1,33 @@
+{
+  "items": [
+    {
+      "id": 90,
+      "entryId": "synthetic-entry-12",
+      "parentId": 88,
+      "anchor": null,
+      "note": "Check the original ferry route.",
+      "revision": 1,
+      "createdAt": "2026-09-11T12:00:00.000Z",
+      "title": "Making a map of the harbor",
+      "author": "Alex Example",
+      "url": "https://notes.example.org/harbor",
+      "publishedAt": "2026-09-10T12:00:00.000Z",
+      "linkNumber": 12
+    }
+  ],
+  "parents": {
+    "88": {
+      "body": "feed",
+      "quote": {
+        "exact": "Past surveys will stay in the harbor office.",
+        "prefix": "er storms and check whether sand has shifted near the entrance.\n",
+        "suffix": " Their outlines show how the shore has changed since the old fer"
+      },
+      "position": {
+        "start": 1849,
+        "end": 1893
+      }
+    }
+  },
+  "next": null
+}

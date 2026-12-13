@@ -74,15 +74,28 @@ enum ReaderTemplate {
 
     static func render(_ article: Article, style: Style, offline: Bool = false,
                        position: Double = 0, next: String? = nil) -> String {
-        let entry = article.summary
-        let nonce = UUID().uuidString
-        let base = article.originalURL.map { "<base href=\"\(escape($0.absoluteString))\">" } ?? ""
-        let basePolicy = base.isEmpty ? "'none'" : "https: http:"
-        let mediaPolicy = offline ? "'none'" : "https:"
         let chips = article.labels.map { "<li>\(escape($0.title))</li>" }.joined()
         let labels = chips.isEmpty ? "" : "<ul class=\"labels\" aria-label=\"Article labels\">\(chips)</ul>"
         let footer = next.map { "Next: \(escape($0))" } ?? ""
-        let source = passageSource(article)
+        return render(title: article.summary.headline, edition: article.summary.feedTitle,
+                      metadata: metadata(article), labels: labels, body: body(article),
+                      baseURL: article.originalURL, source: passageSource(article), style: style,
+                      offline: offline, position: position, footer: footer)
+    }
+
+    static func render(_ briefing: BriefingDocument, style: Style, offline: Bool) -> String {
+        render(title: briefing.title, edition: briefing.edition, metadata: "<span>\(escape(briefing.date))</span>",
+               labels: "", body: briefing.body, baseURL: nil, source: "", style: style,
+               offline: offline, position: 0, footer: "")
+    }
+
+    private static func render(title: String, edition: String, metadata: String, labels: String,
+                               body: String, baseURL: URL?, source: String, style: Style,
+                               offline: Bool, position: Double, footer: String) -> String {
+        let nonce = UUID().uuidString
+        let base = baseURL.map { "<base href=\"\(escape($0.absoluteString))\">" } ?? ""
+        let basePolicy = base.isEmpty ? "'none'" : "https: http:"
+        let mediaPolicy = offline ? "'none'" : "https:"
         let passageBody = source.isEmpty ? "" : " data-passage-body=\"\(source)\""
 
         return """
@@ -93,7 +106,7 @@ enum ReaderTemplate {
           <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'nonce-\(nonce)'; img-src \(mediaPolicy); media-src \(mediaPolicy); font-src \(scheme):; base-uri \(basePolicy); form-action 'none'">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <meta name="referrer" content="no-referrer">
-          <title>\(escape(entry.headline))</title>
+          <title>\(escape(title))</title>
           \(base)
           <style nonce="\(nonce)">
             \(fontFaces)
@@ -168,12 +181,12 @@ enum ReaderTemplate {
         <body>
           <main data-position="\(position)">
             <header>
-              <p class="feed">\(escape(entry.feedTitle))</p>
-              <h1>\(escape(entry.headline))</h1>
-              <p class="metadata">\(metadata(article))</p>
+              <p class="feed">\(escape(edition))</p>
+              <h1>\(escape(title))</h1>
+              <p class="metadata">\(metadata)</p>
               \(labels)
             </header>
-            <article\(passageBody)>\(body(article))</article>
+            <article\(passageBody)>\(body)</article>
             <footer>\(footer)</footer>
           </main>
         </body>
@@ -185,7 +198,7 @@ enum ReaderTemplate {
         properties.sorted(by: { $0.key < $1.key }).map { "\($0.key): \($0.value);" }.joined(separator: "\n              ")
     }
 
-    private static func escape(_ text: String) -> String {
+    static func escape(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")

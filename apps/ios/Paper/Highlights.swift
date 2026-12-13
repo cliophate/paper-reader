@@ -45,7 +45,7 @@ protocol HighlightTransport: Sendable {
     func deleteHighlight(id: Int, revision: Int) async throws
 }
 
-struct ReaderHighlight: Encodable, Identifiable, Equatable {
+struct ReaderHighlight: Encodable, Identifiable, Equatable, Sendable {
     let id: String
     let anchor: PassageAnchor
 }

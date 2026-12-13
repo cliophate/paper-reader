@@ -600,17 +600,17 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         return state.matches(operation) ? .saved(state) : .conflict(state)
     }
 
-    private func post<Body: Encodable, Response: Decodable>(_ path: String, body: Body) async throws -> Response {
+    func post<Body: Encodable, Response: Decodable>(_ path: String, body: Body) async throws -> Response {
         let (data, _) = try await request(path, method: "POST", body: JSONEncoder().encode(body))
         return try decode(data)
     }
 
-    private func decode<T: Decodable>(_ data: Data) throws -> T {
+    func decode<T: Decodable>(_ data: Data) throws -> T {
         do { return try JSONDecoder().decode(T.self, from: data) }
         catch { throw PaperError.invalidResponse }
     }
 
-    private func request(
+    func request(
         _ path: String, query: [URLQueryItem] = [], etag: String? = nil,
         method: String = "GET", body: Data? = nil, accepting: Int? = nil
     ) async throws -> (Data, HTTPURLResponse) {
