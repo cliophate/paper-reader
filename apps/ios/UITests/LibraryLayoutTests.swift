@@ -5,6 +5,7 @@ final class LibraryLayoutTests: LibraryTestCase {
     @MainActor
     func testPortraitListAndArticleBars() throws {
         let app = try launchLibrary()
+        _ = verifyMainActorResponsive(in: app, context: "after portrait launch", freshWindow: true)
         checkListBar(in: app)
         XCTAssertFalse(app.staticTexts["Select an article"].exists)
         attachScreenshot(in: app, name: "iPad mini Portrait Black list")
@@ -68,7 +69,10 @@ final class LibraryLayoutTests: LibraryTestCase {
     @MainActor
     func testFilterChangesSidebarAndRestoresHiddenSources() throws {
         let app = try launchLibrary(landscape: true)
+        let afterLaunch = verifyMainActorResponsive(in: app, context: "after landscape launch", freshWindow: true)
         showSidebar(in: app)
+        _ = verifyMainActorResponsive(in: app, context: "after opening the sidebar",
+                                      minimumSamples: afterLaunch + 2)
         let filter = app.segmentedControls["story-filter"]
         let stream = app.descendants(matching: .any)["library-stream"].firstMatch
         let hidden = app.buttons["library-show-all"]
@@ -445,6 +449,71 @@ class LibraryTestCase: XCTestCase {
         XCTAssertTrue(all.wait(for: \.isSelected, toEqual: true, timeout: 30))
         let loaded = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A new crossing")).firstMatch
         XCTAssertTrue(loaded.waitForExistence(timeout: 30), "Expected the live fixture after the local preview")
+    }
+
+    @MainActor
+    @discardableResult
+    fileprivate func verifyMainActorResponsive(
+        in app: XCUIApplication, context: String, minimumSamples: Int = 2,
+        freshWindow: Bool = false, maxSelfAllowedMs: Int = 250, maxRecentAllowedMs: Int = 400
+    ) -> Int {
+        // Traced app work on @MainActor stays strictly <= 250ms (maxSelfAllowedMs).
+        // `recent` includes full run-loop wake jitter on Intel CI simulators, which
+        // measured up to 338ms in `idle` when `selfMax` was 16ms; 400ms sits just
+        // above that CI noise floor while still catching real UI stalls.
+        let probe = app.descendants(matching: .any)["main-actor-heartbeat"].firstMatch
+        XCTAssertTrue(probe.waitForExistence(timeout: 5), "Expected DEBUG main-actor heartbeat probe \(context)")
+        var targetSamples = minimumSamples
+        if freshWindow, let initial = parseHeartbeat((probe.value as? String) ?? "") {
+            targetSamples = max(minimumSamples, initial.samples + 8)
+            // Let the 150ms heartbeat collect a full 8-sample window without XCUITest
+            // accessibility IPC perturbing the app's main run loop.
+            Thread.sleep(forTimeInterval: 1.5)
+        } else {
+            Thread.sleep(forTimeInterval: 0.45)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        var latest = (samples: 0, maxMs: 0, phase: "none", recentMs: 0, recentPhase: "none",
+                      selfMaxMs: 0, selfPhase: "none")
+        var raw = ""
+        repeat {
+            raw = (probe.value as? String) ?? ""
+            if let parsed = parseHeartbeat(raw) {
+                latest = parsed
+                if parsed.samples >= targetSamples { break }
+            }
+            Thread.sleep(forTimeInterval: 0.4)
+        } while Date() < deadline
+        XCTContext.runActivity(named: "Main actor heartbeat \(context): \(raw)") { _ in }
+        XCTAssertGreaterThanOrEqual(latest.samples, targetSamples,
+                                    "Expected at least \(targetSamples) heartbeat samples \(context); raw='\(raw)'")
+        XCTAssertLessThanOrEqual(latest.selfMaxMs, maxSelfAllowedMs,
+                                 "Main actor body evaluation stalled (\(latest.selfMaxMs)ms > \(maxSelfAllowedMs)ms in \(latest.selfPhase)) \(context); raw='\(raw)'")
+        XCTAssertLessThanOrEqual(latest.recentMs, maxRecentAllowedMs,
+                                 "Main actor stalled (\(latest.recentMs)ms > \(maxRecentAllowedMs)ms) \(context); raw='\(raw)'")
+        return latest.samples
+    }
+
+    private func parseHeartbeat(_ raw: String) -> (
+        samples: Int, maxMs: Int, phase: String, recentMs: Int, recentPhase: String,
+        selfMaxMs: Int, selfPhase: String
+    )? {
+        var values: [String: String] = [:]
+        for token in raw.split(separator: " ") {
+            let parts = token.split(separator: "=", maxSplits: 1)
+            if parts.count == 2 { values[String(parts[0])] = String(parts[1]) }
+        }
+        func ms(_ key: String) -> Int? {
+            values[key].flatMap { Int($0.replacingOccurrences(of: "ms", with: "")) }
+        }
+        guard let samples = values["samples"].flatMap(Int.init),
+              let maxMs = ms("max"),
+              let phase = values["phase"],
+              let recentMs = ms("recent"),
+              let recentPhase = values["recentPhase"],
+              let selfMaxMs = ms("selfMax"),
+              let selfPhase = values["selfPhase"] else { return nil }
+        return (samples, maxMs, phase, recentMs, recentPhase, selfMaxMs, selfPhase)
     }
 
     @MainActor

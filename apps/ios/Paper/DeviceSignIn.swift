@@ -46,7 +46,7 @@ struct KeychainError: LocalizedError {
 }
 
 enum SessionKeychain {
-    struct Credential: Codable {
+    struct Credential: Codable, Sendable {
         let server: URL
         let token: String?
     }
@@ -54,13 +54,25 @@ enum SessionKeychain {
     private static var query: [String: Any] {
         var account = "session"
         #if DEBUG && targetEnvironment(simulator)
-        if PaperAPI.simulatorFixtures != nil { account = "simulator-test-session" }
+        if PaperAPI.hasSimulatorFixtures { account = "simulator-test-session" }
         #endif
         return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "io.github.cliophate.paper",
             kSecAttrAccount as String: account
         ]
+    }
+
+    @concurrent static func loadAsync() async throws -> Credential? {
+        try load()
+    }
+
+    @concurrent static func saveAsync(_ credential: Credential) async throws {
+        try save(credential)
+    }
+
+    @concurrent static func removeAsync() async throws {
+        try remove()
     }
 
     static func load() throws -> Credential? {

@@ -476,6 +476,44 @@ final class PaperTests: XCTestCase {
     }
 
     @MainActor
+    func testReaderAppearanceThrottlesScrollAndFlushesOnScrollEnd() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "ReaderAppearance", withExtension: "js"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        let scrollY = 0;
+        const innerHeight = 600;
+        let observed = 0;
+        const posted = [];
+        let cleared = 0;
+        let nextTimer = 1;
+        const window = { webkit: { messageHandlers: { readerHighlights: { postMessage(value) { posted.push(value); } } } } };
+        const handlers = {};
+        function addEventListener(name, callback) { handlers[name] = callback; }
+        function setTimeout() { return nextTimer++; }
+        function clearTimeout() { cleared += 1; }
+        function requestAnimationFrame(callback) { callback(); }
+        class ResizeObserver { observe() { observed += 1; } disconnect() {} }
+        function scrollTo({ top }) { scrollY = top; }
+        const document = {
+            documentElement: { scrollHeight: 1600 },
+            querySelector() { return { dataset: { position: "0" }, querySelectorAll: () => [] }; },
+            fonts: { ready: Promise.resolve() }
+        };
+        """)
+        context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+        XCTAssertEqual(context.evaluateScript("observed")?.toInt32(), 0)
+        let throttled = context.evaluateScript("""
+        for (let i = 1; i <= 10; i++) { scrollY = i * 50; handlers.scroll(); }
+        const before = posted.filter(m => m.kind === "position");
+        handlers.scrollend();
+        const after = posted.filter(m => m.kind === "position");
+        before.length === 1 && before[0].value === 0.05 && after.length === 2 && after[1].value === 0.5 && cleared === 1;
+        """)
+        XCTAssertNil(context.exception?.toString())
+        XCTAssertEqual(throttled?.toBool(), true)
+    }
+
+    @MainActor
     func testFullTextLearningAndAutomaticAttempts() throws {
         var learning = FullTextLearning()
         for id in ["one", "one", "two"] { learning.record(feedID: "news", articleID: id) }
@@ -492,6 +530,11 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(settings.beginAutomaticFullText(for: "story"))
         XCTAssertFalse(settings.beginAutomaticFullText(for: "story"))
         XCTAssertTrue(settings.beginAutomaticFullText(for: "other"))
+        for index in 0..<200 {
+            XCTAssertTrue(settings.beginAutomaticFullText(for: "bounded-\(index)"))
+        }
+        XCTAssertFalse(settings.beginAutomaticFullText(for: "bounded-199"))
+        XCTAssertTrue(settings.beginAutomaticFullText(for: "story"))
     }
 
     func testFullTextModeUsesTheFeedPreferenceAndToken() throws {
@@ -576,6 +619,81 @@ final class PaperTests: XCTestCase {
         XCTAssertFalse(css.contains("cyrillic"))
         XCTAssertTrue(css.contains("InterVariable-Italic-latin-ext.woff2"))
         XCTAssertTrue(css.contains("literata-latin-ext-wght-italic.woff2"))
+    }
+
+    @MainActor
+    func testStoryListModelIndexTracksSelectionAndNeighbors() {
+        let first = Entry(id: "e1", feedId: "f1", feedTitle: "Notes", feedUrl: "", title: "First",
+                          displayTitle: nil, excerpt: "", timestamp: 30, read: false, starred: false,
+                          readingMinutes: 2, linkNumber: 3, stateRevision: 1, modifiedAtMs: 30)
+        let model = StoryListModel(article: first)
+        XCTAssertEqual(model.selected?.id, "e1")
+        XCTAssertFalse(model.hasPrevious)
+        XCTAssertFalse(model.hasNext)
+        XCTAssertNil(model.neighbor(-1))
+        XCTAssertNil(model.neighbor(1))
+
+        model.applyRead(true, to: ["e1"])
+        XCTAssertEqual(model.selected?.read, true)
+        let firstDates = model.rowDates(for: first)
+        XCTAssertEqual(firstDates.readingMinutes, 2)
+        XCTAssertEqual(model.rowDates(for: first), firstDates)
+    }
+
+    #if DEBUG
+    @MainActor
+    func testMainActorHeartbeatRecordsSamplesAndStallPhase() async throws {
+        MainActorHeartbeat.shared.start(interval: .milliseconds(25))
+        defer { MainActorHeartbeat.shared.stop() }
+
+        // CI simulators can delay the first timer tick; wait for a sample instead of a fixed time.
+        var baseline = MainActorHeartbeat.shared.snapshot()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while baseline.samples < 1, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+            baseline = MainActorHeartbeat.shared.snapshot()
+        }
+        XCTAssertGreaterThanOrEqual(baseline.samples, 1)
+
+        MainActorHeartbeat.shared.reset()
+        PerformanceTrace.measure("test.stallStart") {
+            Thread.sleep(forTimeInterval: 0.08)
+        }
+        PerformanceTrace.measure("test.stallFollowup") {
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        let after = try await Self.heartbeatSample()
+        XCTAssertGreaterThanOrEqual(after.samples, 1)
+        XCTAssertGreaterThanOrEqual(after.maxMs, 40)
+        XCTAssertEqual(after.phase, "test.stallStart")
+        XCTAssertGreaterThanOrEqual(after.selfMaxMs, 70)
+        XCTAssertEqual(after.selfPhase, "test.stallStart")
+
+        MainActorHeartbeat.shared.reset()
+        PerformanceTrace.mark("test.beforeIdleStall")
+        // Block the main actor synchronously; `Thread.sleep` is unavailable directly in async contexts.
+        Self.blockCurrentThread(for: 0.08)
+        let idleStall = try await Self.heartbeatSample()
+        XCTAssertGreaterThanOrEqual(idleStall.samples, 1)
+        XCTAssertEqual(idleStall.phase, "idle(test.beforeIdleStall)")
+    }
+    #endif
+
+    #if DEBUG
+    @MainActor
+    private static func heartbeatSample() async throws -> MainActorHeartbeat.Snapshot {
+        var snapshot = MainActorHeartbeat.shared.snapshot()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while snapshot.samples < 1, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+            snapshot = MainActorHeartbeat.shared.snapshot()
+        }
+        return snapshot
+    }
+    #endif
+
+    private static func blockCurrentThread(for seconds: TimeInterval) {
+        Thread.sleep(forTimeInterval: seconds)
     }
 
     private func fixture<T: Decodable>(_ name: String) throws -> T {
