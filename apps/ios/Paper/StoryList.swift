@@ -15,6 +15,7 @@ struct StoryList: View {
     let offline: OfflineLibrary
     let filter: StoryFilter
     let navigation: NavigationSnapshot?
+    let feedIcons: [String: URL]
     let openStream: (Stream) -> Void
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
@@ -25,23 +26,25 @@ struct StoryList: View {
     private var unreadCount: Int? { stories.unreadCount(for: filter, navigation: navigation) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            articleList
-            StoryFilters(readFilter: $readFilter, stories: stories, api: api, offline: offline,
-                         filter: filter, title: title, unreadCount: unreadCount,
-                         onExpired: onExpired, onUpdate: onUpdate)
-        }
-        .onChange(of: stories.searchPresented) {
-            if stories.searchPresented { listScroll.remember() }
-            else { stories.search = "" }
-        }
-        .onChange(of: filter.readFilter) { listScroll.discard() }
-        .onChange(of: canRestoreScroll) {
-            if canRestoreScroll { listScroll.restore(hasMore: stories.hasMore) }
-        }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { moreMenu }
+        PerformanceTrace.measure("StoryList.body") {
+            VStack(spacing: 0) {
+                articleList
+                StoryFilters(readFilter: $readFilter, stories: stories, api: api, offline: offline,
+                             filter: filter, title: title, unreadCount: unreadCount,
+                             onExpired: onExpired, onUpdate: onUpdate)
+            }
+            .onChange(of: stories.searchPresented) {
+                if stories.searchPresented { listScroll.remember() }
+                else { stories.search = "" }
+            }
+            .onChange(of: filter.readFilter) { listScroll.discard() }
+            .onChange(of: canRestoreScroll) {
+                if canRestoreScroll { listScroll.restore(hasMore: stories.hasMore) }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { moreMenu }
+            }
         }
     }
 
@@ -87,7 +90,6 @@ struct StoryList: View {
     }
 
     private var articleList: some View {
-        let icons = navigation?.iconsByFeed ?? [:]
         let threshold = stories.entries.suffix(11).first?.id
         return List(selection: $stories.selection) {
             VStack(alignment: .leading, spacing: 4) {
@@ -108,7 +110,7 @@ struct StoryList: View {
             .listRowSeparator(.hidden)
             ForEach(stories.entries) { row in
                 let entry = stories.displayed(row)
-                storyLink(entry, icon: api.server.iconURL(icons[entry.feedId]))
+                storyLink(entry, icon: feedIcons[entry.feedId])
                     .onAppear {
                         if row.id == threshold { loadNextPage() }
                     }
@@ -211,6 +213,7 @@ struct StoryList: View {
     private func storyLink(_ entry: Entry, icon: URL?) -> some View {
         let selected = stories.selection == entry.id
         let row = StoryRow(entry: entry, icon: icon, selected: selected)
+            .equatable()
             .padding(.leading, 10)
             .padding(.trailing, 14)
             .padding(.vertical, 10)
@@ -386,6 +389,7 @@ final class StoryListModel {
             selection = article.id
             loading = false
             replacing = false
+            rebuildIndex()
         }
     }
 
@@ -412,7 +416,10 @@ final class StoryListModel {
     private(set) var order: String?
     private var backgroundedAt: Date?
     private(set) var confirmedPage = false
-    private(set) var entries: [Entry] = []
+    private(set) var entries: [Entry] = [] {
+        didSet { rebuildIndex() }
+    }
+    @ObservationIgnored private var indexByID: [String: Int] = [:]
     private(set) var pinnedID: String?
     var hasNoMatches: Bool { entries.isEmpty || (entries.count == 1 && entries.first?.id == pinnedID) }
     private(set) var loading = true
@@ -430,7 +437,15 @@ final class StoryListModel {
 
     private var pendingReads: [String: (feed: String, labels: [Int], read: Bool)] = [:]
 
-    var selected: Entry? { entries.first { $0.id == selection }.map(displayed) }
+    var selected: Entry? { selectedIndex.map { displayed(entries[$0]) } }
+
+    private func rebuildIndex() {
+        indexByID.removeAll(keepingCapacity: true)
+        indexByID.reserveCapacity(entries.count)
+        for (index, entry) in entries.enumerated() {
+            indexByID[entry.id] = index
+        }
+    }
 
     // Keep an in-flight read visible even when a page replaces the original row.
     func displayed(_ entry: Entry) -> Entry {
@@ -491,7 +506,7 @@ final class StoryListModel {
         return entries[index + distance]
     }
 
-    private var selectedIndex: Int? { entries.firstIndex { $0.id == selection } }
+    private var selectedIndex: Int? { selection.flatMap { indexByID[$0] } }
 
     func isCurrent(_ value: StoryFilter) -> Bool { filter == value }
 
@@ -733,7 +748,7 @@ final class StoryListModel {
         }
         do {
             try await persist()
-            if let index = entries.firstIndex(where: { $0.id == id }) {
+            if let index = indexByID[id] {
                 entries[index].apply(operation)
                 // A fast Next can win the race with the automatic read write.
                 if selection != id, let state = filter?.readFilter,
@@ -806,22 +821,32 @@ private struct StoryCellFocus: UIViewRepresentable {
     }
 
     func updateUIView(_ marker: Marker, context: Context) {
-        marker.disableHalo()
+        if marker.scroll !== scroll {
+            marker.scroll = scroll
+            marker.configureIfNeeded(force: true)
+        } else {
+            marker.configureIfNeeded(force: false)
+        }
     }
 
     final class Marker: UIView {
         weak var scroll: StoryScroll?
+        private weak var configuredCell: UIView?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            disableHalo()
+            if window != nil { configureIfNeeded(force: false) }
         }
 
-        func disableHalo() {
+        func configureIfNeeded(force: Bool) {
+            if !force, let cell = configuredCell, cell.window != nil, scroll?.view != nil {
+                return
+            }
             var ancestor = superview
             while let view = ancestor {
                 if view is UICollectionViewCell || view is UITableViewCell {
                     view.focusEffect = nil
+                    configuredCell = view
                 } else if view is UICollectionView || view is UITableView {
                     scroll?.view = view as? UIScrollView
                     return
@@ -832,7 +857,47 @@ private struct StoryCellFocus: UIViewRepresentable {
     }
 }
 
-private struct StoryRow: View {
+@MainActor
+private enum StoryRowFormatters {
+    private static let monthDay: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("MMMd")
+        return formatter
+    }()
+
+    private static let relative: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .full
+        formatter.dateTimeStyle = .numeric
+        return formatter
+    }()
+
+    private static let minutes: DateComponentsFormatter = {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.minute]
+        formatter.unitsStyle = .full
+        return formatter
+    }()
+
+    private static var minuteStrings: [Int: String] = [:]
+
+    static func shortDate(_ date: Date) -> String {
+        monthDay.string(from: date)
+    }
+
+    static func relativeDate(_ date: Date, now: Date) -> String {
+        relative.localizedString(for: date, relativeTo: now)
+    }
+
+    static func readingMinutes(_ value: Int) -> String {
+        if let cached = minuteStrings[value] { return cached }
+        let formatted = minutes.string(from: TimeInterval(value * 60)) ?? "\(value) minutes"
+        if minuteStrings.count < 256 { minuteStrings[value] = formatted }
+        return formatted
+    }
+}
+
+private struct StoryRow: View, Equatable {
     @Environment(\.paperTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -840,33 +905,38 @@ private struct StoryRow: View {
     let icon: URL?
     let selected: Bool
 
-    private var age: String {
-        let minutes = Int(max(0, Date.now.timeIntervalSince(entry.date)) / 60)
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.entry == rhs.entry && lhs.icon == rhs.icon && lhs.selected == rhs.selected
+    }
+
+    private func age(now: Date) -> String {
+        let minutes = Int(max(0, now.timeIntervalSince(entry.date)) / 60)
         return switch minutes {
         case ..<60: "\(minutes)m"
         case ..<1_440: "\(minutes / 60)h"
         case ..<10_080: "\(minutes / 1_440)d"
-        default: entry.date.formatted(.dateTime.month(.abbreviated).day())
+        default: StoryRowFormatters.shortDate(entry.date)
         }
     }
 
-    private var accessibilitySummary: String {
-        let age = entry.date.formatted(.relative(presentation: .numeric, unitsStyle: .wide))
+    private func accessibilitySummary(now: Date) -> String {
+        let age = StoryRowFormatters.relativeDate(entry.date, now: now)
         let state = entry.read ? "Read" : "Unread"
-        let time = Duration.seconds(entry.readingMinutes * 60).formatted(.units(allowed: [.minutes], width: .wide))
+        let time = StoryRowFormatters.readingMinutes(entry.readingMinutes)
         let summary = "\(entry.headline), \(entry.feedTitle), \(age), \(state), \(time) to read"
         return entry.starred ? "\(summary), Starred" : summary
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        let now = Date.now
+        return HStack(alignment: .top, spacing: 8) {
             Circle()
                 .fill(theme.ink.opacity(entry.read ? 0 : 0.55))
                 .frame(width: 6, height: 6)
                 .padding(.top, 6)
 
             VStack(alignment: .leading, spacing: 2) {
-                metadata
+                metadata(now: now)
                 Text(entry.headline)
                     .font(.inter(15, entry.read ? .regular : .semibold, relativeTo: .headline))
                     .foregroundStyle(entry.read && !selected ? theme.muted : theme.ink)
@@ -884,10 +954,10 @@ private struct StoryRow: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: entry.read)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: entry.starred)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilitySummary)
+        .accessibilityLabel(accessibilitySummary(now: now))
     }
 
-    private var metadata: some View {
+    private func metadata(now: Date) -> some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) :
             AnyLayout(HStackLayout(spacing: 6))
         return layout {
@@ -899,7 +969,7 @@ private struct StoryRow: View {
             }
             if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
             HStack(spacing: 7) {
-                Text(age)
+                Text(age(now: now))
                 Text("\(entry.readingMinutes) min")
                 if entry.starred { Image(systemName: "star.fill") }
             }

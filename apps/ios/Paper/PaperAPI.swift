@@ -383,7 +383,7 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         return try decode(data)
     }
 
-    struct ViewCount: Decodable {
+    struct ViewCount: Decodable, Equatable {
         let count: Int
         let capped: Bool
     }

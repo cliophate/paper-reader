@@ -5,6 +5,7 @@ final class LibraryLayoutTests: LibraryTestCase {
     @MainActor
     func testPortraitListAndArticleBars() throws {
         let app = try launchLibrary()
+        _ = verifyMainActorResponsive(in: app, context: "after portrait launch")
         checkListBar(in: app)
         XCTAssertFalse(app.staticTexts["Select an article"].exists)
         attachScreenshot(in: app, name: "iPad mini Portrait Black list")
@@ -68,7 +69,10 @@ final class LibraryLayoutTests: LibraryTestCase {
     @MainActor
     func testFilterChangesSidebarAndRestoresHiddenSources() throws {
         let app = try launchLibrary(landscape: true)
+        let afterLaunch = verifyMainActorResponsive(in: app, context: "after landscape launch")
         showSidebar(in: app)
+        _ = verifyMainActorResponsive(in: app, context: "after opening the sidebar",
+                                      minimumSamples: afterLaunch + 2)
         let filter = app.segmentedControls["story-filter"]
         let stream = app.descendants(matching: .any)["library-stream"].firstMatch
         let hidden = app.buttons["library-show-all"]
@@ -445,6 +449,50 @@ class LibraryTestCase: XCTestCase {
         XCTAssertTrue(all.wait(for: \.isSelected, toEqual: true, timeout: 30))
         let loaded = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A new crossing")).firstMatch
         XCTAssertTrue(loaded.waitForExistence(timeout: 30), "Expected the live fixture after the local preview")
+    }
+
+    @MainActor
+    @discardableResult
+    fileprivate func verifyMainActorResponsive(
+        in app: XCUIApplication, context: String, minimumSamples: Int = 2, maxAllowedMs: Int = 250
+    ) -> Int {
+        let probe = app.descendants(matching: .any)["main-actor-heartbeat"].firstMatch
+        XCTAssertTrue(probe.waitForExistence(timeout: 5), "Expected DEBUG main-actor heartbeat probe \(context)")
+        let deadline = Date().addingTimeInterval(3)
+        var latest = (samples: 0, maxMs: 0, phase: "none")
+        var raw = ""
+        repeat {
+            raw = (probe.value as? String) ?? ""
+            if let parsed = parseHeartbeat(raw) {
+                latest = parsed
+                if parsed.samples >= minimumSamples { break }
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+        } while Date() < deadline
+        XCTAssertGreaterThanOrEqual(latest.samples, minimumSamples,
+                                    "Expected at least \(minimumSamples) heartbeat samples \(context); raw='\(raw)'")
+        XCTAssertLessThanOrEqual(latest.maxMs, maxAllowedMs,
+                                 "Main actor stalled (\(latest.maxMs)ms > \(maxAllowedMs)ms) \(context); raw='\(raw)'")
+        return latest.samples
+    }
+
+    private func parseHeartbeat(_ raw: String) -> (samples: Int, maxMs: Int, phase: String)? {
+        var samples: Int?
+        var maxMs: Int?
+        var phase: String?
+        for token in raw.split(separator: " ") {
+            if let value = token.split(separator: "=", maxSplits: 1).dropFirst().first {
+                if token.hasPrefix("samples=") {
+                    samples = Int(value)
+                } else if token.hasPrefix("max=") {
+                    maxMs = Int(value.replacingOccurrences(of: "ms", with: ""))
+                } else if token.hasPrefix("phase=") {
+                    phase = String(value)
+                }
+            }
+        }
+        guard let samples, let maxMs, let phase else { return nil }
+        return (samples, maxMs, phase)
     }
 
     @MainActor

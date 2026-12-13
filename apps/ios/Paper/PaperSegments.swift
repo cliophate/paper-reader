@@ -26,8 +26,22 @@ struct PaperSegments<Value: Equatable>: UIViewRepresentable {
             let text = title(value)
             if control.titleForSegment(at: index) != text { control.setTitle(text, forSegmentAt: index) }
         }
-        control.apportionsSegmentWidthsByContent = sizeToContent
-        control.selectedSegmentIndex = values.firstIndex(of: selection) ?? UISegmentedControl.noSegment
+        if control.apportionsSegmentWidthsByContent != sizeToContent {
+            control.apportionsSegmentWidthsByContent = sizeToContent
+        }
+        let targetIndex = values.firstIndex(of: selection) ?? UISegmentedControl.noSegment
+        if control.selectedSegmentIndex != targetIndex {
+            control.selectedSegmentIndex = targetIndex
+        }
+        let style = Coordinator.Style(
+            selectedTint: theme.selected,
+            muted: theme.muted,
+            signal: theme.signal,
+            sizeToContent: sizeToContent,
+            contentSizeCategory: control.traitCollection.preferredContentSizeCategory
+        )
+        guard context.coordinator.appliedStyle != style else { return }
+        context.coordinator.appliedStyle = style
         control.selectedSegmentTintColor = UIColor(theme.selected)
         let font = UIFont(name: "Inter-SemiBold", size: 13) ?? .systemFont(ofSize: 13, weight: .semibold)
         let metrics = UIFontMetrics(forTextStyle: .footnote)
@@ -50,7 +64,16 @@ struct PaperSegments<Value: Equatable>: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject {
+        struct Style: Equatable {
+            let selectedTint: Color
+            let muted: Color
+            let signal: Color
+            let sizeToContent: Bool
+            let contentSizeCategory: UIContentSizeCategory
+        }
+
         var picker: PaperSegments
+        var appliedStyle: Style?
 
         init(_ picker: PaperSegments) { self.picker = picker }
 

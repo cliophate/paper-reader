@@ -49,6 +49,7 @@ final class OfflineLibrary {
     @ObservationIgnored private let store: OfflineStore
     @ObservationIgnored private var appliedSequence = 0
     @ObservationIgnored private var usageSequence = 0
+    @ObservationIgnored private(set) var navigationRevision = 0
     private var pathAvailable = true
     @ObservationIgnored private var activeWork: Task<Bool, Never>?
     @ObservationIgnored private var activeWorkID: UUID?
@@ -442,7 +443,10 @@ final class OfflineLibrary {
             appliedSequence = snapshot.sequence
             if supported != snapshot.supported { supported = snapshot.supported }
             if hasLocalLists != snapshot.hasLocalLists { hasLocalLists = snapshot.hasLocalLists }
-            if navigation != snapshot.navigation { navigation = snapshot.navigation }
+            if navigation != snapshot.navigation {
+                navigation = snapshot.navigation
+                navigationRevision += 1
+            }
             applyUsage(snapshot.usage, sequence: snapshot.sequence)
             if pendingCount != snapshot.pendingCount { pendingCount = snapshot.pendingCount }
             if notice != snapshot.notice { notice = snapshot.notice }

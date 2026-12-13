@@ -382,7 +382,34 @@ final class LibraryModel {
     var navigation: NavigationSnapshot? { offline.navigation ?? onlineNavigation }
     private var onlineNavigation: NavigationSnapshot?
     private(set) var navigationError: String?
+    private struct IconCacheKey: Equatable {
+        let offline: Int
+        let online: Int
+        let server: URL
+    }
+
     @ObservationIgnored private var refreshID = UUID()
+    @ObservationIgnored private var onlineNavigationRevision = 0
+    @ObservationIgnored private var cachedIconsKey: IconCacheKey?
+    @ObservationIgnored private var cachedFeedIcons: [String: URL] = [:]
+
+    var feedIcons: [String: URL] {
+        guard let navigation else { return [:] }
+        let key = IconCacheKey(offline: offline.navigationRevision, online: onlineNavigationRevision, server: api.server.url)
+        if cachedIconsKey == key { return cachedFeedIcons }
+        var urls: [String: URL] = [:]
+        for folder in navigation.folders {
+            for feed in folder.feeds {
+                if let icon = api.server.iconURL(feed.iconUrl) { urls[feed.id] = icon }
+            }
+        }
+        for feed in navigation.uncategorized {
+            if let icon = api.server.iconURL(feed.iconUrl) { urls[feed.id] = icon }
+        }
+        cachedIconsKey = key
+        cachedFeedIcons = urls
+        return urls
+    }
 
     init(api: PaperAPI) {
         self.api = api
@@ -398,7 +425,10 @@ final class LibraryModel {
             let navigation = try await offline.refreshNavigation(api: api)
             try Task.checkCancellation()
             guard refreshID == id else { return }
-            if let navigation { onlineNavigation = navigation }
+            if let navigation, onlineNavigation != navigation {
+                onlineNavigation = navigation
+                onlineNavigationRevision += 1
+            }
             navigationError = nil
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled, self.api.token == api.token { onExpired() }

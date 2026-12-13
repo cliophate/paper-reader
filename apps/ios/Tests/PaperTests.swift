@@ -621,6 +621,73 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(css.contains("literata-latin-ext-wght-italic.woff2"))
     }
 
+    @MainActor
+    func testStoryListModelIndexTracksSelectionAndNeighbors() {
+        let first = Entry(id: "e1", feedId: "f1", feedTitle: "Notes", feedUrl: "", title: "First",
+                          displayTitle: nil, excerpt: "", timestamp: 30, read: false, starred: false,
+                          readingMinutes: 2, linkNumber: 3, stateRevision: 1, modifiedAtMs: 30)
+        let model = StoryListModel(article: first)
+        XCTAssertEqual(model.selected?.id, "e1")
+        XCTAssertFalse(model.hasPrevious)
+        XCTAssertFalse(model.hasNext)
+        XCTAssertNil(model.neighbor(-1))
+        XCTAssertNil(model.neighbor(1))
+
+        model.applyRead(true, to: ["e1"])
+        XCTAssertEqual(model.selected?.read, true)
+    }
+
+    @MainActor
+    func testLibraryModelCachesFeedIconsUntilNavigationChanges() async throws {
+        let server = try PaperServer("https://icons-\(UUID().uuidString.lowercased()).example.org")
+        let api = PaperAPI(server: server)
+        let directory = OfflineStore.directory(for: api)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = LibraryModel(api: api)
+        XCTAssertTrue(model.feedIcons.isEmpty)
+
+        let firstNav = NavigationSnapshot(
+            unread: 1, starred: 0, folders: [],
+            uncategorized: [Feed(id: "f1", title: "Notes", url: "https://notes.example.org",
+                                 unread: 1, iconUrl: "/icons/a.png")],
+            savedViews: []
+        )
+        await model.offline.updateNavigation(firstNav)
+        XCTAssertEqual(model.feedIcons["f1"], server.iconURL("/icons/a.png"))
+
+        let secondNav = NavigationSnapshot(
+            unread: 2, starred: 0, folders: [],
+            uncategorized: [Feed(id: "f1", title: "Notes", url: "https://notes.example.org",
+                                 unread: 2, iconUrl: "/icons/b.png")],
+            savedViews: []
+        )
+        await model.offline.updateNavigation(secondNav)
+        XCTAssertEqual(model.feedIcons["f1"], server.iconURL("/icons/b.png"))
+        model.offline.stop()
+    }
+
+    #if DEBUG
+    @MainActor
+    func testMainActorHeartbeatRecordsSamplesAndStallPhase() async throws {
+        MainActorHeartbeat.shared.start(interval: .milliseconds(25))
+        defer { MainActorHeartbeat.shared.stop() }
+
+        try await Task.sleep(for: .milliseconds(90))
+        let baseline = MainActorHeartbeat.shared.snapshot()
+        XCTAssertGreaterThanOrEqual(baseline.samples, 1)
+
+        MainActorHeartbeat.shared.reset()
+        PerformanceTrace.measure("test.syntheticStall") {
+            Thread.sleep(forTimeInterval: 0.10)
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        let after = MainActorHeartbeat.shared.snapshot()
+        XCTAssertGreaterThanOrEqual(after.samples, 1)
+        XCTAssertGreaterThanOrEqual(after.maxMs, 40)
+        XCTAssertEqual(after.phase, "test.syntheticStall")
+    }
+    #endif
+
     private func fixture<T: Decodable>(_ name: String) throws -> T {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json"))
         return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))

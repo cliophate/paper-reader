@@ -25,6 +25,7 @@ struct SidebarSources {
             }
         }
 
+        var folderSeen = Set<String>()
         folders = navigation.folders.compactMap { folder in
             let members = visibleFeeds(folder.feeds)
             let key = Stream.category(folder.id)
@@ -32,7 +33,12 @@ struct SidebarSources {
             case .unread: totals[key] = folder.unread
             case .starred:
                 totals[key] = stars.map { counts in
-                    Set(folder.feeds.map(\.id)).reduce(0) { $0 + counts[.feed($1), default: 0] }
+                    folderSeen.removeAll(keepingCapacity: true)
+                    var sum = 0
+                    for feed in folder.feeds where folderSeen.insert(feed.id).inserted {
+                        sum += counts[.feed(feed.id), default: 0]
+                    }
+                    return sum
                 }
             case .all, .read: break
             }
