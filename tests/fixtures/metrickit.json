@@ -1,0 +1,88 @@
+{
+  "metric": {
+    "appVersion": "0.1.3",
+    "timeStampBegin": "2026-01-11 00:00:00 +0000",
+    "timeStampEnd": "2026-01-12 00:00:00 +0000",
+    "applicationLaunchMetrics": {
+      "histogrammedTimeToFirstDrawKey": {
+        "histogramNumBuckets": 2,
+        "histogramValue": {
+          "0": { "bucketStart": "300 ms", "bucketEnd": "500 ms", "bucketCount": 8 },
+          "1": { "bucketStart": "500 ms", "bucketEnd": "1,000 ms", "bucketCount": 2 }
+        }
+      }
+    },
+    "applicationTimeMetrics": { "cumulativeForegroundTime": "100 secs" },
+    "applicationResponsivenessMetrics": {
+      "histogrammedAppHangTime": {
+        "histogramNumBuckets": 1,
+        "histogramValue": {
+          "0": { "bucketStart": "200 ms", "bucketEnd": "400 ms", "bucketCount": 2 }
+        }
+      }
+    },
+    "animationMetrics": { "scrollHitchTimeRatio": "12.5 ms per s" },
+    "memoryMetrics": { "peakMemoryUsage": "154,000 kB" },
+    "cpuMetrics": { "cumulativeCPUTime": "2.5 secs" },
+    "gpuMetrics": { "cumulativeGPUTime": "900 ms" }
+  },
+  "diagnostic": {
+    "timeStampBegin": "2026-01-11 00:00:00 +0000",
+    "timeStampEnd": "2026-01-12 00:00:00 +0000",
+    "crashDiagnostics": [
+      {
+        "version": "1.0.0",
+        "diagnosticMetaData": {
+          "appVersion": "0.1.3",
+          "appBuildVersion": "10502",
+          "osVersion": "iPadOS 26.2",
+          "deviceType": "iPad16,1",
+          "exceptionType": 1
+        },
+        "callStackTree": {
+          "callStackPerThread": true,
+          "callStacks": [
+            {
+              "threadAttributed": true,
+              "callStackRootFrames": [
+                {
+                  "binaryName": "Paper",
+                  "symbolName": "Paper.FixtureReader.loadList()",
+                  "offsetIntoBinaryTextSegment": 1024,
+                  "subFrames": [
+                    {
+                      "binaryName": "Paper",
+                      "symbolName": "Paper.FixtureReader.applySnapshot()",
+                      "offsetIntoBinaryTextSegment": 2048,
+                      "subFrames": [
+                        { "binaryName": "SwiftUI", "symbolName": "SyntheticRender()", "offsetIntoBinaryTextSegment": 120 },
+                        { "binaryName": "Paper.debug.dylib", "offsetIntoBinaryTextSegment": 512 }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "threadAttributed": false,
+              "callStackRootFrames": [
+                { "binaryName": "libdispatch.dylib", "symbolName": "SyntheticWorker()" }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "hangDiagnostics": [
+      {
+        "diagnosticMetaData": { "hangDuration": "700 ms" },
+        "callStackTree": {
+          "callStackPerThread": false,
+          "callStacks": [{ "callStackRootFrames": [{ "binaryName": "Paper", "symbolName": "Paper.FixtureReader.sync()" }] }]
+        }
+      }
+    ],
+    "cpuExceptionDiagnostics": [{ "diagnosticMetaData": { "totalCPUTime": "10 secs" } }],
+    "diskWriteExceptionDiagnostics": [{ "diagnosticMetaData": { "writesCaused": "3,000 byte" } }]
+  }
+}

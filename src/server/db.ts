@@ -1,3 +1,4 @@
+import { DIAGNOSTICS_VERSION, DiagnosticsStore, migrateDiagnostics } from './diagnostics-store.js'
 import { readPulseCandidates } from './pulse-candidates.js'
 import { migrateNativeSync, articleChanges } from './native-sync.js'
 import { ArticleLabels } from './greader-labels.js'
@@ -217,6 +218,7 @@ export class PaperDatabase {
   readonly annotations: AnnotationStore
   readonly readwiseOutbox: ReadwiseOutbox
   readonly retention: RetentionStore
+  readonly diagnostics: DiagnosticsStore
   readonly auth: AuthStore
   readonly identities: IdentityStore
   readonly organization: LocalOrganizationService
@@ -401,6 +403,10 @@ export class PaperDatabase {
           if (version > 0) this.backupBeforeMigration(READWISE_SYNC_VERSION, 'readwise-sync')
           migrateReadwiseSync(this.db)
         }
+        if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < DIAGNOSTICS_VERSION) {
+          if (version > 0) this.backupBeforeMigration(DIAGNOSTICS_VERSION, 'diagnostics')
+          migrateDiagnostics(this.db)
+        }
         if (!this.db.prepare(hasNormalizedContent).get()) transaction(this.db, () => {
           this.ensureColumn('entries', 'content_normalized', 'INTEGER NOT NULL DEFAULT 0')
         })
@@ -426,6 +432,7 @@ export class PaperDatabase {
       })
       this.readwiseOutbox = new ReadwiseOutbox(this.db)
       this.annotations = new AnnotationStore(this.db, this.readwiseOutbox)
+      this.diagnostics = new DiagnosticsStore(this.db)
       this.retention = new RetentionStore(this.db, ids => { this.commitLocalEntryState(this.activeBackendId, ids, 'read', { origin: 'retention' }) })
       this.auth = new AuthStore(this.db)
       this.identities = new IdentityStore(this.db)

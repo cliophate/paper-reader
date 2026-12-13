@@ -46,6 +46,7 @@ import { authorLine, resistedPullDistance, shouldAutoMarkRead, shouldAutomatical
 import { formatXPostHtml } from './socialHtml'
 import type { ArticleReport, Entry, Feed, Folder, NavigationPayload, StreamRef, XThreadPost } from './types'
 
+const DiagnosticsSettings = lazy(() => import('./components/DiagnosticsSettings').then(module => ({ default: module.DiagnosticsSettings })))
 const ActivitySettings = lazy(() => import('./components/SettingsPanels').then(module => ({ default: module.ActivitySettings })))
 const BackendSettings = lazy(() => import('./components/BackendSettings').then(module => ({ default: module.BackendSettings })))
 const ConnectionSettings = lazy(() => import('./components/ConnectionSettings').then(module => ({ default: module.ConnectionSettings })))
@@ -82,7 +83,7 @@ interface OverlayState {
   appearance: boolean
 }
 
-type SettingsSection = 'access' | 'backend' | 'feeds' | 'filters' | 'reports' | 'activity' | 'connections' | 'readwise'
+type SettingsSection = 'access' | 'backend' | 'feeds' | 'filters' | 'reports' | 'activity' | 'diagnostics' | 'connections' | 'readwise'
 
 const closedOverlays: OverlayState = { command: false, help: false, settings: false, appearance: false }
 
@@ -1707,6 +1708,7 @@ function Reader() {
     { label: 'Manage article rules', hint: '', run: () => { setSettingsSection('filters'); setOverlays({ ...closedOverlays, settings: true }) } },
     { label: 'Article reports', hint: '', run: () => { setSettingsSection('reports'); setOverlays({ ...closedOverlays, settings: true }) } },
     { label: 'Activity log', hint: '', run: () => { setSettingsSection('activity'); setOverlays({ ...closedOverlays, settings: true }) } },
+    { label: 'Diagnostics', hint: '', run: () => { setSettingsSection('diagnostics'); setOverlays({ ...closedOverlays, settings: true }) } },
     { label: 'Appearance', hint: 'Aa', run: () => setOverlays({ ...closedOverlays, appearance: true }) },
     { label: 'Settings', hint: ',', run: () => setOverlays({ ...closedOverlays, settings: true }) },
     { label: 'Keyboard shortcuts', hint: '?', run: () => setOverlays({ ...closedOverlays, help: 'shortcuts' }) },
@@ -2875,7 +2877,7 @@ function Settings({ backend, section, setSection, initialFeedId, initialFeedView
         ? <ReportsSettings onOpenEntry={onOpenEntry} notify={notify} />
         : section === 'activity'
           ? <ActivitySettings />
-          : section === 'readwise' ? <ReadwiseSettings /> : <div className="connections-settings">
+          : section === 'diagnostics' ? <DiagnosticsSettings /> : section === 'readwise' ? <ReadwiseSettings /> : <div className="connections-settings">
             <ReadingSettings feeds={uniqueFeeds(navigation)} />
             <ConnectionSettings onChanged={onConnectionsChanged} />
             <WebhookSettingsPanel navigation={navigation} feeds={uniqueFeeds(navigation)} onChanged={onConnectionsChanged} />
@@ -2889,6 +2891,7 @@ function Settings({ backend, section, setSection, initialFeedId, initialFeedView
         <button className={section === 'filters' ? 'active' : ''} onClick={() => setSection('filters')}>Article rules</button>
         <button className={section === 'reports' ? 'active' : ''} onClick={() => setSection('reports')}>Reports</button>
         <button className={section === 'activity' ? 'active' : ''} onClick={() => setSection('activity')}>Activity</button>
+        <button className={section === 'diagnostics' ? 'active' : ''} onClick={() => setSection('diagnostics')}>Diagnostics</button>
         <button className={section === 'connections' ? 'active' : ''} onClick={() => setSection('connections')}>Reading & connections</button>
         <button className={section === 'readwise' ? 'active' : ''} onClick={() => setSection('readwise')}>Readwise</button>
       </nav>

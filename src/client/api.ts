@@ -1,3 +1,4 @@
+import type { DiagnosticReport, DiagnosticsRange, DiagnosticsSettings, DiagnosticsSummary } from '../shared/diagnostics'
 import type { ArticleLabel, LabelSummary } from '../shared/article-labels'
 import type { SavedView, ViewCount } from '../shared/saved-views'
 import type { OfflineEdit, OfflineReceipt } from '../shared/offline'
@@ -173,6 +174,15 @@ export const api = {
   pulseFeedback: (action: 'not_same' | 'not_useful' | 'merge', clusterId: string, entryId = '', targetClusterId = '') =>
     request<CoverageFeedback>('/api/pulse/feedback', { method: 'POST', body: JSON.stringify({ action, clusterId, entryId, targetClusterId }) }),
   removePulseFeedback: (id: string) => request<{ ok: boolean }>(`/api/pulse/feedback/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  diagnosticsSettings: (signal: AbortSignal) =>
+    request<DiagnosticsSettings>('/api/settings/diagnostics', { signal: sourceRequestSignal(signal) }),
+  saveDiagnosticsSettings: (acceptAppDiagnostics: boolean) =>
+    request<DiagnosticsSettings>('/api/settings/diagnostics', { method: 'PUT', body: JSON.stringify({ acceptAppDiagnostics }) }),
+  diagnosticsSummary: (days: DiagnosticsRange, signal: AbortSignal) =>
+    request<DiagnosticsSummary>(`/api/diagnostics/summary?days=${days}`, { signal: sourceRequestSignal(signal) }),
+  diagnosticsReports: (signal: AbortSignal, id?: number) =>
+    request<DiagnosticReport[]>(`/api/diagnostics/reports?kind=diagnostic&${id === undefined ? 'includeStacks=false' : 'id=' + id}`,
+      { signal: sourceRequestSignal(signal) }),
   activity: (limit = 100) => request<ActivityRecord[]>(`/api/activity?limit=${limit}`),
   filters: () => request<MuteFilter[]>('/api/filters'),
   addFilter: (phrase: string, scope: MuteFilter['scope'], feedId = '') =>

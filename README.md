@@ -275,6 +275,13 @@ the same setting since your browser last saw it, Paper keeps the server value
 and tells you which offline change it replaced. Edits to different settings
 sync independently. A shared reset clears edits queued before the reset.
 
+## App diagnostics
+
+Open **Settings > Diagnostics** for iPad app usage, timings, crashes and hangs.
+Paper keeps this data on your server for 90 days. Turn off **Accept app diagnostics**
+to stop new uploads. See [app diagnostics](docs/app-diagnostics.md) for what the
+app sends.
+
 ## Optional connections
 
 Open **Settings > Reading & connections** to enable:

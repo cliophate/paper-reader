@@ -259,6 +259,13 @@ It adds the Readwise sync queue and tracks remote IDs and backfill progress.
 Run `npx vitest run tests/readwise-sync.test.ts` to test sync with a fake
 Readwise API.
 
+Schema v41 adds app diagnostics reports and daily usage. Paper saves
+`paper.sqlite.before-diagnostics-v41` before upgrading an existing database. To
+roll back, stop Paper and restore that backup as `paper.sqlite` in a separate
+data directory without the newer WAL and SHM sidecars. The route and API tests
+use invented MetricKit payloads in `tests/fixtures/metrickit.json`. See
+[app diagnostics](app-diagnostics.md) for the upload and summary API.
+
 The [mobile API spec](openapi.json) is also available at `/api/openapi.json`.
 For offline annotation creates, save a `clientId` UUID with each queued request.
 POST returns 201 on creation, 200 with the original ID on a matching retry,

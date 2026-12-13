@@ -1,3 +1,4 @@
+import { diagnosticsRouter, diagnosticsSettingsRouter } from './diagnostics-routes.js'
 import { ViewConflict } from './saved-views.js'
 import { ArticleRuleError, ruleQuery } from './article-rules.js'
 import { displayFeedUrl, displayFeedTitle } from './feed-url-display.js'
@@ -245,6 +246,8 @@ mountSourceRoutes(app, config, database)
 app.use('/api/settings/readwise', readwiseSyncRoutes(readwiseSync))
 app.use('/api/subscription-tools', subscriptionToolsRoutes(standalone ? localImportStore(database, backend.identity.id)
   : backend.identity.kind === 'miniflux' ? minifluxImportStore(backend, synchronizer) : freshRssImportStore(backend, synchronizer), discoveryTransport(config.trustedFeedOrigins)))
+app.use('/api/diagnostics', diagnosticsRouter(database.diagnostics))
+app.use('/api/settings/diagnostics', diagnosticsSettingsRouter(database.diagnostics))
 app.use(express.json({ limit: '2mb' }))
 app.use(express.urlencoded({ extended: false }))
 function privateJsonError(error: unknown, request: Request, response: Response, _next: NextFunction) {
@@ -386,6 +389,7 @@ app.get('/api/status', (_request, response) => response.json({
     briefings: briefingConfigured(),
     discussions: discussionEnabled(),
     retention: true,
+    diagnostics: database.diagnostics.accepting(),
     feedChecks: !!standalone,
     articleLabels: !!standalone,
     saveLibraryUrl: !!standalone,
