@@ -70,11 +70,15 @@ final class OfflineTests: XCTestCase {
         try await rebuild(store, entries: [])
         let feed = Feed(id: "feed", title: "Test", url: "", unread: 2)
         let folder = Folder(id: "folder", title: "Test", unread: 2, feeds: [feed])
-        let navigation = NavigationSnapshot(unread: 2, starred: 0, folders: [folder], uncategorized: [], savedViews: [])
+        let labels = [SyncLabel(id: 5, title: "Maps", count: 4, unreadCount: 2),
+                      SyncLabel(id: 7, title: "Other", count: 1, unreadCount: 1)]
+        let navigation = NavigationSnapshot(unread: 2, starred: 0, folders: [folder], uncategorized: [],
+                                            savedViews: [], labels: labels)
         try await store.saveNavigation(navigation)
         let offline = OfflineLibrary(directory: directory)
         await offline.open()
-        let story = entry("open", time: 20)
+        var story = entry("open", time: 20)
+        story.labels = [Article.Label(title: "Maps", id: 5)]
         let api = FixtureTransport(changes: [], library: [story])
         let filter = StoryFilter(stream: .all, query: "", readFilter: .unread)
         let stories = StoryListModel()
@@ -91,6 +95,9 @@ final class OfflineTests: XCTestCase {
             XCTAssertEqual(sidebar.unread, read ? 1 : 2)
             XCTAssertEqual(sidebar.folders.first?.unread, sidebar.unread)
             XCTAssertEqual(sidebar.folders.first?.feeds.first?.unread, sidebar.unread)
+            XCTAssertEqual(sidebar.unreadCount(in: .label(5)), sidebar.unread)
+            XCTAssertEqual(sidebar.unreadCount(in: .label(7)), 1)
+            XCTAssertEqual(sidebar.labels?.first?.count, 4)
         }
 
         try check(read: false)
@@ -110,6 +117,64 @@ final class OfflineTests: XCTestCase {
         }
         XCTAssertFalse(failed)
         try check(read: true)
+    }
+
+    @MainActor
+    func testReadFiltersPinOnlyTheOpenArticleUntilTheStreamChanges() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let offline = OfflineLibrary(directory: directory)
+        let open = entry("open", time: 20, read: true)
+        let star = entry("star", time: 10, starred: true)
+        let api = FixtureTransport(changes: [], library: [open, star])
+        let stories = StoryListModel()
+        let all = StoryFilter(stream: .all, query: "")
+        await stories.reset(to: all, api: api, offline: offline, onExpired: { XCTFail() })
+        stories.selection = open.id
+        for state in [ReadFilter.unread, .starred, .read, .all] {
+            await api.onNextPage {
+                XCTAssertEqual(stories.selected, open, "The reader must stay mounted during the request")
+            }
+            let filter = StoryFilter(stream: .all, query: "", readFilter: state)
+            await stories.reset(to: filter, api: api, offline: offline, onExpired: { XCTFail() })
+            XCTAssertEqual(stories.selected, open)
+            XCTAssertEqual(stories.entries, state == .read ? [open] : [open, star])
+        }
+
+        let unread = StoryFilter(stream: .all, query: "", readFilter: .unread)
+        let empty = FixtureTransport(changes: [], library: [open])
+        await stories.reset(to: unread, api: empty, offline: offline, onExpired: { XCTFail() })
+        XCTAssertTrue(stories.caughtUp(in: unread, online: true))
+        XCTAssertEqual(stories.selected, open)
+        await stories.reset(to: all, api: api, offline: offline, onExpired: { XCTFail() })
+        XCTAssertEqual(stories.selected, open)
+        let feed = StoryFilter(stream: .feed("feed"), query: "")
+        await stories.reset(to: feed, api: api, offline: offline, onExpired: { XCTFail() })
+        XCTAssertNil(stories.selection)
+    }
+
+    @MainActor
+    func testPinSurvivesOfflineFilterChangeAndDropsAfterNext() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let open = entry("open", time: 20, read: true)
+        let other = entry("other", time: 10)
+        try await rebuild(store, entries: [open, other])
+        let offline = OfflineLibrary(directory: directory)
+        await offline.open()
+        let api = FixtureTransport(changes: [], library: [], unreachable: true)
+        let stories = StoryListModel()
+        let all = StoryFilter(stream: .feed("feed"), query: "")
+        await stories.reset(to: all, api: api, offline: offline, onExpired: { XCTFail() })
+        stories.selection = open.id
+        let unread = StoryFilter(stream: .feed("feed"), query: "", readFilter: .unread)
+        await stories.reset(to: unread, api: api, offline: offline, onExpired: { XCTFail() })
+        XCTAssertEqual(stories.selected?.id, open.id)
+        XCTAssertEqual(stories.entries.map(\.id), [open.id, other.id])
+        await stories.move(by: 1, api: api, offline: offline, filter: unread, onExpired: { XCTFail() })
+        XCTAssertEqual(stories.selected?.id, other.id)
+        XCTAssertEqual(stories.entries.map(\.id), [other.id])
     }
 
     @MainActor
@@ -347,6 +412,44 @@ final class OfflineTests: XCTestCase {
         XCTAssertEqual(counts.iconsByFeed["feed"], feed.iconUrl)
     }
 
+    func testSidebarCountsEachSourceOnceAndHidesEmptyFolders() {
+        let first = Feed(id: "first", title: "First", url: "", unread: 2)
+        let second = Feed(id: "second", title: "Second", url: "", unread: 0)
+        let folder = Folder(id: "folder", title: "Folder", unread: 2, feeds: [first])
+        let library = NavigationSnapshot(unread: 2, starred: 3, folders: [folder],
+                                         uncategorized: [first, second], savedViews: [])
+        let all = SidebarSources(library, filter: .all, stars: nil)
+        XCTAssertEqual(all.feeds, [second])
+        XCTAssertEqual(all.folders.first?.feeds, [first])
+        XCTAssertEqual(all.hidden, 0)
+        let unread = SidebarSources(library, filter: .unread, stars: nil)
+        XCTAssertEqual(unread.hidden, 1)
+        XCTAssertTrue(unread.feeds.isEmpty)
+        let stars = SidebarSources(library, filter: .starred, stars: [.feed("second"): 3])
+        XCTAssertEqual(stars.hidden, 1)
+        XCTAssertTrue(stars.folders.isEmpty)
+        XCTAssertEqual(stars.feeds, [second])
+        XCTAssertEqual(stars.counts[.feed("second")], 3)
+        XCTAssertEqual(SidebarSources(library, filter: .starred, stars: nil).hidden, 0)
+    }
+
+    @MainActor
+    func testScopedStarsIncludeQueuedEditsAndStarOnlyDownloads() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let first = entry("first", time: 30)
+        let second = entry("second", time: 20, read: true, starred: true)
+        try await rebuild(store, entries: [first, second])
+        try await store.enqueue(first, operation: .star)
+        assertValue(try await store.starCounts()[.feed("feed")], 2)
+        assertValue(try await store.entries(in: .feed("feed"), limit: 1, readFilter: .starred).map(\.id), ["first"])
+        try await store.enqueue(second, operation: .unstar)
+        assertValue(try await store.entries(in: .category("folder"), feedIDs: ["feed"], limit: 3,
+                                            readFilter: .starred).map(\.id), ["first"])
+        assertValue(try await store.starCounts()[.feed("feed")], 1)
+    }
+
     @MainActor
     func testRebuildAppliesDeletionsAndLabelReplacement() async throws {
         let directory = temporaryDirectory()
@@ -366,6 +469,8 @@ final class OfflineTests: XCTestCase {
         try await store.apply(changes, etag: "one", after: beforeChanges)
         let visible = try await store.entries(in: .all, feedIDs: ["feed"], limit: 10)
         XCTAssertTrue(try XCTUnwrap(visible.first).read)
+        assertValue(try await store.entries(in: .label(4), limit: 3, readFilter: .read).map(\.id), ["keep"])
+        assertValue(try await store.entries(in: .label(4), limit: 3, readFilter: .unread).isEmpty, true)
         assertValue(try await store.article("keep")?.labels.map(\.title), ["Fieldwork"])
         assertValue(try await store.article("remove") == nil, true)
         assertValue(try await store.entries(in: .starred, feedIDs: [], limit: 10).isEmpty, true)
@@ -719,6 +824,44 @@ final class OfflineTests: XCTestCase {
         let library = OfflineLibrary(directory: directory, window: OfflineWindow(articleRequests: 60))
         await library.updateNavigation(navigation)
 
+        let synced = await whileCheckingMainActor {
+            await library.refresh(api: transport)
+        }
+        XCTAssertTrue(synced, library.issue ?? "")
+        let downloads = await transport.articleRequests
+        XCTAssertEqual(downloads.count, 60)
+        let first = try await library.entries(in: .all, limit: 50)
+        let last = try XCTUnwrap(first.last)
+        let second = try await library.entries(in: .all, limit: 50, after: .init(last))
+        XCTAssertEqual(first.count, 50)
+        XCTAssertEqual(second.count, 50)
+        XCTAssertTrue(Set(first.map(\.id)).isDisjoint(with: second.map(\.id)))
+    }
+
+    @MainActor
+    func testStarredLaunchKeepsMainActorResponsiveAndDoesNotTriggerAnotherRefresh() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = OfflineLibrary(directory: directory)
+        let items = (1...5_000).map { index in
+            var item = entry("star-\(index)", time: Int64(index), starred: true)
+            item.labels = [.init(title: "Reading", id: 12)]
+            return item
+        }
+        let transport = FixtureTransport(changes: [], library: items)
+        let initialVersion = library.version
+        let counts = try await whileCheckingMainActor {
+            await library.open()
+            return try await SidebarCounts.starred(api: transport, offline: library, total: items.count)
+        }
+        XCTAssertEqual(counts[.feed("feed")], items.count)
+        XCTAssertEqual(counts[.label(12)], items.count)
+        assertValue(await transport.listRequests, 20)
+        XCTAssertEqual(library.version, initialVersion)
+    }
+
+    @MainActor
+    private func whileCheckingMainActor<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
         let clock = ContinuousClock()
         var lastTick = clock.now
         var longestGap = Duration.zero
@@ -733,22 +876,15 @@ final class OfflineTests: XCTestCase {
                 ticks += 1
             }
         }
-        let synced = await library.refresh(api: transport)
+        defer { heartbeat.cancel() }
+        let result = try await operation()
         longestGap = max(longestGap, lastTick.duration(to: clock.now))
         heartbeat.cancel()
         await heartbeat.value
 
-        XCTAssertTrue(synced, library.issue ?? "")
         XCTAssertGreaterThan(ticks, 0)
         XCTAssertLessThan(longestGap, .milliseconds(100))
-        let downloads = await transport.articleRequests
-        XCTAssertEqual(downloads.count, 60)
-        let first = try await library.entries(in: .all, limit: 50)
-        let last = try XCTUnwrap(first.last)
-        let second = try await library.entries(in: .all, limit: 50, after: .init(last))
-        XCTAssertEqual(first.count, 50)
-        XCTAssertEqual(second.count, 50)
-        XCTAssertTrue(Set(first.map(\.id)).isDisjoint(with: second.map(\.id)))
+        return result
     }
 
     private func assertValue<Value: Equatable>(_ actual: Value, _ expected: Value,

@@ -36,8 +36,15 @@
       "lastCheckedAt": null,
       "lastErrorAt": null,
       "broken": false
+    },
+    {
+      "id": "local:feed:10",
+      "title": "Harbor Review",
+      "url": "https://review.example.org/feed",
+      "categories": [],
+      "unread": 0
     }
   ],
   "savedViews": [{"id": "11", "title": "Long reads", "query": "minminutes:8", "revision": 1}],
-  "labels": []
+  "labels": [{"id": 2, "title": "Coastal surveys", "count": 4, "unreadCount": 1}]
 }

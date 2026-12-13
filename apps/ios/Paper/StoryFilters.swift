@@ -7,7 +7,7 @@ struct StoryFilters: View {
     @State private var confirming = false
     @State private var completedMarks = 0
 
-    let stories: StoryListModel
+    @Bindable var stories: StoryListModel
     let api: PaperAPI
     let offline: OfflineLibrary
     let filter: StoryFilter
@@ -24,15 +24,6 @@ struct StoryFilters: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                PaperSegments(selection: $readFilter, values: ReadFilter.allCases, title: { value in
-                    if value == .unread, let unreadCount { return "Unread \(unreadCount)" }
-                    return value.rawValue
-                }, label: "Show articles", identifier: "story-filter", sizeToContent: true)
-                markAllButton
-            }
-            .padding(.leading, 14)
-            .padding(.trailing, 6)
             if stories.isCurrent(filter), let receipt = stories.receipt {
                 HStack {
                     Text(receipt.count == 0 ? "Nothing to mark read" : "Marked \(receipt.count) read")
@@ -49,7 +40,32 @@ struct StoryFilters: View {
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
             }
-            Divider()
+            ColumnBar {
+                markAllButton
+                Spacer(minLength: 0)
+                PaperSegments(selection: $readFilter, values: [.unread, .starred, .all],
+                              title: \.rawValue, label: "Show articles", identifier: "story-filter",
+                              sizeToContent: true)
+                    .frame(minWidth: 0, maxWidth: 285)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+                // Scope the native search session to Cancel so the List stays mounted.
+                if stories.searchPresented {
+                    CancelSearchButton(isPresented: $stories.searchPresented)
+                        .searchable(text: $stories.search, isPresented: $stories.searchPresented,
+                                    placement: .navigationBarDrawer(displayMode: .always), prompt: "Search articles")
+                } else {
+                    Button {
+                        stories.searchPresented = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Search")
+                    .accessibilityIdentifier("story-search")
+                }
+            }
         }
         .background(theme.panel)
         .sensoryFeedback(.impact(weight: .light), trigger: completedMarks)
@@ -68,7 +84,7 @@ struct StoryFilters: View {
         Button {
             Task { await askToMarkRead() }
         } label: {
-            Image(systemName: "checkmark.circle")
+            Image(systemName: "checkmark")
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
@@ -85,17 +101,18 @@ struct StoryFilters: View {
     private var confirmationTitle: String {
         let count = preview?.count ?? unreadCount ?? 0
         let articles = count == 1 ? "article" : "articles"
-        let scope = filter.query.isEmpty ? title : "\(title) matching \"\(filter.query)\""
+        let stream = filter.readFilter == .starred && filter.stream != .all ? "Starred in \(title)" : title
+        let scope = filter.query.isEmpty ? stream : "\(stream) matching \"\(filter.query)\""
         return "Mark \(count) \(articles) in \(scope) as read?"
     }
 
     private func askToMarkRead() async {
-        guard !stories.markingRead, disabledReason == nil, readFilter != .read else { return }
+        guard stories.isCurrent(filter), !stories.markingRead, disabledReason == nil, readFilter != .read else { return }
         stories.markingRead = true
         defer { stories.markingRead = false }
         do {
             let needsPreview = filter.requiresPreview || unreadCount == nil
-            let result = needsPreview ? try await api.previewRead(filter.stream, matching: filter.query) : nil
+            let result = needsPreview ? try await api.previewRead(filter.requestStream, matching: filter.searchQuery) : nil
             guard stories.isCurrent(filter) else { return }
             preview = result
             confirming = true
@@ -115,14 +132,14 @@ struct StoryFilters: View {
             if let preview {
                 receipt = try await api.confirmRead(preview)
             } else {
-                receipt = try await api.markStreamRead(filter.stream)
+                receipt = try await api.markStreamRead(filter.requestStream)
             }
             await onUpdate()
             guard stories.isCurrent(filter) else { return }
             completedMarks += 1
             // Only the automatic switch after Mark all carries its Undo to Unread.
             var destination = filter
-            if filter.query.isEmpty { destination.readFilter = .unread }
+            if filter.query.isEmpty, readFilter == .all { destination.readFilter = .unread }
             stories.showReceipt(receipt, in: destination)
             if destination != filter {
                 readFilter = destination.readFilter
@@ -159,6 +176,24 @@ struct StoryFilters: View {
     }
 }
 
+private struct CancelSearchButton: View {
+    @Environment(\.dismissSearch) private var dismissSearch
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        Button {
+            dismissSearch()
+            isPresented = false
+        } label: {
+            Image(systemName: "xmark")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Cancel")
+        .accessibilityIdentifier("story-cancel-search")
+    }
+}
+
 extension NavigationSnapshot {
     func unreadCount(in stream: Stream) -> Int? {
         switch stream {
@@ -166,6 +201,7 @@ extension NavigationSnapshot {
         case let .category(id): folders.first { $0.id == id }?.unread
         case let .feed(id):
             (folders.lazy.flatMap(\.feeds).first { $0.id == id } ?? uncategorized.first { $0.id == id })?.unread
+        case let .label(id): labels?.first { $0.id == id }?.unreadCount
         case .starred, .view: nil
         }
     }

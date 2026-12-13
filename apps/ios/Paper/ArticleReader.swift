@@ -6,41 +6,29 @@ import UIKit
 struct ReaderPresentation {
     var showingAppearance = false
     var share: BrowserLink?
-    var readerWidth: CGFloat = 0
-    var appearanceAnchor = UnitPoint.top
-    let appearanceViews = AppearanceViews()
 }
 
-// The navigation bar and detail column have separate SwiftUI coordinate spaces.
-// Convert the current button at tap time, after any toolbar or split view layout.
-@MainActor
-final class AppearanceViews {
-    weak var button: UIView?
-    weak var detail: UIView?
+struct ReaderAppearanceButton: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Binding var isPresented: Bool
+    let settings: ReadingSettings
+    let api: PaperAPI
+    let onExpired: @MainActor () -> Void
 
-    var anchor: UnitPoint? {
-        guard let button, let detail, detail.bounds.width > 0 else { return nil }
-        let rect = button.convert(button.bounds, to: detail)
-        return UnitPoint(x: rect.midX / detail.bounds.width, y: 0)
-    }
-}
-
-struct AppearanceMarker: UIViewRepresentable {
-    enum Location { case button, detail }
-
-    let views: AppearanceViews
-    let location: Location
-
-    func makeUIView(context: Context) -> UIView {
-        let marker = UIView()
-        marker.isUserInteractionEnabled = false
-        return marker
-    }
-
-    func updateUIView(_ marker: UIView, context: Context) {
-        switch location {
-        case .button: views.button = marker
-        case .detail: views.detail = marker
+    var body: some View {
+        Button {
+            isPresented = true
+        } label: {
+            Text("Aa").font(.inter(18, .semibold))
+        }
+        .accessibilityLabel("Appearance")
+        .accessibilityIdentifier("reader-appearance")
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            ReaderAppearance(compactSheet: horizontalSizeClass == .compact, settings: settings,
+                             api: api, onExpired: onExpired)
+                .buttonStyle(.automatic)
+                .labelStyle(.automatic)
+                .presentationCompactAdaptation(.sheet)
         }
     }
 }
@@ -48,7 +36,6 @@ struct AppearanceMarker: UIViewRepresentable {
 struct ArticleReader: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("readerTextSize") private var textSize = 19
     @State private var highlightingIssue: String?
@@ -101,12 +88,14 @@ struct ArticleReader: View {
 
     private var updating: Bool { stories.updating.contains(entry.id) }
 
-    private var narrow: Bool {
-        let width = presentation.readerWidth
-        return (width > 0 && width < 550) || horizontalSizeClass == .compact
+    var body: some View {
+        VStack(spacing: 0) {
+            reader
+            articleBar
+        }
     }
 
-    var body: some View {
+    private var reader: some View {
         ZStack {
             if let issue {
                 ContentUnavailableView {
@@ -164,27 +153,8 @@ struct ArticleReader: View {
         .sensoryFeedback(.impact(weight: .light), trigger: readerFeedback)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
-                    .keyboardShortcut(shortcut("k"))
-                    .disabled(!stories.hasPrevious)
-                Button("Next article", systemImage: "chevron.down") { move(by: 1) }
-                    .keyboardShortcut(shortcut("j"))
-                    .disabled(!stories.hasNext || stories.loading)
-                appearanceButton
-                Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.fill" : "star") {
-                    change(entry.starred ? .unstar : .star)
-                }
-                .tint(entry.starred ? theme.signal : theme.ink)
-                .keyboardShortcut(shortcut("s"))
-                .disabled(updating)
-                markRead
-                if !compactActions { focusButton }
-                if !narrow {
-                    if fullTextAvailable { fullArticleButton }
-                    shareButton
-                    safariButton
-                }
-                if narrow || fullTextAvailable { moreMenu }
+                focusButton
+                moreMenu
             }
         }
         .toolbarBackground(theme.readerBackground, for: .navigationBar)
@@ -370,34 +340,60 @@ struct ArticleReader: View {
         }
     }
 
+    private var articleBar: some View {
+        ColumnBar(reader: true) {
+            markRead
+            Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.fill" : "star") {
+                change(entry.starred ? .unstar : .star)
+            }
+            .foregroundStyle(entry.starred ? theme.accent : theme.muted)
+            .keyboardShortcut(shortcut("s"))
+            .disabled(updating)
+            fullArticleButton
+            ReaderAppearanceButton(isPresented: $presentation.showingAppearance, settings: settings,
+                                   api: api, onExpired: onExpired)
+            VStack {
+                Button("Next article", systemImage: "chevron.down") { move(by: 1) }
+                    .keyboardShortcut(shortcut("j"))
+                    .disabled(!stories.hasNext || stories.loading)
+            }
+            // Keep Previous reachable by touch even at the last article.
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
+                    .disabled(!stories.hasPrevious)
+            }
+            shareButton
+        }
+        .buttonStyle(ColumnButtonStyle())
+        .foregroundStyle(theme.muted)
+    }
+
     private var fullArticleButton: some View {
         let active = displayedArticle?.fullText == true
         let title = extraction != nil ? "Fetching full article" : active ? "Showing full article" : "Full article"
         return Button {
             requestFullText()
         } label: {
-            if extraction != nil && !narrow {
-                ProgressView().accessibilityLabel(title)
+            if extraction != nil {
+                ProgressView()
             } else {
-                Label(title, systemImage: extraction != nil ? "hourglass" : active ? "doc.richtext.fill" : "doc.richtext")
+                Image(systemName: active ? "doc.richtext.fill" : "doc.richtext")
             }
         }
         .accessibilityLabel(title)
         .accessibilityHint(offline.isOnline ? "" : "Connect to load the full article.")
         .accessibilityIdentifier("reader-full-article")
-        .tint(active ? theme.signal : theme.ink)
-        .disabled(active || !offline.isOnline || extraction != nil)
+        .foregroundStyle(active ? theme.accent : theme.muted)
+        .disabled(!fullTextAvailable || active || !offline.isOnline || extraction != nil)
     }
 
     private var moreMenu: some View {
-        let busy = narrow && extraction != nil
-        return Menu(busy ? "Fetching full article" : "More", systemImage: busy ? "hourglass" : "ellipsis") {
-            if compactActions { focusButton }
-            if narrow {
-                if fullTextAvailable { fullArticleButton }
-                shareButton
-                safariButton
-            }
+        Menu("More", systemImage: "ellipsis") {
+            safariButton
+            Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
+                .keyboardShortcut(shortcut("k"))
+                .disabled(!stories.hasPrevious)
             if fullTextAvailable {
                 Section {
                     if displayedArticle?.fullText == true, article?.feedBody != nil {
@@ -428,6 +424,10 @@ struct ArticleReader: View {
                     .pickerStyle(.menu)
                 }
             }
+            Button("Copy link", systemImage: "link") {
+                if let originalURL { UIPasteboard.general.url = originalURL }
+            }
+            .disabled(originalURL == nil)
         }
         .accessibilityIdentifier("reader-more")
     }
@@ -502,10 +502,6 @@ struct ArticleReader: View {
         }
     }
 
-    private var compactActions: Bool {
-        presentation.readerWidth > 0 && presentation.readerWidth < 410
-    }
-
     private var focusButton: some View {
         Button(focused ? "Exit Focus" : "Focus",
                systemImage: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
@@ -523,24 +519,11 @@ struct ArticleReader: View {
     }
 
     private var safariButton: some View {
-        Button("Open original in Safari", systemImage: "safari") {
+        Button("Open in Safari", systemImage: "safari") {
             if let original = originalURL { openURL(original) }
         }
         .keyboardShortcut(shortcut("o"))
         .disabled(originalURL == nil)
-    }
-
-    private var appearanceButton: some View {
-        Button {
-            guard let anchor = presentation.appearanceViews.anchor else { return }
-            presentation.appearanceAnchor = anchor
-            presentation.showingAppearance = true
-        } label: {
-            Image(systemName: "textformat.size")
-                .background(AppearanceMarker(views: presentation.appearanceViews, location: .button))
-        }
-        .accessibilityLabel("Appearance")
-        .accessibilityIdentifier("reader-appearance")
     }
 
     private var markRead: some View {

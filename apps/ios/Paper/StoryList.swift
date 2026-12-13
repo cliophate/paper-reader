@@ -4,11 +4,13 @@ import UIKit
 struct StoryList: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
-    @State private var showingOfflineStatus = false
+    @State private var changingOrder = false
+    @State private var listScroll = StoryScroll()
     @State private var completedSwipe = 0
     @Bindable var stories: StoryListModel
     @Binding var readFilter: ReadFilter
 
+    let standaloneList: Bool
     let api: PaperAPI
     let offline: OfflineLibrary
     let filter: StoryFilter
@@ -17,14 +19,93 @@ struct StoryList: View {
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
 
-    private var title: String { navigation?.title(for: filter.stream) ?? "All" }
+    private var title: String {
+        filter.stream == .all ? readFilter.rawValue : navigation?.title(for: filter.stream) ?? "All"
+    }
     private var unreadCount: Int? { stories.unreadCount(for: filter, navigation: navigation) }
-    private var header: String { unreadCount.map { "\(title) · \($0)" } ?? title }
 
     var body: some View {
+        VStack(spacing: 0) {
+            articleList
+            StoryFilters(readFilter: $readFilter, stories: stories, api: api, offline: offline,
+                         filter: filter, title: title, unreadCount: unreadCount,
+                         onExpired: onExpired, onUpdate: onUpdate)
+        }
+        .onChange(of: stories.searchPresented) {
+            if stories.searchPresented { listScroll.remember() }
+            else { stories.search = "" }
+        }
+        .onChange(of: filter.readFilter) { listScroll.discard() }
+        .onChange(of: canRestoreScroll) {
+            if canRestoreScroll { listScroll.restore(hasMore: stories.hasMore) }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { moreMenu }
+        }
+    }
+
+    private var canRestoreScroll: Bool {
+        !stories.searchPresented && filter.query.isEmpty && stories.isCurrent(filter) && !stories.loading
+    }
+
+    private var moreMenu: some View {
+        Menu("List options", systemImage: "ellipsis") {
+            Button("Refresh", systemImage: "arrow.clockwise") {
+                Task { await load(replacing: true) }
+            }
+            .disabled(stories.loading)
+            if let order = stories.order, filter.query.isEmpty, stories.confirmedPage {
+                Picker("Sort", selection: Binding(get: { order }, set: { value in
+                    Task { await setOrder(value) }
+                })) {
+                    Text("Newest first").tag("newest")
+                    Text("Oldest first").tag("oldest")
+                }
+                .pickerStyle(.inline)
+                .disabled(changingOrder || stories.loading || !offline.isOnline)
+            }
+            Toggle("Show read articles only", isOn: Binding(
+                get: { readFilter == .read }, set: { readFilter = $0 ? .read : .all }
+            ))
+        }
+        .accessibilityIdentifier("story-more")
+    }
+
+    private func setOrder(_ order: String) async {
+        guard stories.isCurrent(filter), !changingOrder, stories.order != order else { return }
+        changingOrder = true
+        defer { changingOrder = false }
+        do {
+            try await api.setOrder(order, for: filter.requestStream)
+            if stories.isCurrent(filter) { await load(replacing: true) }
+        } catch PaperError.expiredSignIn {
+            onExpired()
+        } catch {
+            stories.actionIssue = error.localizedDescription
+        }
+    }
+
+    private var articleList: some View {
         let icons = navigation?.iconsByFeed ?? [:]
         let threshold = stories.entries.suffix(11).first?.id
-        List(selection: $stories.selection) {
+        return List(selection: $stories.selection) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.literata(26).weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                if readFilter == .read {
+                    Text("Read articles")
+                        .font(.inter(13, relativeTo: .footnote))
+                        .foregroundStyle(theme.muted)
+                } else if filter.query.isEmpty, readFilter != .starred, let unreadCount {
+                    Text("\(unreadCount.formatted()) unread")
+                        .font(.inter(13, relativeTo: .footnote))
+                        .foregroundStyle(theme.muted)
+                }
+            }
+            .listRowBackground(theme.panel)
+            .listRowSeparator(.hidden)
             ForEach(stories.entries) { row in
                 let entry = stories.displayed(row)
                 storyLink(entry, icon: api.server.iconURL(icons[entry.feedId]))
@@ -56,7 +137,7 @@ struct StoryList: View {
             }
         }
         .overlay {
-            if stories.entries.isEmpty && !stories.hasMore {
+            if stories.hasNoMatches && !stories.hasMore {
                 if stories.loading {
                     ProgressView("Loading articles")
                         .foregroundStyle(theme.muted)
@@ -95,42 +176,14 @@ struct StoryList: View {
             }
         }
         .listStyle(.plain)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
+            if canRestoreScroll { listScroll.restore(hasMore: stories.hasMore) }
+        }
         .scrollContentBackground(.hidden)
         .background(theme.panel.ignoresSafeArea())
         .scrollEdgeEffectStyle(.hard, for: .all)
         .font(.inter(14))
         .sensoryFeedback(.impact(weight: .light), trigger: completedSwipe)
-        .navigationTitle(header)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 7) {
-                    Text(header)
-                        .font(.inter(17, .bold, relativeTo: .headline))
-                        .lineLimit(1)
-                        .accessibilityAddTraits(.isHeader)
-                    if !offline.isOnline {
-                        offlineBadge
-                    }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Refresh articles", systemImage: "arrow.clockwise") {
-                    Task { await load(replacing: true) }
-                }
-                .disabled(stories.loading)
-            }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            StoryFilters(readFilter: $readFilter, stories: stories, api: api, offline: offline,
-                         filter: filter, title: title, unreadCount: unreadCount,
-                         onExpired: onExpired, onUpdate: onUpdate)
-        }
-        .searchable(
-            text: $stories.search, isPresented: $stories.searchPresented,
-            placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search articles"
-        )
-        .searchToolbarBehavior(.minimize)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let message = offline.queueIssue {
                 HStack {
@@ -157,13 +210,20 @@ struct StoryList: View {
 
     private func storyLink(_ entry: Entry, icon: URL?) -> some View {
         let selected = stories.selection == entry.id
-        return NavigationLink(value: entry.id) {
-            StoryRow(entry: entry, icon: icon, selected: selected)
-                .padding(.leading, 10)
-                .padding(.trailing, 14)
-                .padding(.vertical, 10)
-                .frame(minHeight: 85)
-                .background(StoryCellFocus())
+        let row = StoryRow(entry: entry, icon: icon, selected: selected)
+            .padding(.leading, 10)
+            .padding(.trailing, 14)
+            .padding(.vertical, 10)
+            .frame(minHeight: 85)
+            .background(StoryCellFocus(scroll: listScroll))
+        return Group {
+            if standaloneList {
+                Button { stories.selection = entry.id } label: { row }
+                    .buttonStyle(.plain)
+                    .contentShape(Rectangle())
+            } else {
+                NavigationLink(value: entry.id) { row }
+            }
         }
         .focusEffectDisabled()
         .listRowInsets(.init())
@@ -187,7 +247,7 @@ struct StoryList: View {
                 }
             }
             .disabled(!offline.isOnline || offline.pendingCount > 0 || stories.markingRead ||
-                      !stories.confirmedPage || filter.readFilter == .read)
+                      !stories.confirmedPage || filter.readFilter == .read || entry.id == stories.pinnedID)
             if let url = entry.originalURL {
                 Section {
                     Button("Copy link", systemImage: "link") { UIPasteboard.general.url = url }
@@ -221,7 +281,8 @@ struct StoryList: View {
         stories.markingRead = true
         defer { stories.markingRead = false }
         do {
-            let request = try PaperAPI.RelativeRead(filter: filter, order: stories.order, entries: stories.entries,
+            let matches = stories.entries.filter { $0.id != stories.pinnedID }
+            let request = try PaperAPI.RelativeRead(filter: filter, order: stories.order, entries: matches,
                                                     anchorId: entry.id, direction: direction)
             let receipt = try await api.markRelativeRead(request)
             if stories.isCurrent(filter) {
@@ -234,48 +295,6 @@ struct StoryList: View {
             onExpired()
         } catch {
             stories.actionIssue = error.localizedDescription
-        }
-    }
-
-    private var offlineBadge: some View {
-        let label = offline.canRequestServer ? "Can't reach server" : "Offline"
-        let pending = offline.pendingCount
-        let pendingLabel = pending == 1 ? "1 article change pending" : "\(pending) article changes pending"
-        return Button {
-            showingOfflineStatus = true
-        } label: {
-            HStack(spacing: 5) {
-                Text(label)
-                if pending > 0 { Text(pending, format: .number).monospacedDigit() }
-            }
-            .font(.inter(12, .semibold, relativeTo: .caption))
-            .foregroundStyle(theme.accentInk)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(theme.accent, in: .capsule)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityValue(pending > 0 ? pendingLabel : "")
-        .accessibilityHint("Shows offline status")
-        .accessibilityIdentifier("offline-indicator")
-        .popover(isPresented: $showingOfflineStatus) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(label).font(.inter(15, .semibold))
-                Text(offline.canRequestServer
-                     ? "Your device has a network connection. Paper couldn't reach your server."
-                     : "Connect to a network to sync with your server.")
-                if pending > 0 {
-                    Text("\(pendingLabel). Paper will send them when it reconnects.")
-                }
-            }
-            .font(.inter(14, relativeTo: .subheadline))
-            .foregroundStyle(theme.ink)
-            .frame(idealWidth: 250, maxWidth: 280, alignment: .leading)
-            .padding(16)
         }
     }
 
@@ -309,30 +328,47 @@ struct StoryList: View {
 }
 
 enum ReadFilter: String, CaseIterable {
-    case unread = "Unread", all = "All", read = "Read"
+    case unread = "Unread", starred = "Starred", all = "All", read = "Read"
 
     func includes(_ entry: Entry) -> Bool {
-        self == .all || entry.read == (self == .read)
+        switch self {
+        case .unread: !entry.read
+        case .starred: entry.starred
+        case .all: true
+        case .read: entry.read
+        }
     }
 }
 
 struct StoryFilter: Hashable {
     let stream: Stream
     let query: String
-    var readFilter: ReadFilter = .all
+    var readFilter: ReadFilter
+
+    init(stream: Stream, query: String, readFilter: ReadFilter = .all) {
+        self.stream = stream == .starred ? .all : stream
+        self.readFilter = stream == .starred ? .starred : readFilter
+        self.query = query
+    }
+
+    // The global Starred endpoint also includes stars from inactive feeds.
+    var requestStream: Stream {
+        stream == .all && readFilter == .starred ? .starred : stream
+    }
 
     var searchQuery: String {
         switch readFilter {
         case .read: query.isEmpty ? "is:read" : "is:read (\(query))"
-        // The server returns every starred entry unless a search is active.
-        case .unread where stream == .starred && query.isEmpty: "is:unread"
+        case .starred where stream != .all: query.isEmpty ? "is:starred" : "is:starred (\(query))"
         default: query
         }
     }
 
     var requiresPreview: Bool {
-        if case .view = stream { return true }
-        return !query.isEmpty
+        switch stream {
+        case .view, .label: true
+        default: !searchQuery.isEmpty || readFilter == .starred
+        }
     }
 
     var supportsOffline: Bool {
@@ -357,9 +393,15 @@ final class StoryListModel {
     var searchPresented = false
     var selection: String? {
         didSet {
-            guard oldValue != selection, filter?.readFilter == .read else { return }
+            guard oldValue != selection else { return }
+            if let pinnedID {
+                entries.removeAll { $0.id == pinnedID }
+                self.pinnedID = nil
+                mutationVersion += 1
+            }
+            guard let state = filter?.readFilter, state == .read || state == .starred else { return }
             let current = selection
-            entries.removeAll { $0.id != current && !$0.read }
+            entries.removeAll { $0.id != current && !state.includes($0) }
             mutationVersion += 1
         }
     }
@@ -371,6 +413,8 @@ final class StoryListModel {
     private var backgroundedAt: Date?
     private(set) var confirmedPage = false
     private(set) var entries: [Entry] = []
+    private(set) var pinnedID: String?
+    var hasNoMatches: Bool { entries.isEmpty || (entries.count == 1 && entries.first?.id == pinnedID) }
     private(set) var loading = true
     private(set) var replacing = true
     private(set) var issue: String?
@@ -384,7 +428,7 @@ final class StoryListModel {
     private var mutationVersion = 0
     private var changesDuringLoad: [String: [ArticleOperation]] = [:]
 
-    private var pendingReads: [String: (feed: String, read: Bool)] = [:]
+    private var pendingReads: [String: (feed: String, labels: [Int], read: Bool)] = [:]
 
     var selected: Entry? { entries.first { $0.id == selection }.map(displayed) }
 
@@ -398,9 +442,11 @@ final class StoryListModel {
 
     func sidebar(_ navigation: NavigationSnapshot?) -> NavigationSnapshot? {
         guard !pendingReads.isEmpty else { return navigation }
-        var deltas: [String: Int] = [:]
-        for change in pendingReads.values { deltas[change.feed, default: 0] += change.read ? -1 : 1 }
-        return navigation?.adjustingCounts(unreadByFeed: deltas)
+        var deltas = UnreadDeltas()
+        for change in pendingReads.values {
+            deltas.add(change.read ? -1 : 1, feed: change.feed, labels: change.labels)
+        }
+        return navigation?.adjustingCounts(unreadByFeed: deltas.feeds, unreadByLabel: deltas.labels)
     }
 
     func didEnterBackground(at date: Date = .now) { backgroundedAt = date }
@@ -412,15 +458,16 @@ final class StoryListModel {
     }
 
     func unreadCount(for filter: StoryFilter, navigation: NavigationSnapshot?) -> Int? {
-        if filter.query.isEmpty, let count = navigation?.unreadCount(in: filter.stream) { return count }
+        if filter.readFilter != .starred, filter.query.isEmpty,
+           let count = navigation?.unreadCount(in: filter.stream) { return count }
         // Starred totals include read articles. Searches and saved views have no navigation count.
         guard isCurrent(filter), confirmedPage, !hasMore, filter.readFilter != .read else { return nil }
-        return entries.count { !displayed($0).read }
+        return entries.count { $0.id != pinnedID && !displayed($0).read }
     }
 
     func caughtUp(in filter: StoryFilter, online: Bool) -> Bool {
         isCurrent(filter) && filter.readFilter == .unread && filter.query.isEmpty &&
-            online && confirmedPage && !showingLocal && !loading && issue == nil && entries.isEmpty && !hasMore
+            online && confirmedPage && !showingLocal && !loading && issue == nil && hasNoMatches && !hasMore
     }
 
     func applyRead(_ read: Bool, to ids: [String]) {
@@ -469,14 +516,17 @@ final class StoryListModel {
             return
         }
         if receiptFilter != filter { receipt = nil }
+        if self.filter?.stream != filter.stream { selection = nil }
+        // Keep the raw row mounted while the new filter loads. displayed(_:) still
+        // projects any pending read and can roll it back if the write fails.
+        entries = entries.filter { $0.id == selection }
+        pinnedID = entries.first?.id
         self.filter = filter
         confirmedPage = false
         order = nil
         localCursor = nil
-        entries = []
         continuation = ""
         showingLocal = false
-        selection = nil
         await load(api: api, offline: offline, filter: filter, replacing: true,
                    debounce: !filter.query.isEmpty, onExpired: onExpired)
     }
@@ -486,7 +536,8 @@ final class StoryListModel {
         onExpired: @MainActor () -> Void
     ) async {
         guard self.filter == filter, replacing || (!loading && hasMore) else { return }
-        if offline.canList(filter), entries.isEmpty || !offline.canRequestServer || (!replacing && showingLocal && !offline.isOnline) {
+        let preview = replacing && hasNoMatches
+        if offline.canList(filter), preview || !offline.canRequestServer || (!replacing && showingLocal && !offline.isOnline) {
             let replaceLocal = replacing || !showingLocal
             await loadLocal(offline, filter: filter, replacing: replaceLocal)
             guard self.filter == filter, !Task.isCancelled else { return }
@@ -511,7 +562,7 @@ final class StoryListModel {
             if debounce { try await Task.sleep(for: .milliseconds(250)) }
             guard offline.canRequestServer else { throw PaperError.unreachable }
             let cursor = replacing ? "" : continuation
-            let page = try await api.entries(in: filter.stream, matching: filter.searchQuery,
+            let page = try await api.entries(in: filter.requestStream, matching: filter.searchQuery,
                                              after: cursor, limit: nil,
                                              unread: filter.readFilter == .unread, reverse: false)
             let projected = await offline.projected(page.items)
@@ -520,9 +571,11 @@ final class StoryListModel {
             offline.reachedServer()
             var result: [Entry] = replacing ? [] : entries
             var known = Set(result.map(\.id))
-            for var entry in projected where known.insert(entry.id).inserted {
+            for var entry in projected {
                 for operation in changesDuringLoad[entry.id, default: []] { entry.apply(operation) }
-                if entry.id == selection || filter.readFilter.includes(entry) { result.append(entry) }
+                let matches = filter.readFilter.includes(entry)
+                if entry.id == pinnedID && matches { pinnedID = nil }
+                if (entry.id == selection || matches), known.insert(entry.id).inserted { result.append(entry) }
             }
             guard cursor.isEmpty || cursor != page.continuation else { throw PaperError.invalidResponse }
             entries = replacing ? retainingOpenRows(in: result, filter: filter) : result
@@ -538,7 +591,7 @@ final class StoryListModel {
         } catch PaperError.unreachable {
             if loadID == id {
                 offline.disconnected()
-                if offline.canList(filter), entries.isEmpty {
+                if offline.canList(filter), hasNoMatches {
                     await loadLocal(offline, filter: filter, replacing: true)
                 } else if !showingLocal {
                     issue = "Available when online."
@@ -590,7 +643,7 @@ final class StoryListModel {
         let id = loadID
         let mutationVersion = self.mutationVersion
         if showingLocal, filter.readFilter == .all, entries.count <= localPageSize, offline.canList(filter) {
-            guard let page = try? await offline.entries(in: filter.stream, limit: localPageSize + 1),
+            guard let page = try? await offline.entries(in: filter.requestStream, limit: localPageSize + 1),
                   loadID == id, self.mutationVersion == mutationVersion, !Task.isCancelled else { return }
             let refreshed = Self.preservingSelection(selection, from: entries, in: localPage(page))
             if refreshed != entries { entries = refreshed }
@@ -619,12 +672,15 @@ final class StoryListModel {
             }
         }
         do {
-            let page = try await offline.entries(in: filter.stream, limit: localPageSize + 1,
+            let page = try await offline.entries(in: filter.requestStream, limit: localPageSize + 1,
                                                  after: replacing ? nil : localCursor, readFilter: filter.readFilter)
             guard loadID == id, !Task.isCancelled else { return }
             var rows = localPage(page)
             for index in rows.indices {
                 for operation in changesDuringLoad[rows[index].id, default: []] { rows[index].apply(operation) }
+            }
+            if let pinnedID, rows.contains(where: { $0.id == pinnedID && filter.readFilter.includes($0) }) {
+                self.pinnedID = nil
             }
             if replacing {
                 entries = retainingOpenRows(in: rows, filter: filter)
@@ -669,7 +725,7 @@ final class StoryListModel {
         let wasSelected = selection == id
         guard updating.insert(id).inserted else { return false }
         if operation.isReadChange, entry.read != operation.value {
-            pendingReads[id] = (entry.feedId, operation.value)
+            pendingReads[id] = (entry.feedId, entry.labels?.compactMap(\.id) ?? [], operation.value)
         }
         defer {
             pendingReads[id] = nil
@@ -680,7 +736,8 @@ final class StoryListModel {
             if let index = entries.firstIndex(where: { $0.id == id }) {
                 entries[index].apply(operation)
                 // A fast Next can win the race with the automatic read write.
-                if wasSelected, selection != id, filter?.readFilter == .read, !entries[index].read {
+                if selection != id, let state = filter?.readFilter,
+                   (state == .read && wasSelected || state == .starred), !state.includes(entries[index]) {
                     entries.remove(at: index)
                 }
                 mutationVersion += 1
@@ -712,12 +769,39 @@ extension Entry {
     }
 }
 
+// A typed query replaces the rows even though the same List stays mounted.
+// Restore the offset as the original pages return, including after pagination.
+@MainActor
+private final class StoryScroll {
+    weak var view: UIScrollView?
+    private var offset: CGFloat?
+
+    func remember() {
+        guard let view else { return }
+        offset = view.contentOffset.y + view.adjustedContentInset.top
+    }
+
+    func discard() { offset = nil }
+
+    func restore(hasMore: Bool) {
+        guard let offset, let view, view.contentSize.height > 0 else { return }
+        let top = view.adjustedContentInset.top
+        let end = max(-top, view.contentSize.height - view.bounds.height + view.adjustedContentInset.bottom)
+        let target = max(-top, offset - top)
+        if target <= end || !hasMore { discard() }
+        view.setContentOffset(CGPoint(x: view.contentOffset.x, y: min(target, end)), animated: false)
+    }
+}
+
 // A List row gets its keyboard halo from the UIKit cell outside the SwiftUI
 // link. Leave the cell focusable and let the row draw its own selection.
 private struct StoryCellFocus: UIViewRepresentable {
+    let scroll: StoryScroll
+
     func makeUIView(context: Context) -> Marker {
         let marker = Marker()
         marker.isUserInteractionEnabled = false
+        marker.scroll = scroll
         return marker
     }
 
@@ -726,6 +810,8 @@ private struct StoryCellFocus: UIViewRepresentable {
     }
 
     final class Marker: UIView {
+        weak var scroll: StoryScroll?
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             disableHalo()
@@ -736,6 +822,8 @@ private struct StoryCellFocus: UIViewRepresentable {
             while let view = ancestor {
                 if view is UICollectionViewCell || view is UITableViewCell {
                     view.focusEffect = nil
+                } else if view is UICollectionView || view is UITableView {
+                    scroll?.view = view as? UIScrollView
                     return
                 }
                 ancestor = view.superview
