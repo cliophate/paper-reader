@@ -161,7 +161,11 @@
                 const top = scrollY + range.getBoundingClientRect().top - innerHeight / 4;
                 scrollTo({ top, behavior: "instant" });
                 await frame();
-                if (visible()) return true;
+                // Let WebKit commit the scrolled tiles before the native cover comes off.
+                if (visible()) {
+                    await frame();
+                    if (visible()) return true;
+                }
             }
             return false;
         },
@@ -181,7 +185,7 @@
                 const notes = items.reduce((count, item) => count + (item.noteCount ?? 0), 0);
                 let label = items.length === 1 ? "1 highlight" : items.length + " highlights";
                 if (notes) label += notes === 1 ? ", 1 note" : ", " + notes + " notes";
-                chip.textContent = label;
+                if (chip.textContent !== label) chip.textContent = label;
             }
             let firstStart = Infinity;
             if (!items.length) {

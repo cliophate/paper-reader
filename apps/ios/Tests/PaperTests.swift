@@ -277,7 +277,9 @@ final class PaperTests: XCTestCase {
         let item: Item = try fixture("article-harbor")
         let style = ReaderTemplate.Style(theme: .black, fontSize: 19, font: .literata, lineSpacing: 17, column: .large)
         let html = ReaderTemplate.render(item.entry, style: style, position: 0.25, next: "<River> & sea")
-        XCTAssertTrue(html.contains("<footer>Next: &lt;River&gt; &amp; sea</footer>"))
+        XCTAssertTrue(html.contains(#"<footer><button type="button"><span>Up next</span>"#))
+        XCTAssertTrue(html.contains("<strong>&lt;River&gt; &amp; sea</strong></button></footer>"))
+        XCTAssertTrue(ReaderTemplate.render(item.entry, style: style).contains("<footer hidden>"))
         XCTAssertTrue(html.contains(#"data-position="0.25""#))
     }
 
@@ -347,10 +349,10 @@ final class PaperTests: XCTestCase {
     func testReaderContentPolicyAndThemeVariables() throws {
         struct Item: Decodable { let entry: Article }
         let article: Item = try fixture("article-harbor")
-        for (theme, paper, ink) in [
-            (PaperTheme.light, "#fffaf5", "#2d2d2d"),
-            (.dark, "#202020", "#f0f0eb"),
-            (.black, "#000000", "#f0f0eb")
+        for (theme, paper, ink, fill, highlightInk) in [
+            (PaperTheme.light, "#fffaf5", "#2d2d2d", "#edd182", "#232019"),
+            (.dark, "#202020", "#f0f0eb", "#4a3717", "#f5ebd1"),
+            (.black, "#000000", "#f0f0eb", "#5c4116", "#fff3d6")
         ] {
             let html = ReaderTemplate.render(article.entry, theme: theme)
             XCTAssertTrue(html.contains("http-equiv=\"Content-Security-Policy\""))
@@ -364,8 +366,15 @@ final class PaperTests: XCTestCase {
             XCTAssertTrue(html.contains("--accent: #fe852e;"))
             XCTAssertTrue(html.contains("--accent-ink: #2d2d2d;"))
             XCTAssertTrue(html.contains("--signal: \(theme.isDark ? "#fe852e" : "#9e4709");"))
-            XCTAssertTrue(html.contains("--highlight-fill: \(theme.isDark ? "#4a3717" : "#edd182");"))
-            XCTAssertTrue(html.contains("--highlight-ink: \(theme.isDark ? "#f5ebd1" : "#232019");"))
+            XCTAssertTrue(html.contains("--highlight-fill: \(fill);"))
+            XCTAssertTrue(html.contains("--highlight-ink: \(highlightInk);"))
+            if paper == "#000000" {
+                XCTAssertTrue(html.contains("--highlight-rule: #b88435;"))
+                XCTAssertTrue(html.contains("--highlight-decoration: underline 1.5px solid var(--highlight-rule);"))
+                XCTAssertTrue(html.contains("--note-marker: var(--highlight-rule);"))
+            } else {
+                XCTAssertTrue(html.contains("--highlight-decoration: none;"))
+            }
         }
     }
 
@@ -462,7 +471,14 @@ final class PaperTests: XCTestCase {
         context.evaluateScript("""
         let scrollY = 0;
         const innerHeight = 600;
-        const window = { webkit: { messageHandlers: { readerHighlights: { postMessage() {} } } } };
+        const messages = [];
+        const window = { webkit: { messageHandlers: { readerHighlights: { postMessage(m) { messages.push(m); } } } } };
+        let tap;
+        const next = {
+            parentElement: { hidden: false },
+            querySelector: () => ({ textContent: "Tides" }),
+            addEventListener(name, callback) { tap = callback; }
+        };
         function addEventListener() {}
         function requestAnimationFrame(callback) { callback(); }
         class ResizeObserver { observe() {} disconnect() {} }
@@ -484,6 +500,7 @@ final class PaperTests: XCTestCase {
             dataset: {},
             querySelector(selector) {
                 if (selector.includes(".lead")) return lead;
+                if (selector.includes("footer")) return next;
                 return selector.includes("article") ? body : metadata;
             },
             querySelectorAll() {
@@ -498,6 +515,8 @@ final class PaperTests: XCTestCase {
         """)
         context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
         XCTAssertEqual(context.evaluateScript("lead.hidden && !lead.src")?.toBool(), true)
+        XCTAssertEqual(context.evaluateScript("tap({ isTrusted: false }); messages.some(m => m.kind === 'advance')")?.toBool(), false)
+        XCTAssertEqual(context.evaluateScript("tap({ isTrusted: true }); messages.at(-1).title")?.toString(), "Tides")
         context.evaluateScript("paperAppearance.replaceBody('full article', 'full', 'author')")
         XCTAssertEqual(context.evaluateScript("!lead.hidden && lead.src === '/chart.png'")?.toBool(), true)
         XCTAssertEqual(context.evaluateScript("scrollY")?.toDouble(), 0)
@@ -505,6 +524,8 @@ final class PaperTests: XCTestCase {
         context.evaluateScript("scrollY = 370; paperAppearance.replaceBody('feed version', 'feed', 'feed author')")
         XCTAssertEqual(context.evaluateScript("lead.hidden")?.toBool(), true)
         XCTAssertEqual(context.evaluateScript("scrollY")?.toDouble(), 170)
+        XCTAssertEqual(context.evaluateScript("messages.filter(m => m.kind === 'progress').at(-1).value")?.toDouble(), 0.17)
+        XCTAssertFalse(context.evaluateScript("messages.some(m => m.kind === 'position')")?.toBool() == true)
         XCTAssertEqual(context.evaluateScript("body.dataset.passageBody")?.toString(), "feed")
         XCTAssertNil(context.exception?.toString())
     }

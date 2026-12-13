@@ -60,6 +60,7 @@ final class LibraryLayoutTests: LibraryTestCase {
         openAppearance(in: app)
         var selected = app.buttons["reader-theme-Black"]
         XCTAssertTrue(selected.isSelected)
+        attachScreenshot(in: app, name: "iPad mini Portrait Black Appearance swatch borders")
         for title in ["Light", "Dark", "System", "Black"] {
             let choice = app.buttons["reader-theme-\(title)"]
             XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 10))
@@ -322,6 +323,41 @@ final class ReaderLayoutTests: LibraryTestCase {
     }
 
     @MainActor
+    func testReadingProgressFollowsScrollAndFullArticle() throws {
+        let app = try launchLibrary()
+        openHarbor(in: app)
+        let web = app.webViews.firstMatch
+        _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: false)
+        let progress = app.descendants(matching: .any)["reader-progress"].firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 10))
+        XCTAssertEqual(progress.value as? String, "0%")
+        web.swipeUp(velocity: .slow)
+        _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
+        let percent = try XCTUnwrap(progress.value as? String)
+        XCTAssertGreaterThan(try XCTUnwrap(Int(percent.dropLast())), 0)
+
+        app.buttons["reader-full-article"].tap()
+        XCTAssertTrue(web.staticTexts["New soundings at West Pier"].waitForExistence(timeout: 20))
+        let reset = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND value == %@", "reader-progress", "0%"
+        )).firstMatch
+        XCTAssertTrue(reset.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testUpNextRowOpensNextArticle() throws {
+        let app = try launchLibrary(landscape: true)
+        openHarbor(in: app)
+        let web = app.webViews.firstMatch
+        let row = scrollToUpNext(in: web)
+        XCTAssertGreaterThanOrEqual(row.frame.height, 44)
+        attachScreenshot(in: app, name: "iPad mini Landscape Light Up next")
+        row.tap()
+        XCTAssertTrue(web.staticTexts["The new tide tables show when both channels are open to small boats."]
+            .waitForExistence(timeout: 20))
+    }
+
+    @MainActor
     func testArticleChipsRevealFirstHighlight() throws {
         let app = try launchLibrary(landscape: true, illustrated: true)
         openHarbor(in: app)
@@ -331,6 +367,7 @@ final class ReaderLayoutTests: LibraryTestCase {
         XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
         let chip = web.buttons["1 highlight"]
         XCTAssertTrue(chip.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertGreaterThanOrEqual(chip.frame.height, 44)
         let chart = web.descendants(matching: .any)["Harbor chart"].firstMatch
         XCTAssertTrue(chart.waitForExistence(timeout: 10))
         let width = try XCTUnwrap(Double(state[13].replacingOccurrences(of: "px", with: "")))
@@ -415,7 +452,14 @@ final class HighlightActionTests: LibraryTestCase {
         let marker = app.webViews.firstMatch.buttons["Edit note"]
         XCTAssertTrue(marker.wait(for: \.isHittable, toEqual: true, timeout: 20), app.debugDescription)
         XCTAssertTrue(app.webViews.firstMatch.buttons["1 highlight, 1 note"].waitForExistence(timeout: 10))
-        attachScreenshot(in: app, name: "iPad mini Portrait Black noted highlight")
+        let web = app.webViews.firstMatch
+        let start = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -45)),
+                    withVelocity: .slow, thenHoldForDuration: 0.1)
+        _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
+        XCTAssertTrue(marker.isHittable)
+        XCTAssertTrue(web.buttons["1 highlight, 1 note"].isHittable)
+        attachScreenshot(in: app, name: "iPad mini Portrait Black header progress and noted highlight")
         marker.tap()
         XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 15))
         XCTAssertTrue((editor.value as? String)?.contains("ferry route") == true)
@@ -512,8 +556,13 @@ final class LibraryFeatureUITests: LibraryTestCase {
         app.buttons["sidebar-highlights"].tap()
         let highlight = app.buttons["library-highlight-88"]
         XCTAssertTrue(highlight.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        XCTAssertTrue(highlight.label.hasPrefix("Past surveys will stay in the harbor office."))
         XCTAssertTrue(highlight.label.contains("Check the original ferry route."))
-        XCTAssertGreaterThan(highlight.frame.width, app.windows.firstMatch.frame.width * 0.65)
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThanOrEqual(highlight.frame.width, window.width - 52)
+        let search = app.textFields["highlight-search"]
+        XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertGreaterThan(search.frame.midY, window.maxY - 100)
         attachScreenshot(in: app, name: "iPad mini Portrait Black Highlights library")
 
         highlight.tap()
@@ -521,6 +570,7 @@ final class LibraryFeatureUITests: LibraryTestCase {
         _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 2,
                               scrolled: true, passageVisible: true)
         XCTAssertGreaterThan(app.buttons["reader-appearance"].frame.midY, app.windows.firstMatch.frame.maxY - 100)
+        attachScreenshot(in: app, name: "iPad mini Portrait Black passage after highlight jump")
     }
 
     @MainActor
@@ -533,9 +583,10 @@ final class LibraryFeatureUITests: LibraryTestCase {
         XCTAssertTrue(briefing.label.contains("1 unread"))
         briefing.tap()
         let web = app.webViews.firstMatch
-        XCTAssertTrue(web.staticTexts["Your morning briefing"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(web.staticTexts["Morning briefing"].waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(web.staticTexts["The survey crew released a new chart of the harbor."].exists)
-        attachScreenshot(in: app, name: "iPad mini Landscape Light Briefing")
+        XCTAssertTrue(web.links["Tide tables for the harbor"].waitForExistence(timeout: 10))
+        attachScreenshot(in: app, name: "iPad mini Landscape Light Briefing source rows")
 
         let mark = app.buttons["Mark briefing read"]
         let appearance = app.buttons["reader-appearance"]
@@ -927,19 +978,27 @@ class LibraryTestCase: XCTestCase {
     }
 
     @MainActor
-    fileprivate func verifyContinueReading(in app: XCUIApplication) {
-        let web = app.webViews.firstMatch
-        let footer = web.staticTexts["Next: Tide tables for the harbor"]
+    fileprivate func scrollToUpNext(in web: XCUIElement) -> XCUIElement {
+        let footer = web.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "Up next", "Tide tables for the harbor"
+        )).firstMatch
         for _ in 0..<10 {
             if footer.isHittable { break }
             web.swipeUp(velocity: .slow)
         }
-        XCTAssertTrue(footer.isHittable)
-        attachScreenshot(in: app, name: "iPad mini Landscape Light next article")
+        XCTAssertTrue(footer.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        return footer
+    }
+
+    @MainActor
+    fileprivate func verifyContinueReading(in app: XCUIApplication) {
+        let web = app.webViews.firstMatch
+        _ = scrollToUpNext(in: web)
         let start = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
         let end = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
-        XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 20), web.debugDescription)
+        XCTAssertTrue(web.staticTexts["The new tide tables show when both channels are open to small boats."]
+            .waitForExistence(timeout: 20), web.debugDescription)
     }
 
     @MainActor

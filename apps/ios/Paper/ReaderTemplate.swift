@@ -34,8 +34,11 @@ enum ReaderTemplate {
                 "--soft": hex(theme.soft),
                 "--rule": hex(theme.line),
                 "--body-ink": "color-mix(in srgb, var(--ink) 92%, var(--muted))",
-                "--highlight-fill": theme.isDark ? "#4a3717" : "#edd182",
-                "--highlight-ink": theme.isDark ? "#f5ebd1" : "#232019",
+                "--highlight-fill": hex(theme.highlightFill),
+                "--highlight-ink": theme.isBlack ? "#fff3d6" : theme.isDark ? "#f5ebd1" : "#232019",
+                "--highlight-rule": hex(theme.highlightRule),
+                "--highlight-decoration": theme.isBlack ? "underline 1.5px solid var(--highlight-rule)" : "none",
+                "--note-marker": theme.isBlack ? "var(--highlight-rule)" : "var(--accent)",
                 "--reader-size": "\(fontSize + CGFloat(font.sizeAdjustment))px",
             ]
             main = [
@@ -58,10 +61,8 @@ enum ReaderTemplate {
 
     static func metadata(_ article: Article) -> String {
         let date = article.summary.date.formatted(.dateTime.month(.abbreviated).day().year())
-        return [article.author, date, "\(article.summary.readingMinutes) min read"]
-            .filter { !$0.isEmpty }
-            .map { "<span>\(escape($0))</span>" }
-            .joined()
+        let author = article.author.isEmpty ? "" : #"<span class="author">\#(escape(article.author))</span>"#
+        return author + "<span>\(escape(date))</span><span>\(article.summary.readingMinutes) min read</span>"
     }
 
     static func body(_ article: Article) -> String {
@@ -78,7 +79,10 @@ enum ReaderTemplate {
         let labels = """
         <ul class="labels" aria-label="Article details">\(chips)<li hidden><button type="button" data-highlights></button></li></ul>
         """
-        let footer = next.map { "Next: \(escape($0))" } ?? ""
+        let footer = """
+        <footer\(next == nil ? " hidden" : "")><button type="button"><span>Up next</span>
+        <strong>\(escape(next ?? ""))</strong></button></footer>
+        """
         return render(title: article.summary.headline, edition: article.summary.feedTitle,
                       metadata: metadata(article), labels: labels, body: body(article),
                       lead: offline ? "" : leadImage(article.summary.imageURL),
@@ -101,19 +105,21 @@ enum ReaderTemplate {
     }
 
     static func render(_ briefing: BriefingDocument, style: Style, offline: Bool) -> String {
-        render(title: briefing.title, edition: briefing.edition, metadata: "<span>\(escape(briefing.date))</span>",
+        render(title: briefing.title, edition: nil, metadata: "<span>\(escape(briefing.date))</span>",
                labels: "", body: briefing.body, baseURL: nil, source: "", style: style,
                offline: offline, position: 0, footer: "")
     }
 
-    private static func render(title: String, edition: String, metadata: String, labels: String,
+    private static func render(title: String, edition: String?, metadata: String, labels: String,
                                body: String, lead: String = "", baseURL: URL?, source: String, style: Style,
                                offline: Bool, position: Double, footer: String) -> String {
+        let feed = edition.map { #"<p class="feed">\#(escape($0))</p>"# } ?? ""
         let nonce = UUID().uuidString
         let base = baseURL.map { "<base href=\"\(escape($0.absoluteString))\">" } ?? ""
         let basePolicy = base.isEmpty ? "'none'" : "https: http:"
         let mediaPolicy = offline ? "'none'" : "https:"
         let passageBody = source.isEmpty ? "" : " data-passage-body=\"\(source)\""
+        let articleClass = edition == nil ? #" class="briefing""# : ""
 
         return """
         <!doctype html>
@@ -150,40 +156,59 @@ enum ReaderTemplate {
             }
             @media (max-width: 1180px) { main { --reader-gutters: 48px; } }
             @media (max-width: 1040px) { main { --reader-gutters: 40px; } }
-            header { padding-bottom: 20px; margin-bottom: 24px; border-bottom: 1px solid var(--rule); }
-            header h1 { font-size: clamp(1.47rem, calc(5.2vw * var(--reader-heading-scale)), 2.21rem); line-height: 1.17; letter-spacing: -.025em; margin: 8px 0 12px; }
-            .feed, .metadata, .labels { font: max(13px, .68rem)/1.5 'Inter Variable', system-ui, sans-serif; color: var(--muted); }
-            .feed { margin: 0; }
-            .metadata, .labels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
-            .labels { list-style: none; padding: 0; margin-top: 12px; gap: 6px; }
-            .labels:not(:has(> li:not([hidden]))) { display: none; }
-            .labels li:not(:has(button)), .labels button {
-              border: 1px solid var(--rule); border-radius: 1.5em; padding: 3px 10px;
+            main > header { padding-bottom: 28px; margin-bottom: 24px; border-bottom: 1px solid var(--rule); }
+            header h1 { font-size: clamp(1.47rem, calc(5.2vw * var(--reader-heading-scale)), 2.21rem);
+              font-family: 'Literata Variable', Georgia, serif; font-weight: 625;
+              line-height: 1.16; letter-spacing: -.015em; margin: 8px 0;
             }
-            .labels button { background: transparent; color: var(--ink); font: inherit; }
-            .labels button:active { background: var(--soft); }
+            main > header:not(:has(.feed)) h1 { font-family: 'Inter Variable', system-ui, sans-serif; margin-top: 0; }
+            .feed, .metadata, .labels { font: max(13px, .68rem)/1.5 'Inter Variable', system-ui, sans-serif; color: var(--muted); }
+            .feed { margin: 0; font-weight: 600; color: color-mix(in srgb, var(--ink) 78%, transparent); }
+            .metadata, .labels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
+            .metadata { font-variant-numeric: tabular-nums; }
+            .metadata .author { color: color-mix(in srgb, var(--ink) 82%, transparent); }
+            .labels { list-style: none; padding: 0; margin-top: 12px; gap: 6px; align-items: center; }
+            .labels:not(:has(> li:not([hidden]))) { display: none; }
+            .labels li:not(:has(button)) { background: var(--soft); border-radius: 6px; padding: 3px 10px; }
+            .labels button, main > footer button {
+              appearance: none; border: 0; background: transparent; min-height: 44px;
+              font: inherit; text-align: start; color: var(--signal); touch-action: manipulation;
+            }
+            .labels button { padding: 0 8px; font-weight: 600; }
+            .labels button:active, main > footer button:active { background: var(--soft); }
             main > .lead:not([hidden]) { display: block; width: 100%; height: auto; margin-bottom: 1em; border-radius: 8px; overflow: hidden; }
             article img { border-radius: 8px; }
             article { color: var(--body-ink); }
-            main > footer {
-              margin-top: 2rem;
-              padding-top: 1rem;
-              border-top: 1px solid var(--rule);
-              font: .8rem/1.5 'Inter Variable', system-ui, sans-serif;
-              color: var(--muted);
+            main > footer { margin-top: 2rem; border-top: 1px solid var(--rule); }
+            main > footer button {
+              width: 100%; padding: 16px 0; color: var(--muted);
+              font: max(12px, .63rem)/1.4 'Inter Variable', system-ui, sans-serif;
             }
-            main > footer:empty { display: none; }
+            main > footer strong {
+              display: block; margin-top: 4px; font-size: max(16px, .87rem); font-weight: 600; color: var(--ink);
+            }
+            .briefing > section + section { margin-top: 24px; padding-top: 24px; border-top: .5px solid var(--rule); }
+            .briefing > section > :first-child { margin-top: 0; }
+            .briefing > section > :last-child { margin-bottom: 0; }
+            .briefing .sources { list-style: none; margin: 0 0 16px; padding: 0; }
+            .briefing .sources li { position: relative; padding: 10px 0; font: 500 max(15px, .79rem)/1.4 'Inter Variable', system-ui, sans-serif; }
+            .briefing .sources li + li { border-top: .5px solid var(--rule); }
+            .briefing .sources a { display: block; color: var(--ink); text-decoration: none; }
+            .briefing .sources a::after { content: ""; position: absolute; inset: 0; }
+            .briefing .sources a:active { color: var(--signal); }
+            .briefing .sources .metadata { margin-top: 2px; font-size: max(12px, .63rem); }
             body > button.paper-note {
               position: absolute; width: 20px; height: 24px; padding: 0; border: 0;
               background: transparent; -webkit-user-select: none;
             }
             body > button.paper-note::after {
               content: ""; display: block; width: 9px; height: 9px; margin: auto;
-              border-radius: 50% 50% 50% 0; background: var(--accent);
+              border-radius: 50% 50% 50% 0; background: var(--note-marker);
             }
             ::highlight(paper-passages), ::highlight(paper-pencil) {
               background-color: var(--highlight-fill);
               color: var(--highlight-ink);
+              text-decoration: var(--highlight-decoration);
             }
             article p { margin: 0 0 1em; }
             article :is(h1, h2, h3, h4, h5, h6) {
@@ -213,14 +238,14 @@ enum ReaderTemplate {
         <body>
           <main data-position="\(position)">
             <header>
-              <p class="feed">\(escape(edition))</p>
+              \(feed)
               <h1>\(escape(title))</h1>
               <p class="metadata">\(metadata)</p>
               \(labels)
             </header>
             \(lead)
-            <article\(passageBody)>\(body)</article>
-            <footer>\(footer)</footer>
+            <article\(articleClass)\(passageBody)>\(body)</article>
+            \(footer)
           </main>
         </body>
         </html>

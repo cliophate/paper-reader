@@ -31,6 +31,27 @@
     const bridge = window.webkit.messageHandlers.readerHighlights;
     const saved = Math.max(0, Math.min(1, Number(main.dataset.position) || 0));
     const maximum = () => Math.max(0, document.documentElement.scrollHeight - innerHeight);
+    // Display progress tracks layout even when no reading position should be saved.
+    const next = main.querySelector?.(":scope > footer > button");
+    let lastProgress;
+    function reportProgress() {
+        if (!next) return;
+        const height = maximum();
+        const value = height > 0 ? Math.max(0, Math.min(1, scrollY / height)) : 0;
+        if (value === lastProgress) return;
+        lastProgress = value;
+        bridge.postMessage({ kind: "progress", value });
+    }
+    if (next) {
+        next.addEventListener("click", event => {
+            if (event.isTrusted && !next.parentElement.hidden) {
+                bridge.postMessage({ kind: "advance", title: next.querySelector("strong").textContent });
+            }
+        });
+        new ResizeObserver(reportProgress).observe(main);
+        addEventListener("resize", reportProgress);
+    }
+
     let restoredTop = 0;
     let restoring = saved > 0;
     const releaseEvents = ["pointerdown", "touchstart", "wheel", "keydown"];
@@ -99,6 +120,7 @@
     }
 
     addEventListener("scroll", () => {
+        reportProgress();
         if (restoring && Math.abs(scrollY - restoredTop) <= 1) return;
         release();
         const height = maximum();
@@ -112,6 +134,7 @@
     const initialLayout = document.fonts.ready.then(() => {
         restoreFraction();
         return new Promise(resolve => requestAnimationFrame(() => {
+            reportProgress();
             bridge.postMessage({ kind: "ready" });
             resolve();
         }));
@@ -167,6 +190,7 @@
             }
             if (match) restore({ element: match, top: position.top });
             else scrollTo({ top: y === 0 ? 0 : fraction * maximum(), behavior: "instant" });
+            reportProgress();
         },
         async apply(root, article) {
             // The navigation timeout may fire before the fonts finish loading.

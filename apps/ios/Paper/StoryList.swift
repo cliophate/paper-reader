@@ -162,9 +162,6 @@ struct StoryList: View {
             let nextPage = stories.nextPage
             return List(selection: $stories.selection) {
                 StoryListHeader(title: title, subtitle: subtitle, visible: $titleVisible)
-                    .listRowInsets(.init(top: 6, leading: 24, bottom: 6, trailing: 14))
-                    .listRowBackground(theme.panel)
-                    .listRowSeparator(.hidden)
                 ForEach(stories.days) { day in
                     let rows = ForEach(day.rows) { row in
                         let entry = stories.displayed(row)
@@ -398,7 +395,7 @@ struct StoryList: View {
     }
 }
 
-private struct StoryListHeader: View {
+struct StoryListHeader: View {
     @Environment(\.paperTheme) private var theme
     let title: String
     let subtitle: Text?
@@ -418,6 +415,9 @@ private struct StoryListHeader: View {
                     .foregroundStyle(theme.muted)
             }
         }
+        .listRowInsets(.init(top: 6, leading: 24, bottom: 6, trailing: 14))
+        .listRowBackground(theme.panel)
+        .listRowSeparator(.hidden)
     }
 }
 

@@ -29,6 +29,9 @@ struct PaperTheme {
     let accent = Color(hex: 0xfe852e)
     let accentInk = Color(hex: 0x2d2d2d)
     let isDark: Bool
+    var isBlack: Bool { readerBackground == Self.black.readerBackground }
+    var highlightFill: Color { Color(hex: isBlack ? 0x5c4116 : isDark ? 0x4a3717 : 0xedd182) }
+    var highlightRule: Color { isBlack ? Color(hex: 0xb88435) : highlightFill }
     // Black keeps the article on true black so OLED pixels stay off.
     let readerBackground: Color
 

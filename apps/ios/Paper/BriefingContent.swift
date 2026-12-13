@@ -115,7 +115,6 @@ func paperLibraryDate(_ value: String) -> Date? {
 
 struct BriefingDocument: Equatable {
     let title: String
-    let edition: String
     let date: String
     let body: String
 }
@@ -138,7 +137,7 @@ extension BriefingDetail {
                 <span class="metadata">\(escape(source.feedTitle)) · \(state)</span></li>
                 """
             }.joined()
-            return items.isEmpty ? "" : "<ul>\(items)</ul>"
+            return items.isEmpty ? "" : "<ul class=\"sources\">\(items)</ul>"
         }
 
         let news = selection.news.filter { $0.role == "lead" } + selection.news.filter { $0.role != "lead" }
@@ -198,8 +197,7 @@ extension BriefingDetail {
         }
 
         return BriefingDocument(
-            title: "Your \(summary.kind.rawValue) briefing",
-            edition: "Paper · \(summary.kind.rawValue) edition",
+            title: "\(summary.kind.title) briefing",
             date: summary.date?.formatted(date: .long, time: .shortened) ?? "Date unavailable",
             body: body
         )
