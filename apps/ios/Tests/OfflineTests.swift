@@ -824,6 +824,44 @@ final class OfflineTests: XCTestCase {
         let library = OfflineLibrary(directory: directory, window: OfflineWindow(articleRequests: 60))
         await library.updateNavigation(navigation)
 
+        let synced = await whileCheckingMainActor {
+            await library.refresh(api: transport)
+        }
+        XCTAssertTrue(synced, library.issue ?? "")
+        let downloads = await transport.articleRequests
+        XCTAssertEqual(downloads.count, 60)
+        let first = try await library.entries(in: .all, limit: 50)
+        let last = try XCTUnwrap(first.last)
+        let second = try await library.entries(in: .all, limit: 50, after: .init(last))
+        XCTAssertEqual(first.count, 50)
+        XCTAssertEqual(second.count, 50)
+        XCTAssertTrue(Set(first.map(\.id)).isDisjoint(with: second.map(\.id)))
+    }
+
+    @MainActor
+    func testStarredLaunchKeepsMainActorResponsiveAndDoesNotTriggerAnotherRefresh() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = OfflineLibrary(directory: directory)
+        let items = (1...5_000).map { index in
+            var item = entry("star-\(index)", time: Int64(index), starred: true)
+            item.labels = [.init(title: "Reading", id: 12)]
+            return item
+        }
+        let transport = FixtureTransport(changes: [], library: items)
+        let initialVersion = library.version
+        let counts = try await whileCheckingMainActor {
+            await library.open()
+            return try await SidebarCounts.starred(api: transport, offline: library, total: items.count)
+        }
+        XCTAssertEqual(counts[.feed("feed")], items.count)
+        XCTAssertEqual(counts[.label(12)], items.count)
+        assertValue(await transport.listRequests, 20)
+        XCTAssertEqual(library.version, initialVersion)
+    }
+
+    @MainActor
+    private func whileCheckingMainActor<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
         let clock = ContinuousClock()
         var lastTick = clock.now
         var longestGap = Duration.zero
@@ -838,22 +876,15 @@ final class OfflineTests: XCTestCase {
                 ticks += 1
             }
         }
-        let synced = await library.refresh(api: transport)
+        defer { heartbeat.cancel() }
+        let result = try await operation()
         longestGap = max(longestGap, lastTick.duration(to: clock.now))
         heartbeat.cancel()
         await heartbeat.value
 
-        XCTAssertTrue(synced, library.issue ?? "")
         XCTAssertGreaterThan(ticks, 0)
         XCTAssertLessThan(longestGap, .milliseconds(100))
-        let downloads = await transport.articleRequests
-        XCTAssertEqual(downloads.count, 60)
-        let first = try await library.entries(in: .all, limit: 50)
-        let last = try XCTUnwrap(first.last)
-        let second = try await library.entries(in: .all, limit: 50, after: .init(last))
-        XCTAssertEqual(first.count, 50)
-        XCTAssertEqual(second.count, 50)
-        XCTAssertTrue(Set(first.map(\.id)).isDisjoint(with: second.map(\.id)))
+        return result
     }
 
     private func assertValue<Value: Equatable>(_ actual: Value, _ expected: Value,

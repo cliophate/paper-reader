@@ -52,10 +52,11 @@ struct SidebarCounts {
     var stars: [Stream: Int]?
     var views: [String: PaperAPI.ViewCount] = [:]
 
-    @MainActor static func starred(api: PaperAPI, offline: OfflineLibrary, total: Int) async throws -> [Stream: Int] {
+    @concurrent static func starred(api: any OfflineTransport, offline: OfflineLibrary, total: Int) async throws -> [Stream: Int] {
         if total == 0 { return [:] }
         let cached = await offline.starCounts()
-        if cached[.all] == total || !offline.isOnline { return cached }
+        if cached[.all] == total { return cached }
+        guard await offline.isOnline else { return cached }
 
         // A large library can have more stars than the offline window. Don't hide
         // a source on the strength of a partial page.
@@ -65,7 +66,9 @@ struct SidebarCounts {
         var cursors = Set<String>()
         repeat {
             try Task.checkCancellation()
-            let page = try await api.entries(in: .starred, matching: "", after: cursor, limit: 250)
+            let page = try await api.entries(in: .starred, matching: "", after: cursor, limit: 250,
+                                             unread: false, reverse: false)
+            try Task.checkCancellation()
             for entry in await offline.projected(page.items) where entry.starred && seen.insert(entry.id).inserted {
                 counts[.feed(entry.feedId), default: 0] += 1
                 for label in entry.labels ?? [] {

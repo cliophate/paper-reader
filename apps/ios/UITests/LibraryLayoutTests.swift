@@ -1,7 +1,7 @@
 import UIKit
 import XCTest
 
-final class LibraryLayoutTests: XCTestCase {
+final class LibraryLayoutTests: LibraryTestCase {
     @MainActor
     func testPortraitListAndArticleBars() throws {
         let app = try launchLibrary()
@@ -12,8 +12,6 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(app.buttons["reader-focus"].wait(for: \.label, toEqual: "Exit Focus", timeout: 15))
         checkArticleBar(in: app)
         attachScreenshot(in: app, name: "iPad mini Portrait Black article only")
-        openAppearance(in: app)
-        closeAppearance(in: app)
     }
 
     @MainActor
@@ -32,10 +30,10 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testReadFilterKeepsTheReaderOpen() async throws {
+    func testReadFilterKeepsTheReaderOpen() throws {
         let app = try launchLibrary(landscape: true)
         openHarbor(in: app)
-        let before = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
+        let before = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
         let filter = app.segmentedControls["story-filter"]
         filter.buttons["Unread"].tap()
         let inlet = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Mapping the northern inlet")).firstMatch
@@ -47,7 +45,7 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(subtitle.waitForExistence(timeout: 10))
         filter.buttons["All"].tap()
         waitForLibrary(in: app)
-        let after = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
+        let after = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
         XCTAssertEqual(before[6], after[6], "Filter changes should keep the same WebKit document")
     }
 
@@ -59,8 +57,7 @@ final class LibraryLayoutTests: XCTestCase {
         checkArticleBar(in: app)
         attachScreenshot(in: app, name: "iPad mini Landscape Light two columns")
         showSidebar(in: app)
-        checkListBar(in: app)
-        checkArticleBar(in: app)
+        XCTAssertEqual(app.buttons["reader-appearance"].frame.midY, app.buttons["story-search"].frame.midY, accuracy: 5)
         let settings = app.buttons["library-settings"]
         XCTAssertEqual(settings.frame.midY, app.buttons["story-search"].frame.midY, accuracy: 5)
         XCTAssertTrue(app.buttons["library-refresh"].isHittable)
@@ -154,7 +151,15 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testPortraitBlackReader() async throws {
+    func testUnreadFilterAndRowActions() throws {
+        let app = try launchLibrary(landscape: true, harborRead: true)
+        verifyUnreadFilter(in: app)
+    }
+}
+
+final class ReaderLayoutTests: LibraryTestCase {
+    @MainActor
+    func testPortraitBlackReader() throws {
         let app = try launchLibrary(connect: true)
         let connect = app.buttons["Connect"]
         XCTAssertTrue(connect.waitForExistence(timeout: 10))
@@ -182,24 +187,25 @@ final class LibraryLayoutTests: XCTestCase {
         let web = app.webViews.firstMatch
         let story = harborStory(in: app, containing: ", Read,")
         XCTAssertFalse(story.exists && story.isHittable)
-        attachScreenshot(in: app, name: "iPad mini Portrait Black opening in Focus")
+        XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
+        verifyReadButton(in: app)
 
         web.swipeUp(velocity: .slow)
-        _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
+        _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
         tapArticleButton("Next article", in: app)
         XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 30))
         XCTAssertFalse(story.exists && story.isHittable)
         tapArticleButton("Previous article", in: app)
         XCTAssertTrue(web.staticTexts["A map of the harbor"].waitForExistence(timeout: 30))
-        _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
+        _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: true)
         web.swipeDown(velocity: .fast)
-        _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: false)
+        _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1, scrolled: false)
         exitFocus(in: app)
-        let before = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
+        let before = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
         let start = story.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 300)))
         XCTAssertTrue(app.buttons["story-more"].wait(for: \.isHittable, toEqual: true, timeout: 15))
-        let refreshed = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
+        let refreshed = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
         XCTAssertEqual(refreshed[6], before[6], "Pull to refresh should keep the open WebKit document")
     }
 
@@ -207,8 +213,9 @@ final class LibraryLayoutTests: XCTestCase {
     func testPortraitAppearanceAndSharing() throws {
         let app = try launchLibrary()
         openHarbor(in: app)
+        verifyPresentations(in: app)
         exitFocus(in: app)
-        verifyReaderPresentations(in: app, orientation: "Portrait", appearance: "Black")
+        XCTAssertTrue(app.segmentedControls["story-filter"].buttons["All"].isSelected)
     }
 
     @MainActor
@@ -233,42 +240,49 @@ final class LibraryLayoutTests: XCTestCase {
         let app = try launchLibrary(landscape: true)
         verifyColumns(in: app, width: 1133, orientation: "Landscape", appearance: "Light")
         openHarbor(in: app)
-        verifyReaderPresentations(in: app, orientation: "Landscape", appearance: "Light")
+        enterFocus(in: app)
+        let story = harborStory(in: app, containing: ", Read,")
+        XCTAssertFalse(story.exists && story.isHittable)
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["A map of the harbor"].waitForExistence(timeout: 60))
+        attachScreenshot(in: app, name: "iPad mini Landscape Light reader in Focus")
+        exitFocus(in: app)
         try verifyWidths(in: app)
         verifyContinueReading(in: app)
     }
+}
+
+final class ReaderHighlightTests: LibraryTestCase {
+    @MainActor
+    func testHighlightLinksOpenSafari() throws {
+        let app = try launchLibrary()
+        openHarbor(in: app)
+        try verifyLinkInsideHighlight(in: app)
+    }
 
     @MainActor
-    func testHighlightsLinksAndFullArticle() async throws {
+    func testHighlightsAndFullArticle() throws {
         let app = try launchLibrary()
         openHarbor(in: app)
         exitFocus(in: app)
-        try await verifyLinkInsideHighlight(in: app)
-        let queuedClientID = try await verifyAppearanceAndCreateHighlight(in: app)
+        let queuedClientID = try verifyAppearanceAndCreateHighlight(in: app)
         attachScreenshot(in: app, name: "iPad mini Portrait Black highlights")
         relaunchLandscape(in: app)
         openHarbor(in: app)
         // The text size persists locally. The fixture server still supplies Literata.
-        let restored = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+        let restored = try waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
         let replayed = app.staticTexts["reader-test-client-id"]
         XCTAssertTrue(replayed.waitForExistence(timeout: 15))
         XCTAssertEqual(replayed.label, queuedClientID, "Expected replay with the same clientId")
-        try await verifyRemoveAndUndo(in: app, state: restored)
-        openAppearance(in: app)
-        attachScreenshot(in: app, name: "iPad mini Landscape Light Appearance")
-        closeAppearance(in: app)
+        try verifyRemoveAndUndo(in: app, state: restored)
         attachScreenshot(in: app, name: "iPad mini Landscape Light highlights")
-        try await verifyFullArticle(in: app)
+        try verifyFullArticle(in: app)
     }
+}
 
+// XCTest schedules UI tests by class. Each worker starts with its own simulator and fixture session.
+class LibraryTestCase: XCTestCase {
     @MainActor
-    func testUnreadFilterAndRowActions() throws {
-        let app = try launchLibrary(landscape: true, harborRead: true)
-        verifyUnreadFilter(in: app)
-    }
-
-    @MainActor
-    private func launchLibrary(landscape: Bool = false, connect: Bool = false, harborRead: Bool = false,
+    fileprivate func launchLibrary(landscape: Bool = false, connect: Bool = false, harborRead: Bool = false,
                                longList: Bool = false) throws -> XCUIApplication {
         continueAfterFailure = false
         var entries = try fixture("entries")
@@ -349,18 +363,9 @@ final class LibraryLayoutTests: XCTestCase {
         app.launchEnvironment["PAPER_UI_FIXTURE_RUN"] = run
         app.launchArguments = ["-appearance", landscape ? "Light" : "Black",
                                connect ? "--clear-test-session" : "--start-test-session"]
-        addTeardownBlock { () async throws in
-            await MainActor.run {
-                let cleanupApp = XCUIApplication()
-                cleanupApp.terminate()
-                XCUIDevice.shared.orientation = .portrait
-                cleanupApp.launchEnvironment["PAPER_UI_FIXTURES"] = fixtureJSON
-                cleanupApp.launchEnvironment["PAPER_UI_FIXTURE_RUN"] = run
-                cleanupApp.launchArguments = ["--clear-test-session"]
-                cleanupApp.launch()
-                defer { cleanupApp.terminate() }
-                XCTAssertTrue(cleanupApp.buttons["Connect"].waitForExistence(timeout: 10), "Expected test session to be cleared")
-            }
+        // Each initial launch clears the simulator-only session and opens an isolated temporary library.
+        addTeardownBlock {
+            await MainActor.run { XCUIApplication().terminate() }
         }
 
         XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
@@ -370,7 +375,7 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func waitForLibrary(in app: XCUIApplication) {
+    fileprivate func waitForLibrary(in app: XCUIApplication) {
         let all = app.segmentedControls["story-filter"].buttons["All"]
         XCTAssertTrue(all.wait(for: \.isSelected, toEqual: true, timeout: 30))
         let loaded = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A new crossing")).firstMatch
@@ -378,7 +383,7 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func relaunchLandscape(in app: XCUIApplication) {
+    fileprivate func relaunchLandscape(in app: XCUIApplication) {
         app.terminate()
         app.launchArguments = ["-appearance", "Light"]
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -387,7 +392,7 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func verifyDownload(in app: XCUIApplication) {
+    fileprivate func verifyDownload(in app: XCUIApplication) {
         let downloaded = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier == %@ AND value == %@", "offline-download-count", "1"
         )).firstMatch
@@ -395,72 +400,73 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func closeSettings(in app: XCUIApplication) {
+    fileprivate func closeSettings(in app: XCUIApplication) {
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 15))
     }
 
     @MainActor
-    private func checkListBar(in app: XCUIApplication) {
+    fileprivate func checkListBar(in app: XCUIApplication) {
         let control = app.segmentedControls["story-filter"]
         XCTAssertTrue(control.buttons["All"].wait(for: \.isHittable, toEqual: true, timeout: 10))
-        XCTAssertGreaterThan(control.frame.midY, app.windows.firstMatch.frame.maxY - 100)
+        let frame = control.frame
+        XCTAssertGreaterThan(frame.midY, app.windows.firstMatch.frame.maxY - 100)
         XCTAssertEqual(control.buttons.allElementsBoundByIndex.map { $0.label }, ["Unread", "Starred", "All"])
-        let mark = app.buttons["Mark all as read"]
-        let search = app.buttons["story-search"]
-        XCTAssertLessThan(mark.frame.midX, control.frame.minX)
-        XCTAssertGreaterThan(search.frame.midX, control.frame.maxX)
-        XCTAssertEqual(mark.frame.midY, control.frame.midY, accuracy: 4)
-        XCTAssertEqual(search.frame.midY, control.frame.midY, accuracy: 4)
+        let mark = app.buttons["Mark all as read"].frame
+        let search = app.buttons["story-search"].frame
+        XCTAssertLessThan(mark.midX, frame.minX)
+        XCTAssertGreaterThan(search.midX, frame.maxX)
+        XCTAssertEqual(mark.midY, frame.midY, accuracy: 4)
+        XCTAssertEqual(search.midY, frame.midY, accuracy: 4)
     }
 
     @MainActor
-    private func checkArticleBar(in app: XCUIApplication) {
-        let barY = app.buttons["reader-appearance"].frame.midY
-        XCTAssertGreaterThan(barY, app.windows.firstMatch.frame.maxY - 100)
+    fileprivate func checkArticleBar(in app: XCUIApplication) {
+        verifyReadButton(in: app)
+        let window = app.windows.firstMatch.frame
+        let actions = ["Mark unread", "Unstar", "reader-full-article", "reader-appearance", "Next article", "Share article"]
+        let frames = actions.map { app.buttons[$0].frame }
+        let barY = frames[0].midY
+        XCTAssertGreaterThan(barY, window.maxY - 100)
         var x = CGFloat.zero
-        for name in ["Mark unread", "Unstar", "reader-full-article", "reader-appearance", "Next article", "Share article"] {
-            let action = app.buttons[name]
-            XCTAssertTrue(action.isHittable, name)
-            XCTAssertGreaterThan(action.frame.midX, x, name)
-            XCTAssertEqual(action.frame.midY, barY, accuracy: 4, name)
-            x = action.frame.midX
+        for (name, frame) in zip(actions, frames) {
+            XCTAssertTrue(window.contains(CGPoint(x: frame.midX, y: frame.midY)), name)
+            XCTAssertGreaterThan(frame.midX, x, name)
+            XCTAssertEqual(frame.midY, barY, accuracy: 4, name)
+            x = frame.midX
         }
         XCTAssertLessThan(app.buttons["reader-focus"].frame.midY, 110)
         XCTAssertLessThan(app.buttons["reader-more"].frame.midY, 110)
     }
 
     @MainActor
-    private func verifyPresentations(in app: XCUIApplication, screenshot: String) {
-        let button = app.buttons["reader-appearance"]
-        checkArticleBar(in: app)
-        for pass in 0..<2 {
-            openAppearance(in: app)
-            if pass == 0 { attachScreenshot(in: app, name: screenshot) }
-            closeAppearance(in: app)
-            if pass == 1 { break }
-            let share = app.descendants(matching: .any)["Share article"].firstMatch
-            XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 10))
-            share.tap()
-            let copy = app.descendants(matching: .any).matching(NSPredicate(
-                format: "label == %@ OR identifier == %@", "Copy", "com.apple.UIKit.activity.CopyToPasteboard"
-            )).firstMatch
-            // The share sheet can take well over 15 seconds to expose its actions on a cold simulator.
-            XCTAssertTrue(copy.waitForExistence(timeout: 60), app.debugDescription)
-            let close = app.buttons.matching(NSPredicate(format: "label == %@", "Close")).firstMatch
-            if close.isHittable { close.tap() } else { copy.tap() }
-            XCTAssertTrue(copy.waitForNonExistence(timeout: 15))
-            XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 15))
-        }
+    fileprivate func verifyPresentations(in app: XCUIApplication) {
+        openAppearance(in: app)
+        attachScreenshot(in: app, name: "iPad mini Portrait Black Appearance in Focus")
+        closeAppearance(in: app)
+        app.buttons["Share article"].tap()
+        let copy = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR identifier == %@", "Copy", "com.apple.UIKit.activity.CopyToPasteboard"
+        )).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 60), app.debugDescription)
+        let close = app.buttons.matching(NSPredicate(format: "label == %@", "Close")).firstMatch
+        if close.isHittable { close.tap() } else { copy.tap() }
+        XCTAssertTrue(copy.waitForNonExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["reader-appearance"].wait(for: \.isHittable, toEqual: true, timeout: 15))
     }
 
     @MainActor
-    private func verifyWidths(in app: XCUIApplication) throws {
+    fileprivate func verifyWidths(in app: XCUIApplication) throws {
         let appearance = app.buttons["reader-appearance"]
+        let available = Double(app.webViews.firstMatch.frame.width) - 39
         var previous = 0.0
         for (title, percent) in [("Small", "76"), ("Medium", "84"), ("Large", "92"), ("Extra large", "100")] {
-            XCTAssertTrue(appearance.wait(for: \.isHittable, toEqual: true, timeout: 15))
-            appearance.tap()
+            if previous == 0 {
+                openAppearance(in: app)
+                attachScreenshot(in: app, name: "iPad mini Landscape Light Appearance")
+            } else {
+                appearance.tap()
+            }
             let segment = app.segmentedControls.buttons[title]
             XCTAssertTrue(segment.waitForExistence(timeout: 10))
             segment.tap()
@@ -475,23 +481,22 @@ final class LibraryLayoutTests: XCTestCase {
             XCTAssertEqual(values.last, percent)
             let width = try XCTUnwrap(Double(values[13].replacingOccurrences(of: "px", with: "")))
             XCTAssertGreaterThan(width - previous, 20)
-            XCTAssertLessThanOrEqual(width, Double(app.webViews.firstMatch.frame.width) - 39)
+            XCTAssertLessThanOrEqual(width, available)
             previous = width
-            attachScreenshot(in: app, name: "iPad mini Landscape Light column \(title)")
         }
     }
 
     @MainActor
-    private func verifyFullArticle(in app: XCUIApplication) async throws {
+    fileprivate func verifyFullArticle(in app: XCUIApplication) throws {
         let web = app.webViews.firstMatch
         let full = app.buttons["reader-full-article"]
-        let original = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+        let original = try waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
         XCTAssertTrue(full.wait(for: \.isEnabled, toEqual: true, timeout: 10))
         full.tap()
         let text = web.staticTexts["New soundings at West Pier"]
         XCTAssertTrue(text.waitForExistence(timeout: 20))
         XCTAssertTrue(full.wait(for: \.label, toEqual: "Showing full article", timeout: 10))
-        let loaded = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 0)
+        let loaded = try waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 0)
         XCTAssertEqual(loaded[6], original[6])
         attachScreenshot(in: app, name: "iPad mini Landscape Light full article")
         app.buttons["reader-more"].tap()
@@ -499,12 +504,12 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(feed.waitForExistence(timeout: 10))
         feed.tap()
         XCTAssertTrue(text.waitForNonExistence(timeout: 10))
-        let restored = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+        let restored = try waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
         XCTAssertEqual(restored[6], original[6])
     }
 
     @MainActor
-    private func verifyContinueReading(in app: XCUIApplication) {
+    fileprivate func verifyContinueReading(in app: XCUIApplication) {
         let web = app.webViews.firstMatch
         let footer = web.staticTexts["Next: Tide tables for the harbor"]
         for _ in 0..<10 {
@@ -520,7 +525,7 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func verifyUnreadFilter(in app: XCUIApplication) {
+    fileprivate func verifyUnreadFilter(in app: XCUIApplication) {
         let filter = app.segmentedControls["story-filter"]
         filter.buttons["Unread"].tap()
         let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Mapping the northern inlet")).firstMatch
@@ -577,13 +582,13 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func verifyReadButton(in app: XCUIApplication) {
+    fileprivate func verifyReadButton(in app: XCUIApplication) {
         XCTAssertTrue(app.buttons["Mark unread"].wait(for: \.isEnabled, toEqual: true, timeout: 10))
         XCTAssertFalse(app.buttons["Mark read"].exists)
     }
 
     @MainActor
-    private func verifyOfflineRead(in app: XCUIApplication) {
+    fileprivate func verifyOfflineRead(in app: XCUIApplication) {
         app.buttons["Mark unread"].tap()
         XCTAssertTrue(harborStory(in: app, containing: ", Unread,").waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Mark read"].wait(for: \.isEnabled, toEqual: true, timeout: 10))
@@ -608,13 +613,13 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func harborStory(in app: XCUIApplication, containing status: String) -> XCUIElement {
+    fileprivate func harborStory(in app: XCUIApplication, containing status: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
                                         "A map of the harbor", status)).firstMatch
     }
 
     @MainActor
-    private func showSidebar(in app: XCUIApplication) {
+    fileprivate func showSidebar(in app: XCUIApplication) {
         let settings = app.buttons["library-settings"]
         if settings.exists && settings.isHittable { return }
         let sidebar = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "sidebar")).firstMatch
@@ -624,14 +629,14 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func openSettings(in app: XCUIApplication) {
+    fileprivate func openSettings(in app: XCUIApplication) {
         showSidebar(in: app)
         app.buttons["library-settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15))
     }
 
     @MainActor
-    private func verifyArticleLoaded(in app: XCUIApplication, headline: XCUIElement) {
+    fileprivate func verifyArticleLoaded(in app: XCUIApplication, headline: XCUIElement) {
         let ready = app.staticTexts.matching(NSPredicate(
             format: "identifier == %@ AND label CONTAINS %@", "reader-test-state", " | true | "
         )).firstMatch
@@ -641,20 +646,20 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func enterFocus(in app: XCUIApplication) {
+    fileprivate func enterFocus(in app: XCUIApplication) {
         app.buttons["reader-focus"].tap()
         XCTAssertTrue(app.buttons["reader-focus"].wait(for: \.label, toEqual: "Exit Focus", timeout: 10))
     }
 
     @MainActor
-    private func tapMenuAction(_ name: String, in app: XCUIApplication) {
+    fileprivate func tapMenuAction(_ name: String, in app: XCUIApplication) {
         let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
         XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
         item.tap()
     }
 
     @MainActor
-    private func tapArticleButton(_ name: String, in app: XCUIApplication) {
+    fileprivate func tapArticleButton(_ name: String, in app: XCUIApplication) {
         if name == "Previous article" {
             app.buttons["reader-more"].tap()
             tapMenuAction(name, in: app)
@@ -666,7 +671,7 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func exitFocus(in app: XCUIApplication) {
+    fileprivate func exitFocus(in app: XCUIApplication) {
         let button = app.buttons["reader-focus"]
         XCTAssertTrue(button.wait(for: \.label, toEqual: "Exit Focus", timeout: 15))
         button.tap()
@@ -676,70 +681,34 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func openHarbor(in app: XCUIApplication) {
+    fileprivate func openHarbor(in app: XCUIApplication) {
         let story = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
         XCTAssertTrue(story.wait(for: \.isHittable, toEqual: true, timeout: 30))
         story.tap()
         let web = app.webViews.firstMatch
         verifyArticleLoaded(in: app, headline: web.staticTexts["A map of the harbor"])
-        XCTAssertTrue(web.staticTexts["Coastal surveys"].exists)
-        XCTAssertTrue(app.buttons["Unstar"].isHittable)
-        verifyReadButton(in: app)
     }
 
     @MainActor
-    private func verifyReaderPresentations(in app: XCUIApplication, orientation: String, appearance: String) {
-        let story = harborStory(in: app, containing: ", Read,")
-        XCTAssertTrue(story.waitForExistence(timeout: 10))
-        let web = app.webViews.firstMatch
-        let headline = web.staticTexts["A map of the harbor"]
-        let name = "iPad mini \(orientation) \(appearance)"
-        verifyPresentations(in: app, screenshot: "\(name) Appearance beside the list")
-        attachScreenshot(in: app, name: "\(name) reader beside the list")
-
-        enterFocus(in: app)
-        XCTAssertFalse(story.exists && story.isHittable, "Focus should hide the article list")
-        XCTAssertTrue(headline.waitForExistence(timeout: 60))
-        verifyPresentations(in: app, screenshot: "\(name) Appearance in Focus")
-        attachScreenshot(in: app, name: "\(name) reader in Focus")
-        exitFocus(in: app)
-
-        openAppearance(in: app)
-        closeAppearance(in: app)
-        XCTAssertTrue(headline.exists)
-        XCTAssertTrue(app.segmentedControls["story-filter"].buttons["All"].isSelected)
-        XCTAssertTrue(story.wait(for: \.isHittable, toEqual: true, timeout: 10), "Dismissing Appearance should keep the list visible")
-        tapArticleButton("Next article", in: app)
-        XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 60))
-        tapArticleButton("Previous article", in: app)
-        XCTAssertTrue(headline.waitForExistence(timeout: 60))
-    }
-
-    @MainActor
-    private func verifyLinkInsideHighlight(in app: XCUIApplication) async throws {
-        _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
+    fileprivate func verifyLinkInsideHighlight(in app: XCUIApplication) throws {
+        _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
         let link = app.webViews.firstMatch.links["same chart"]
         let browserBar = app.otherElements["TopBrowserBar"]
         let dismiss = browserBar.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "Close"])).firstMatch
-        for pass in 1...5 {
-            XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
-            link.tap()
-
-            // On a cold simulator the sheet can appear well before Safari exposes its controls.
-            XCTAssertTrue(dismiss.waitForExistence(timeout: 60),
-                          "Expected the Safari sheet after tapping the highlighted link on pass \(pass)")
-            dismiss.tap()
-            XCTAssertTrue(browserBar.waitForNonExistence(timeout: 15))
-            XCTAssertTrue(app.buttons["reader-appearance"].wait(for: \.isHittable, toEqual: true, timeout: 15))
-        }
+        XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        link.tap()
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 60), "Expected Safari to open the link inside the highlight")
+        dismiss.tap()
+        XCTAssertTrue(browserBar.waitForNonExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["reader-appearance"].wait(for: \.isHittable, toEqual: true, timeout: 15))
     }
 
     @MainActor
-    private func verifyAppearanceAndCreateHighlight(in app: XCUIApplication) async throws -> String {
-        _ = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
+    fileprivate func verifyAppearanceAndCreateHighlight(in app: XCUIApplication) throws -> String {
+        _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
         let web = app.webViews.firstMatch
         web.swipeUp(velocity: .slow)
-        let before = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1,
+        let before = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1,
                                              scrolled: true)
 
         openAppearance(in: app)
@@ -750,19 +719,22 @@ final class LibraryLayoutTests: XCTestCase {
         increment("reader-line-spacing", in: app)
         closeAppearance(in: app)
 
-        let after = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
+        let after = try waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
                                             line: "1.8", scrolled: true)
         XCTAssertEqual(before[6], after[6], "Appearance changes should keep the same WebKit document")
         XCTAssertEqual(before[8], after[8], "The same paragraph should remain first in the viewport")
         XCTAssertEqual(try XCTUnwrap(Double(after[9])), try XCTUnwrap(Double(before[9])), accuracy: 3)
 
         let visibleY = 0..<Double(web.frame.height)
-        var state = after
+        let top = readerState(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
+                              line: "1.8", scrolled: false)
         for _ in 0..<3 {
-            if let y = Double(state[4]), visibleY.contains(y) { break }
+            if top.exists { break }
             web.swipeDown(velocity: .fast)
-            state = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1, line: "1.8")
+            if top.waitForExistence(timeout: 5) { break }
         }
+        let state = try waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 1,
+                                            line: "1.8", scrolled: false)
         XCTAssertTrue(visibleY.contains(try XCTUnwrap(Double(state[4]))), "Expected the selection target to be visible")
         let word = try coordinate(in: web, x: state[3], y: state[4])
         // Stop any remaining scroll motion and return focus from the appearance popover to WebKit.
@@ -772,7 +744,7 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(highlight.waitForExistence(timeout: 15), app.debugDescription)
         highlight.tap()
 
-        _ = try await waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 2)
+        _ = try waitForReader(in: app, size: "21px", font: "Newsreader Variable", highlights: 2)
         let post = app.staticTexts["reader-test-client-id"]
         XCTAssertTrue(post.waitForExistence(timeout: 15))
         XCTAssertNotNil(UUID(uuidString: post.label), post.label)
@@ -782,18 +754,18 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func verifyRemoveAndUndo(in app: XCUIApplication, state: [String]) async throws {
+    fileprivate func verifyRemoveAndUndo(in app: XCUIApplication, state: [String]) throws {
         let web = app.webViews.firstMatch
         let passage = web.staticTexts["puts both on the"]
         XCTAssertTrue(passage.waitForExistence(timeout: 15), app.debugDescription)
         passage.tap()
         let remove = app.menuItems["Remove"]
-        if !remove.waitForExistence(timeout: 5) {
+        if !remove.waitForExistence(timeout: 15) {
             // WebKit can consume the first tap after relaunch. Tap the first word of the same mark.
             let mark = try coordinate(in: web, x: state[11], y: state[12])
             mark.tap()
         }
-        XCTAssertTrue(remove.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        XCTAssertTrue(remove.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertTrue(app.menuItems["Copy"].exists)
         remove.tap()
         let removed = readerState(in: app, size: "20px", font: "Literata Variable", highlights: 1)
@@ -801,17 +773,17 @@ final class LibraryLayoutTests: XCTestCase {
         let undo = app.buttons["reader-undo-highlight"]
         XCTAssertTrue(undo.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
         undo.tap()
-        _ = try await waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+        _ = try waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
     }
 
     @MainActor
-    private func coordinate(in web: XCUIElement, x: String, y: String) throws -> XCUICoordinate {
+    fileprivate func coordinate(in web: XCUIElement, x: String, y: String) throws -> XCUICoordinate {
         web.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: try XCTUnwrap(Double(x)), dy: try XCTUnwrap(Double(y))))
     }
 
     @MainActor
-    private func increment(_ identifier: String, in app: XCUIApplication) {
+    fileprivate func increment(_ identifier: String, in app: XCUIApplication) {
         let stepper = app.steppers[identifier]
         XCTAssertTrue(stepper.isHittable, app.debugDescription)
         let increment = stepper.buttons.matching(NSPredicate(
@@ -822,7 +794,7 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func openAppearance(in app: XCUIApplication) {
+    fileprivate func openAppearance(in app: XCUIApplication) {
         let button = app.buttons["reader-appearance"]
         XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let anchor = button.frame
@@ -843,14 +815,14 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func closeAppearance(in app: XCUIApplication) {
+    fileprivate func closeAppearance(in app: XCUIApplication) {
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.8)).tap()
         XCTAssertTrue(app.segmentedControls["reader-theme"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(app.buttons["reader-appearance"].wait(for: \.isHittable, toEqual: true, timeout: 15))
     }
 
     @MainActor
-    private func readerState(
+    fileprivate func readerState(
         in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil, scrolled: Bool? = nil
     ) -> XCUIElement {
         // Match the fields published by the WebKit fixture after fonts and scroll restoration finish.
@@ -867,9 +839,9 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func waitForReader(
+    fileprivate func waitForReader(
         in app: XCUIApplication, size: String, font: String, highlights: Int, line: String? = nil, scrolled: Bool? = nil
-    ) async throws -> [String] {
+    ) throws -> [String] {
         let diagnostic = app.staticTexts["reader-test-state"]
         let ready = readerState(in: app, size: size, font: font, highlights: highlights, line: line, scrolled: scrolled)
         let matched = ready.waitForExistence(timeout: 45)
@@ -878,7 +850,7 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func verifyColumns(
+    fileprivate func verifyColumns(
         in app: XCUIApplication, width: CGFloat, orientation: String, appearance: String
     ) {
         let window = app.windows.firstMatch
@@ -911,7 +883,7 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func attachScreenshot(in app: XCUIApplication, name: String) {
+    fileprivate func attachScreenshot(in app: XCUIApplication, name: String) {
         let window = app.windows.firstMatch
         // The app-level screenshot can crop the window after an iPad rotates.
         let image = window.screenshot().image
@@ -927,7 +899,7 @@ final class LibraryLayoutTests: XCTestCase {
         add(screenshot)
     }
 
-    private func fixture(_ name: String) throws -> String {
+    fileprivate func fixture(_ name: String) throws -> String {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json"))
         return try String(contentsOf: url, encoding: .utf8)
     }

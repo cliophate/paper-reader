@@ -222,6 +222,9 @@ struct LibraryScreen: View {
 
     private var sidebar: some View {
         let navigation = stories.sidebar(model.navigation)
+        let stars = readFilter == .starred ? model.navigation.map {
+            StarRequest(total: $0.starred, version: model.offline.version, online: model.offline.isOnline)
+        } : nil
         return VStack(spacing: 0) {
             List(selection: $stream) {
                 Text("Paper")
@@ -272,9 +275,8 @@ struct LibraryScreen: View {
         }
         .background(theme.panel.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: StarRequest(total: readFilter == .starred ? model.navigation?.starred : nil,
-                              version: model.offline.version, online: model.offline.isOnline)) {
-            await loadStars()
+        .task(id: stars) {
+            await loadStars(stars)
         }
         .task(id: ViewRequest(filter: readFilter, views: model.navigation?.savedViews, version: model.offline.version,
                               online: model.offline.isOnline, expanded: savedViewsExpanded)) {
@@ -288,20 +290,20 @@ struct LibraryScreen: View {
     }
 
     private struct StarRequest: Equatable {
-        let total: Int?
+        let total: Int
         let version: Int
         let online: Bool
     }
 
-    private func loadStars() async {
-        guard readFilter == .starred, let total = model.navigation?.starred else {
-            sidebarCounts.stars = nil
+    private func loadStars(_ request: StarRequest?) async {
+        guard let request else {
+            if sidebarCounts.stars != nil { sidebarCounts.stars = nil }
             return
         }
         do {
-            let counts = try await SidebarCounts.starred(api: model.api, offline: model.offline, total: total)
+            let counts = try await SidebarCounts.starred(api: model.api, offline: model.offline, total: request.total)
             try Task.checkCancellation()
-            sidebarCounts.stars = counts
+            if sidebarCounts.stars != counts { sidebarCounts.stars = counts }
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch {

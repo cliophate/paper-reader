@@ -108,7 +108,7 @@ struct NavigationSnapshot: Codable, Equatable {
             Feed(id: feed.id, title: feed.title, url: feed.url, unread: max(0, feed.unread + (byFeed[feed.id] ?? 0)),
                  iconUrl: feed.iconUrl)
         }
-        let adjustedLabels = labels?.map { label in
+        let adjustedLabels = unreadByLabel.isEmpty ? labels : labels?.map { label in
             var adjusted = label
             if let count = label.unreadCount, let delta = unreadByLabel[label.id] {
                 adjusted.unreadCount = max(0, count + delta)
