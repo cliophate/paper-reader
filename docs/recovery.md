@@ -18,6 +18,8 @@ destination tokens and Wallabag login details, without encryption at rest. Keep 
 in private backups. If you use webhooks or push notifications, include the
 `webhooks/` directory with its owner-only target URLs, signing secrets and
 push credentials. SQLite holds the corresponding subscriptions and deliveries.
+If you sync highlights to Readwise, keep `readwise-sync.json` with the database.
+The file holds the token. SQLite holds the queue and Readwise highlight IDs.
 `secrets.json` contains generated signing and internal secrets. Losing it can
 invalidate saved briefing links and prevent Paper from decrypting feed cookies. Keep these files private and together. The
 permanent `paper-lock.sqlite` is a coordination file, not an application database.

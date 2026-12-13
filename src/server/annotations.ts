@@ -4,6 +4,7 @@ import type { Annotation, AnnotationPage, PassageAnchor } from '../shared/annota
 import { ANNOTATION_IDEMPOTENCY_VERSION } from './auth-schema.js'
 import { decodeHtmlText } from './text.js'
 import { transaction } from './transaction.js'
+import type { ReadwiseOutbox } from './readwise-outbox.js'
 
 export const ANNOTATIONS_VERSION = 24
 
@@ -95,7 +96,7 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
 interface AnnotationInput { entryId?: unknown; parentId?: unknown; note?: unknown; anchor?: PassageAnchor; clientId?: unknown }
 
 export class AnnotationStore {
-  constructor(private readonly db: DatabaseSync) {
+  constructor(private readonly db: DatabaseSync, private readonly readwise?: ReadwiseOutbox) {
     // SQLite's LIKE only folds ASCII by default.
     db.function('annotation_lower', { deterministic: true }, value => typeof value === 'string' ? value.toLowerCase() : value)
   }
@@ -180,6 +181,8 @@ export class AnnotationStore {
       const id = Number(this.db.prepare(`INSERT INTO annotations(entry_id, parent_id, anchor, note, created_at, updated_at_ms, client_id)
         VALUES (?, ?, ?, ?, ?, ?, ?)`).run(entryId, parentId, anchor, note, new Date(now).toISOString(), now, clientId).lastInsertRowid)
       if (clientId !== null) this.db.prepare('UPDATE annotation_create_receipts SET annotation_id = ? WHERE client_id = ?').run(id, clientId)
+      const highlightId = anchor ? id : parentId
+      if (highlightId !== null) this.readwise?.enqueue(highlightId)
       return { id, created: true }
     })
   }
@@ -200,6 +203,8 @@ export class AnnotationStore {
         this.db.prepare('DELETE FROM annotations WHERE id = ?').run(id)
       }
       if (row.parent_id) this.db.prepare('UPDATE annotations SET revision = revision + 1, updated_at_ms = ? WHERE id = ?').run(now, row.parent_id)
+      const highlightId = row.anchor ? id : row.parent_id
+      if (typeof highlightId === 'number') this.readwise?.enqueue(highlightId, Boolean(row.anchor))
     })
   }
 }

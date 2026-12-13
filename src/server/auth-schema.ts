@@ -8,7 +8,8 @@ export const MOBILE_SYNC_VERSION = 36
 export const PUSH_DEVICES_VERSION = 37
 export const ANNOTATION_IDEMPOTENCY_VERSION = 38
 export const NATIVE_SYNC_VERSION = 39
-export const DATABASE_VERSION = NATIVE_SYNC_VERSION
+export const READWISE_SYNC_VERSION = 40
+export const DATABASE_VERSION = READWISE_SYNC_VERSION
 
 export function migrateAuth(db: DatabaseSync) {
   transaction(db, () => db.exec(`

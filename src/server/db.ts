@@ -19,7 +19,8 @@ import { RetentionStore } from './retention-store.js'
 import { advanceReaderClock, ARTICLE_LABELS_VERSION, migrateArticleLabels, migrateGreader } from './greader-schema.js'
 import { ENTRY_STATE_VERSION, ENTRY_STATE_WRITES_VERSION, migrateEntryState, migrateEntryStateWrites } from './entry-state-schema.js'
 import { ANNOTATIONS_VERSION, AnnotationStore, hasAnnotations, migrateAnnotations, migrateAnnotationSync, migrateAnnotationIdempotency } from './annotations.js'
-import { ANNOTATION_IDEMPOTENCY_VERSION, APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, MOBILE_SYNC_VERSION, NATIVE_SYNC_VERSION, PUSH_DEVICES_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
+import { ANNOTATION_IDEMPOTENCY_VERSION, APP_TOKENS_VERSION, DATABASE_VERSION, FEED_MAINTENANCE_VERSION, FEED_OVERRIDE_VERSION, MOBILE_SYNC_VERSION, NATIVE_SYNC_VERSION, PUSH_DEVICES_VERSION, READWISE_SYNC_VERSION, migrateAppTokens, migrateAuth } from './auth-schema.js'
+import { migrateReadwiseSync, ReadwiseOutbox } from './readwise-outbox.js'
 import { AuthStore } from './auth-store.js'
 import { StateConflictError, UndoExpiredError } from './state-errors.js'
 import crypto from 'node:crypto'
@@ -214,6 +215,7 @@ export class PaperDatabase {
   readonly labels: ArticleLabels
   readonly rules: ArticleRules
   readonly annotations: AnnotationStore
+  readonly readwiseOutbox: ReadwiseOutbox
   readonly retention: RetentionStore
   readonly auth: AuthStore
   readonly identities: IdentityStore
@@ -395,6 +397,10 @@ export class PaperDatabase {
           if (version > 0) this.backupBeforeMigration(NATIVE_SYNC_VERSION, 'native-sync')
           migrateNativeSync(this.db, version > 0)
         }
+        if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < READWISE_SYNC_VERSION) {
+          if (version > 0) this.backupBeforeMigration(READWISE_SYNC_VERSION, 'readwise-sync')
+          migrateReadwiseSync(this.db)
+        }
         if (!this.db.prepare(hasNormalizedContent).get()) transaction(this.db, () => {
           this.ensureColumn('entries', 'content_normalized', 'INTEGER NOT NULL DEFAULT 0')
         })
@@ -418,7 +424,8 @@ export class PaperDatabase {
         }
         return matched
       })
-      this.annotations = new AnnotationStore(this.db)
+      this.readwiseOutbox = new ReadwiseOutbox(this.db)
+      this.annotations = new AnnotationStore(this.db, this.readwiseOutbox)
       this.retention = new RetentionStore(this.db, ids => { this.commitLocalEntryState(this.activeBackendId, ids, 'read', { origin: 'retention' }) })
       this.auth = new AuthStore(this.db)
       this.identities = new IdentityStore(this.db)

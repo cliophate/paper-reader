@@ -23,6 +23,31 @@ for the briefing CLI. To return entirely to environment configuration, stop
 Paper, preserve a private copy of connections.json, then move it out of STATE_DIR
 before starting Paper again.
 
+## Readwise sync
+
+Open **Settings > Readwise** and paste your [Readwise access token](https://readwise.io/access_token).
+Choose **Verify** to check and save it, then turn on **Send highlights to Readwise**.
+Choose **Send existing highlights** to queue the highlights you already have.
+Settings shows progress, the last sync time and any errors.
+
+Paper sends the selected text, attached notes, article metadata and a link back
+to the highlight using `PUBLIC_URL`. It syncs highlights saved from the web and
+iPad. Notes attached to the same highlight appear together in Readwise. Readwise
+limits highlight text and notes to 8,191 characters each. Paper sends the first
+8,191 characters and keeps the full text locally.
+
+Paper updates and deletes the Readwise highlights it created. If Readwise
+already has a matching highlight from another source, Paper leaves that copy
+alone. Readwise edits stay in Readwise. While sync is off, Paper pauses queued
+work and keeps track of changes to highlights already in the queue.
+
+Paper keeps the token in `STATE_DIR/readwise-sync.json` with owner-only
+permissions. Include that file in private backups. Removing or replacing
+the token clears the queue and remote IDs tied to the old token. Verify and
+enable the new token, then use **Send existing highlights** to send your current
+highlights again. If Readwise rejects a saved token, Paper pauses sync and asks
+you to verify a valid token.
+
 ## FreshRSS helpers
 
 Feed health and custom folder order use integrations/paper-feed-health.php.
