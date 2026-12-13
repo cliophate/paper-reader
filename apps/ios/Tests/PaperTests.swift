@@ -667,13 +667,18 @@ final class PaperTests: XCTestCase {
 
         MainActorHeartbeat.shared.reset()
         PerformanceTrace.mark("test.beforeIdleStall")
-        Thread.sleep(forTimeInterval: 0.08)
+        // Block the main actor synchronously; `Thread.sleep` is unavailable directly in async contexts.
+        Self.blockCurrentThread(for: 0.08)
         try await Task.sleep(for: .milliseconds(60))
         let idleStall = MainActorHeartbeat.shared.snapshot()
         XCTAssertGreaterThanOrEqual(idleStall.samples, 1)
         XCTAssertEqual(idleStall.phase, "idle(test.beforeIdleStall)")
     }
     #endif
+
+    private static func blockCurrentThread(for seconds: TimeInterval) {
+        Thread.sleep(forTimeInterval: seconds)
+    }
 
     private func fixture<T: Decodable>(_ name: String) throws -> T {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json"))
