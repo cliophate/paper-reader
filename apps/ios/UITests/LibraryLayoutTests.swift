@@ -250,7 +250,7 @@ final class ReaderLayoutTests: LibraryTestCase {
         closeSettings(in: app)
         openHarbor(in: app)
         exitFocus(in: app)
-        verifyOfflineRead(in: app)
+        try verifyOfflineRead(in: app)
         relaunchLandscape(in: app)
         XCTAssertFalse(app.alerts["No login required"].exists)
         openSettings(in: app)
@@ -313,7 +313,8 @@ final class ReaderHighlightTests: LibraryTestCase {
         relaunchLandscape(in: app)
         openHarbor(in: app)
         // The text size persists locally. The fixture server still supplies Literata.
-        let restored = try waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2)
+        let restored = try waitForReader(in: app, size: "20px", font: "Literata Variable", highlights: 2,
+                                         viewportWidth: Int(app.webViews.firstMatch.frame.width.rounded()))
         let replayed = app.staticTexts["reader-test-client-id"]
         XCTAssertTrue(replayed.waitForExistence(timeout: 15))
         XCTAssertEqual(replayed.label, queuedClientID, "Expected replay with the same clientId")
@@ -326,9 +327,11 @@ final class ReaderHighlightTests: LibraryTestCase {
 final class HighlightActionTests: LibraryTestCase {
     @MainActor
     private func tapHighlight(in app: XCUIApplication) throws {
-        let state = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
-        try coordinate(in: app.webViews.firstMatch, x: state[11], y: state[12]).tap()
-        XCTAssertTrue(app.menuItems["Add note"].waitForExistence(timeout: 20), app.debugDescription)
+        let web = app.webViews.firstMatch
+        let state = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1,
+                                      scrolled: false, viewportWidth: Int(web.frame.width.rounded()))
+        try coordinate(in: web, x: state[11], y: state[12]).tap()
+        XCTAssertTrue(app.menuItems["Add note"].wait(for: \.isHittable, toEqual: true, timeout: 20), app.debugDescription)
     }
 
     @MainActor
@@ -346,12 +349,13 @@ final class HighlightActionTests: LibraryTestCase {
         let save = app.buttons["save-highlight-note"]
         XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 10))
         save.tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 15))
         let marker = app.webViews.firstMatch.buttons["Edit note"]
         XCTAssertTrue(marker.wait(for: \.isHittable, toEqual: true, timeout: 20), app.debugDescription)
         XCTAssertTrue(app.webViews.firstMatch.buttons["1 highlight, 1 note"].waitForExistence(timeout: 10))
         attachScreenshot(in: app, name: "iPad mini Portrait Black noted highlight")
         marker.tap()
-        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 15))
         XCTAssertTrue((editor.value as? String)?.contains("ferry route") == true)
         attachScreenshot(in: app, name: "iPad mini Portrait Black note editor")
     }
@@ -370,7 +374,10 @@ final class HighlightActionTests: LibraryTestCase {
         XCTAssertEqual(editor.value as? String, "Check the original ferry route.")
         editor.tap()
         editor.typeText(" Compare charts.")
-        app.buttons["save-highlight-note"].tap()
+        let save = app.buttons["save-highlight-note"]
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        save.tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 15))
         let edited = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS[c] %@",
                                                       "library-highlight-88", "Compare charts")).firstMatch
         XCTAssertTrue(edited.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
@@ -423,9 +430,7 @@ final class HighlightActionTests: LibraryTestCase {
         let app = try launchLibrary(kirby: true, discussion: true)
         openHarbor(in: app)
         _ = try waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 1)
-        app.terminate()
-        app.launchArguments = ["-appearance", "Black", "--simulate-offline"]
-        app.launch()
+        try relaunchOffline(in: app)
         openHarbor(in: app)
         try tapHighlight(in: app)
         XCTAssertFalse(app.menuItems["Discuss"].exists)
@@ -934,20 +939,24 @@ class LibraryTestCase: XCTestCase {
     }
 
     @MainActor
-    fileprivate func verifyOfflineRead(in app: XCUIApplication) {
+    fileprivate func relaunchOffline(in app: XCUIApplication) throws {
+        app.terminate()
+        app.launchArguments = ["-appearance", "Black", "--simulate-offline"]
+        app.launch()
+        let source = app.staticTexts["story-list-test-source"]
+        let ready = source.wait(for: \.label, toEqual: "Offline stories ready", timeout: 15)
+        _ = try XCTUnwrap(ready ? source.label : nil, "Expected the saved offline list")
+    }
+
+    @MainActor
+    fileprivate func verifyOfflineRead(in app: XCUIApplication) throws {
         app.buttons["Mark unread"].tap()
         XCTAssertTrue(harborStory(in: app, containing: ", Unread,").waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Mark read"].wait(for: \.isEnabled, toEqual: true, timeout: 10))
 
         // Save Focus explicitly before the offline relaunch.
         enterFocus(in: app)
-        app.terminate()
-        app.launchArguments = ["-appearance", "Black", "--simulate-offline"]
-        app.launch()
-        let source = app.staticTexts["story-list-test-source"]
-        guard source.wait(for: \.label, toEqual: "Offline stories ready", timeout: 15) else {
-            return XCTFail("Expected the saved offline list")
-        }
+        try relaunchOffline(in: app)
         let unread = harborStory(in: app, containing: ", Unread,")
         guard unread.wait(for: \.isHittable, toEqual: true, timeout: 15) else {
             return XCTFail("Expected the saved unread article")
