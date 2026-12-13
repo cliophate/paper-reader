@@ -637,35 +637,6 @@ final class PaperTests: XCTestCase {
         XCTAssertEqual(model.selected?.read, true)
     }
 
-    @MainActor
-    func testLibraryModelCachesFeedIconsUntilNavigationChanges() async throws {
-        let server = try PaperServer("https://icons-\(UUID().uuidString.lowercased()).example.org")
-        let api = PaperAPI(server: server)
-        let directory = OfflineStore.directory(for: api)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let model = LibraryModel(api: api)
-        XCTAssertTrue(model.feedIcons.isEmpty)
-
-        let firstNav = NavigationSnapshot(
-            unread: 1, starred: 0, folders: [],
-            uncategorized: [Feed(id: "f1", title: "Notes", url: "https://notes.example.org",
-                                 unread: 1, iconUrl: "/icons/a.png")],
-            savedViews: []
-        )
-        await model.offline.updateNavigation(firstNav)
-        XCTAssertEqual(model.feedIcons["f1"], server.iconURL("/icons/a.png"))
-
-        let secondNav = NavigationSnapshot(
-            unread: 2, starred: 0, folders: [],
-            uncategorized: [Feed(id: "f1", title: "Notes", url: "https://notes.example.org",
-                                 unread: 2, iconUrl: "/icons/b.png")],
-            savedViews: []
-        )
-        await model.offline.updateNavigation(secondNav)
-        XCTAssertEqual(model.feedIcons["f1"], server.iconURL("/icons/b.png"))
-        model.offline.stop()
-    }
-
     #if DEBUG
     @MainActor
     func testMainActorHeartbeatRecordsSamplesAndStallPhase() async throws {

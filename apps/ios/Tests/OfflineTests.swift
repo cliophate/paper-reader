@@ -968,6 +968,39 @@ final class OfflineTests: XCTestCase {
         assertValue(try await store.starCounts(), [.all: 1, .feed("feed"): 1])
     }
 
+    @MainActor
+    func testLibraryModelCachesFeedIconsUntilNavigationChanges() async throws {
+        let server = try PaperServer("https://icons-\(UUID().uuidString.lowercased()).example.org")
+        let api = PaperAPI(server: server)
+        let directory = OfflineStore.directory(for: api)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = LibraryModel(api: api)
+        XCTAssertTrue(model.feedIcons.isEmpty)
+
+        let transport = FixtureTransport(changes: [.page(try page(time: 100), etag: nil), .notModified], library: [])
+        let refreshed = await model.offline.refresh(api: transport)
+        XCTAssertTrue(refreshed)
+
+        let firstNav = NavigationSnapshot(
+            unread: 1, starred: 0, folders: [],
+            uncategorized: [Feed(id: "f1", title: "Notes", url: "https://notes.example.org",
+                                 unread: 1, iconUrl: "/icons/a.png")],
+            savedViews: []
+        )
+        await model.offline.updateNavigation(firstNav)
+        XCTAssertEqual(model.feedIcons["f1"], server.iconURL("/icons/a.png"))
+
+        let secondNav = NavigationSnapshot(
+            unread: 2, starred: 0, folders: [],
+            uncategorized: [Feed(id: "f1", title: "Notes", url: "https://notes.example.org",
+                                 unread: 2, iconUrl: "/icons/b.png")],
+            savedViews: []
+        )
+        await model.offline.updateNavigation(secondNav)
+        XCTAssertEqual(model.feedIcons["f1"], server.iconURL("/icons/b.png"))
+        model.offline.stop()
+    }
+
     private func assertValue<Value: Equatable>(_ actual: Value, _ expected: Value,
                                                file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(actual, expected, file: file, line: line)
