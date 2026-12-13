@@ -7,7 +7,7 @@ struct StoryFilters: View {
     @State private var confirming = false
     @State private var completedMarks = 0
 
-    let stories: StoryListModel
+    @Bindable var stories: StoryListModel
     let api: PaperAPI
     let offline: OfflineLibrary
     let filter: StoryFilter
@@ -49,15 +49,22 @@ struct StoryFilters: View {
                     .frame(minWidth: 0, maxWidth: 285)
                     .layoutPriority(1)
                 Spacer(minLength: 0)
-                Button {
-                    stories.searchPresented.toggle()
-                } label: {
-                    Image(systemName: stories.searchPresented ? "xmark" : "magnifyingglass")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                // Scope the native search session to Cancel so the List stays mounted.
+                if stories.searchPresented {
+                    CancelSearchButton(isPresented: $stories.searchPresented)
+                        .searchable(text: $stories.search, isPresented: $stories.searchPresented,
+                                    placement: .navigationBarDrawer(displayMode: .always), prompt: "Search articles")
+                } else {
+                    Button {
+                        stories.searchPresented = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Search")
+                    .accessibilityIdentifier("story-search")
                 }
-                .accessibilityLabel(stories.searchPresented ? "Cancel" : "Search")
-                .accessibilityIdentifier(stories.searchPresented ? "story-cancel-search" : "story-search")
             }
         }
         .background(theme.panel)
@@ -166,6 +173,24 @@ struct StoryFilters: View {
         } catch {
             stories.actionIssue = error.localizedDescription
         }
+    }
+}
+
+private struct CancelSearchButton: View {
+    @Environment(\.dismissSearch) private var dismissSearch
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        Button {
+            dismissSearch()
+            isPresented = false
+        } label: {
+            Image(systemName: "xmark")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Cancel")
+        .accessibilityIdentifier("story-cancel-search")
     }
 }
 

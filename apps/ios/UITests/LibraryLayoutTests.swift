@@ -95,13 +95,22 @@ final class LibraryLayoutTests: XCTestCase {
     @MainActor
     func testSearchAppearsOnRequestAndDisappearsOnCancel() throws {
         let app = try launchLibrary()
+        let field = openSearch(in: app)
+        field.typeText("fjksmo")
+        XCTAssertEqual(field.value as? String, "fjksmo")
+        cancelSearch(in: app)
+    }
+
+    @MainActor
+    private func openSearch(in app: XCUIApplication) -> XCUIElement {
         let field = app.searchFields.firstMatch
         XCTAssertFalse(field.exists)
         app.buttons["story-search"].tap()
         XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        field.typeText("fjksmo")
-        XCTAssertEqual(field.value as? String, "fjksmo")
-        cancelSearch(in: app)
+        // A fresh simulator shows the slide-to-type introduction on the first software keyboard.
+        let proceed = app.otherElements["UIContinuousPathIntroductionView"].buttons["Continue"]
+        if proceed.exists && proceed.isHittable { proceed.tap() }
+        return field
     }
 
     @MainActor
@@ -111,7 +120,7 @@ final class LibraryLayoutTests: XCTestCase {
         XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
         XCTAssertEqual(cancel.label, "Cancel")
         cancel.tap()
-        XCTAssertTrue(field.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(field.waitForNonExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["story-search"].wait(for: \.isHittable, toEqual: true, timeout: 10))
     }
 
@@ -126,10 +135,9 @@ final class LibraryLayoutTests: XCTestCase {
         }
         XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 10))
         XCTAssertFalse(first.exists && first.isHittable)
-        app.buttons["story-search"].tap()
-        XCTAssertTrue(app.searchFields.firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        _ = openSearch(in: app)
         cancelSearch(in: app)
-        XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
         XCTAssertFalse(first.exists && first.isHittable)
     }
 
@@ -775,10 +783,17 @@ final class LibraryLayoutTests: XCTestCase {
 
     @MainActor
     private func verifyRemoveAndUndo(in app: XCUIApplication, state: [String]) async throws {
-        let mark = try coordinate(in: app.webViews.firstMatch, x: state[11], y: state[12])
-        mark.tap()
+        let web = app.webViews.firstMatch
+        let passage = web.staticTexts["puts both on the"]
+        XCTAssertTrue(passage.waitForExistence(timeout: 15), app.debugDescription)
+        passage.tap()
         let remove = app.menuItems["Remove"]
-        XCTAssertTrue(remove.waitForExistence(timeout: 15), app.debugDescription)
+        if !remove.waitForExistence(timeout: 5) {
+            // WebKit can consume the first tap after relaunch. Tap the first word of the same mark.
+            let mark = try coordinate(in: web, x: state[11], y: state[12])
+            mark.tap()
+        }
+        XCTAssertTrue(remove.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
         XCTAssertTrue(app.menuItems["Copy"].exists)
         remove.tap()
         let removed = readerState(in: app, size: "20px", font: "Literata Variable", highlights: 1)

@@ -27,14 +27,6 @@ struct StoryList: View {
     var body: some View {
         VStack(spacing: 0) {
             articleList
-                .background {
-                    // Only the search presenter comes and goes. Keep the List and its scroll view mounted.
-                    if stories.searchPresented {
-                        Color.clear
-                            .searchable(text: $stories.search, isPresented: $stories.searchPresented,
-                                        placement: .navigationBarDrawer(displayMode: .always), prompt: "Search articles")
-                    }
-                }
             StoryFilters(readFilter: $readFilter, stories: stories, api: api, offline: offline,
                          filter: filter, title: title, unreadCount: unreadCount,
                          onExpired: onExpired, onUpdate: onUpdate)
