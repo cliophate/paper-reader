@@ -61,8 +61,6 @@
   "USE /api/settings/readwise(inline 2)": "session",
   "GET /api/settings/readwise": "session",
   "PATCH /api/settings/readwise": "session",
-  "DELETE /api/settings/readwise": "session",
-  "POST /api/settings/readwise/verify": "session",
   "POST /api/settings/readwise/backfill": "session",
   "GET /api/settings/ai/activity": "session",
   "GET /api/settings/connections": "session",

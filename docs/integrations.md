@@ -25,8 +25,11 @@ before starting Paper again.
 
 ## Readwise sync
 
-Open **Settings > Readwise** and paste your [Readwise access token](https://readwise.io/access_token).
-Choose **Verify** to check and save it, then turn on **Send highlights to Readwise**.
+Highlight sync uses the Readwise Reader token from **Settings > Reading & connections**
+or `READWISE_TOKEN`. If you need a token, get it from your [Readwise account](https://readwise.io/access_token).
+Open **Settings > Readwise** and turn on **Send highlights to Readwise**. Paper
+checks the token when you first enable sync. The Reader article-save switch
+can stay off.
 Choose **Send existing highlights** to queue the highlights you already have.
 Settings shows progress, the last sync time and any errors.
 
@@ -41,12 +44,14 @@ already has a matching highlight from another source, Paper leaves that copy
 alone. Readwise edits stay in Readwise. While sync is off, Paper pauses queued
 work and keeps track of changes to highlights already in the queue.
 
-Paper keeps the token in `STATE_DIR/readwise-sync.json` with owner-only
-permissions. Include that file in private backups. Removing or replacing
-the token clears the queue and remote IDs tied to the old token. Verify and
-enable the new token, then use **Send existing highlights** to send your current
-highlights again. If Readwise rejects a saved token, Paper pauses sync and asks
-you to verify a valid token.
+Removing or replacing the token turns sync off and clears the queue and remote
+IDs tied to the old token. After changing the token, turn sync back on and use
+**Send existing highlights** to send your current highlights again. If Readwise
+rejects the token, update it in **Reading & connections** and turn sync on.
+
+On upgrade, Paper moves a token from `readwise-sync.json` to connection settings
+if you have no Readwise connection token. When both tokens exist and differ,
+Paper uses the connection token and pauses sync until you enable it.
 
 ## FreshRSS helpers
 

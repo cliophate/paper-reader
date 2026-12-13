@@ -24,8 +24,6 @@ export function readwiseSyncRoutes(sync: ReadwiseSync) {
   })
   router.get('/', handle(() => sync.status()))
   router.patch('/', handle(request => sync.setEnabled(request.body?.enabled)))
-  router.delete('/', handle(() => sync.clearToken()))
-  router.post('/verify', handle(request => sync.verify(request.body?.token)))
   router.post('/backfill', handle(() => sync.backfill()))
   return router
 }
