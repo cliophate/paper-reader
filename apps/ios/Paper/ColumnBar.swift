@@ -17,10 +17,12 @@ struct ColumnBar<Content: View>: View {
 }
 
 struct ColumnButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.5 : 1)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.5 : 1) : 0.4)
     }
 }

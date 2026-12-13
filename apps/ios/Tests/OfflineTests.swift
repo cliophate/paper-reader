@@ -70,11 +70,15 @@ final class OfflineTests: XCTestCase {
         try await rebuild(store, entries: [])
         let feed = Feed(id: "feed", title: "Test", url: "", unread: 2)
         let folder = Folder(id: "folder", title: "Test", unread: 2, feeds: [feed])
-        let navigation = NavigationSnapshot(unread: 2, starred: 0, folders: [folder], uncategorized: [], savedViews: [])
+        let labels = [SyncLabel(id: 5, title: "Maps", count: 4, unreadCount: 2),
+                      SyncLabel(id: 7, title: "Other", count: 1, unreadCount: 1)]
+        let navigation = NavigationSnapshot(unread: 2, starred: 0, folders: [folder], uncategorized: [],
+                                            savedViews: [], labels: labels)
         try await store.saveNavigation(navigation)
         let offline = OfflineLibrary(directory: directory)
         await offline.open()
-        let story = entry("open", time: 20)
+        var story = entry("open", time: 20)
+        story.labels = [Article.Label(title: "Maps", id: 5)]
         let api = FixtureTransport(changes: [], library: [story])
         let filter = StoryFilter(stream: .all, query: "", readFilter: .unread)
         let stories = StoryListModel()
@@ -91,6 +95,9 @@ final class OfflineTests: XCTestCase {
             XCTAssertEqual(sidebar.unread, read ? 1 : 2)
             XCTAssertEqual(sidebar.folders.first?.unread, sidebar.unread)
             XCTAssertEqual(sidebar.folders.first?.feeds.first?.unread, sidebar.unread)
+            XCTAssertEqual(sidebar.unreadCount(in: .label(5)), sidebar.unread)
+            XCTAssertEqual(sidebar.unreadCount(in: .label(7)), 1)
+            XCTAssertEqual(sidebar.labels?.first?.count, 4)
         }
 
         try check(read: false)
@@ -110,6 +117,64 @@ final class OfflineTests: XCTestCase {
         }
         XCTAssertFalse(failed)
         try check(read: true)
+    }
+
+    @MainActor
+    func testReadFiltersPinOnlyTheOpenArticleUntilTheStreamChanges() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let offline = OfflineLibrary(directory: directory)
+        let open = entry("open", time: 20, read: true)
+        let star = entry("star", time: 10, starred: true)
+        let api = FixtureTransport(changes: [], library: [open, star])
+        let stories = StoryListModel()
+        let all = StoryFilter(stream: .all, query: "")
+        await stories.reset(to: all, api: api, offline: offline, onExpired: { XCTFail() })
+        stories.selection = open.id
+        for state in [ReadFilter.unread, .starred, .read, .all] {
+            await api.onNextPage {
+                XCTAssertEqual(stories.selected, open, "The reader must stay mounted during the request")
+            }
+            let filter = StoryFilter(stream: .all, query: "", readFilter: state)
+            await stories.reset(to: filter, api: api, offline: offline, onExpired: { XCTFail() })
+            XCTAssertEqual(stories.selected, open)
+            XCTAssertEqual(stories.entries, state == .read ? [open] : [open, star])
+        }
+
+        let unread = StoryFilter(stream: .all, query: "", readFilter: .unread)
+        let empty = FixtureTransport(changes: [], library: [open])
+        await stories.reset(to: unread, api: empty, offline: offline, onExpired: { XCTFail() })
+        XCTAssertTrue(stories.caughtUp(in: unread, online: true))
+        XCTAssertEqual(stories.selected, open)
+        await stories.reset(to: all, api: api, offline: offline, onExpired: { XCTFail() })
+        XCTAssertEqual(stories.selected, open)
+        let feed = StoryFilter(stream: .feed("feed"), query: "")
+        await stories.reset(to: feed, api: api, offline: offline, onExpired: { XCTFail() })
+        XCTAssertNil(stories.selection)
+    }
+
+    @MainActor
+    func testPinSurvivesOfflineFilterChangeAndDropsAfterNext() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let open = entry("open", time: 20, read: true)
+        let other = entry("other", time: 10)
+        try await rebuild(store, entries: [open, other])
+        let offline = OfflineLibrary(directory: directory)
+        await offline.open()
+        let api = FixtureTransport(changes: [], library: [], unreachable: true)
+        let stories = StoryListModel()
+        let all = StoryFilter(stream: .feed("feed"), query: "")
+        await stories.reset(to: all, api: api, offline: offline, onExpired: { XCTFail() })
+        stories.selection = open.id
+        let unread = StoryFilter(stream: .feed("feed"), query: "", readFilter: .unread)
+        await stories.reset(to: unread, api: api, offline: offline, onExpired: { XCTFail() })
+        XCTAssertEqual(stories.selected?.id, open.id)
+        XCTAssertEqual(stories.entries.map(\.id), [open.id, other.id])
+        await stories.move(by: 1, api: api, offline: offline, filter: unread, onExpired: { XCTFail() })
+        XCTAssertEqual(stories.selected?.id, other.id)
+        XCTAssertEqual(stories.entries.map(\.id), [other.id])
     }
 
     @MainActor

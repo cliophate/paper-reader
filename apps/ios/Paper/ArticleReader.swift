@@ -331,7 +331,6 @@ struct ArticleReader: View {
                 Button("Next article", systemImage: "chevron.down") { move(by: 1) }
                     .keyboardShortcut(shortcut("j"))
                     .disabled(!stories.hasNext || stories.loading)
-                    .opacity(stories.hasNext ? 1 : 0.4)
             }
             // Keep Previous reachable by touch even at the last article.
             .contentShape(Rectangle())

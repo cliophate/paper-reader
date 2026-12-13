@@ -623,19 +623,24 @@ actor OfflineStore {
     }
 
     func counts(for navigation: NavigationSnapshot) throws -> NavigationSnapshot {
-        let deltas = try database.query("""
-            SELECT feed, sum(read - local_read) FROM local_entries
-            WHERE id IN (SELECT entry FROM edits WHERE read_change = 1)
-              AND read != local_read GROUP BY feed
-            """) { ($0.text(0), Int($0.int(1))) }
-        let byFeed = Dictionary(uniqueKeysWithValues: deltas)
+        let changes = try database.query("""
+            SELECT feed, label_ids, read - local_read FROM local_entries
+            WHERE id IN (SELECT entry FROM edits WHERE read_change = 1) AND read != local_read
+            """) { ($0.text(0), $0.optionalData(1), Int($0.int(2))) }
+        var deltas = UnreadDeltas()
+        let decoder = JSONDecoder()
+        for (feed, data, delta) in changes {
+            let ids = try data.map { try decoder.decode([Int].self, from: $0) } ?? []
+            deltas.add(delta, feed: feed, labels: ids)
+        }
         let starredDelta = try database.query("""
             SELECT coalesce(sum(local_starred - starred), 0) FROM local_entries
             WHERE id IN (SELECT entry FROM edits WHERE read_change = 0)
             """) {
             Int($0.int(0))
         }.first ?? 0
-        return navigation.adjustingCounts(unreadByFeed: byFeed, starredDelta: starredDelta)
+        return navigation.adjustingCounts(unreadByFeed: deltas.feeds, unreadByLabel: deltas.labels,
+                                          starredDelta: starredDelta)
     }
 
     func missingSummaries(limit: Int) throws -> [String] {

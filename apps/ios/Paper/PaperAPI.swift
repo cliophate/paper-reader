@@ -84,6 +84,16 @@ enum Stream: Hashable {
     }
 }
 
+struct UnreadDeltas {
+    private(set) var feeds: [String: Int] = [:]
+    private(set) var labels: [Int: Int] = [:]
+
+    mutating func add(_ delta: Int, feed: String, labels ids: [Int]) {
+        feeds[feed, default: 0] += delta
+        for id in Set(ids) { labels[id, default: 0] += delta }
+    }
+}
+
 struct NavigationSnapshot: Codable, Equatable {
     let unread: Int
     let starred: Int
@@ -92,10 +102,18 @@ struct NavigationSnapshot: Codable, Equatable {
     let savedViews: [SavedView]
     var labels: [SyncLabel]? = nil
 
-    func adjustingCounts(unreadByFeed byFeed: [String: Int], starredDelta: Int = 0) -> Self {
+    func adjustingCounts(unreadByFeed byFeed: [String: Int], unreadByLabel: [Int: Int] = [:],
+                         starredDelta: Int = 0) -> Self {
         func count(_ feed: Feed) -> Feed {
             Feed(id: feed.id, title: feed.title, url: feed.url, unread: max(0, feed.unread + (byFeed[feed.id] ?? 0)),
                  iconUrl: feed.iconUrl)
+        }
+        let adjustedLabels = labels?.map { label in
+            var adjusted = label
+            if let count = label.unreadCount, let delta = unreadByLabel[label.id] {
+                adjusted.unreadCount = max(0, count + delta)
+            }
+            return adjusted
         }
         let feeds = folders.flatMap(\.feeds) + uncategorized
         let total = Set(feeds.map(\.id)).reduce(unread) { $0 + (byFeed[$1] ?? 0) }
@@ -103,7 +121,7 @@ struct NavigationSnapshot: Codable, Equatable {
                                   folders: folders.map { folder in
             let feeds = folder.feeds.map(count)
             return Folder(id: folder.id, title: folder.title, unread: feeds.reduce(0) { $0 + $1.unread }, feeds: feeds)
-        }, uncategorized: uncategorized.map(count), savedViews: savedViews, labels: labels)
+        }, uncategorized: uncategorized.map(count), savedViews: savedViews, labels: adjustedLabels)
     }
 
     var iconsByFeed: [String: String] {

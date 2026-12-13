@@ -52,9 +52,9 @@ struct LibraryScreen: View {
     var body: some View {
         GeometryReader { geometry in
             library(width: geometry.size.width)
-                .onChange(of: geometry.size.height > geometry.size.width, initial: true) {
-                    portrait = geometry.size.height > geometry.size.width
-                    if setInitialColumns { restoreColumns() }
+                .onChange(of: geometry.size.height > geometry.size.width, initial: true) { previous, current in
+                    portrait = current
+                    if previous != current || setInitialColumns { restoreColumns() }
                 }
         }
     }
@@ -83,9 +83,9 @@ struct LibraryScreen: View {
                     storyColumn(filter: filter, standalone: true)
                 }
                 .onAppear {
-                    // Start the reader in Focus when it replaces the full-width list.
+                    // The three-column split still needs its own UIKit restoration when it mounts.
+                    setInitialColumns = false
                     columnVisibility = .detailOnly
-                    setInitialColumns = true
                 }
             } else {
                 splitColumns(visibility: visibility, filter: filter, width: width)
@@ -179,7 +179,6 @@ struct LibraryScreen: View {
                 .background {
                     if width >= 900 {
                         InitialColumnVisibility { splitView in
-                            guard !setInitialColumns else { return }
                             setInitialColumns = true
                             restoreColumns()
                             if columnVisibility == .doubleColumn {
@@ -274,7 +273,7 @@ struct LibraryScreen: View {
         .background(theme.panel.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .task(id: StarRequest(total: readFilter == .starred ? model.navigation?.starred : nil,
-                              online: model.offline.isOnline)) {
+                              version: model.offline.version, online: model.offline.isOnline)) {
             await loadStars()
         }
         .task(id: ViewRequest(filter: readFilter, views: model.navigation?.savedViews, version: model.offline.version,
@@ -290,6 +289,7 @@ struct LibraryScreen: View {
 
     private struct StarRequest: Equatable {
         let total: Int?
+        let version: Int
         let online: Bool
     }
 
