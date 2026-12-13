@@ -46,9 +46,50 @@ final class LibraryFeatureTests: XCTestCase {
         XCTAssertFalse(document.body.contains("Synthetic email"))
 
         let article = try XCTUnwrap(URL(string: "https://paper.example.org/feed/7/field-notes/a/42"))
+        let defaultPort = try XCTUnwrap(URL(string: "HTTPS://paper.example.org:443/a/42"))
+        let alternatePort = try XCTUnwrap(URL(string: "https://paper.example.org:8443/a/42"))
         let external = try XCTUnwrap(URL(string: "https://other.example.org/a/42"))
         XCTAssertEqual(PaperArticleLink(article, server: server), .number(42))
+        XCTAssertEqual(PaperArticleLink(defaultPort, server: server), .number(42))
+        XCTAssertNil(PaperArticleLink(alternatePort, server: server))
         XCTAssertNil(PaperArticleLink(external, server: server))
+    }
+
+    func testHighlightFeedQueryBatchesDistinctURLsWithinLimit() {
+        let first = "https://example.org/one?a=1&b=2"
+        let second = "https://example.org/two"
+        let oversized = "https://example.org/" + String(repeating: "%e9", count: 2_000)
+        let query = PaperAPI.highlightFeedQuery([first, first, oversized, second, #"https://example.org/"bad""#])
+        XCTAssertEqual(query, "url:\"\(first)\" OR url:\"\(second)\"")
+    }
+
+    func testRefreshPrunesBriefingDetailsAndPreventsOldReaderFromSavingThem() async throws {
+        let directory = URL.temporaryDirectory.appending(path: "Paper briefing test \(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let detail = try fixture("briefing-morning", as: BriefingDetail.self)
+        let summaries = try fixture("briefing-list", as: [BriefingSummary].self)
+        try await store.saveBriefingSummaries(summaries)
+        try await store.saveBriefing(detail)
+        let before: BriefingDetail? = try await store.libraryFeature("briefing:synthetic-morning")
+        XCTAssertEqual(before?.summary.id, detail.summary.id)
+        try await store.saveBriefingSummaries(summaries.filter { $0.id != detail.summary.id })
+        let pruned: BriefingDetail? = try await store.libraryFeature("briefing:synthetic-morning")
+        XCTAssertNil(pruned)
+        try await store.saveBriefing(detail)
+        let savedAgain: BriefingDetail? = try await store.libraryFeature("briefing:synthetic-morning")
+        XCTAssertNil(savedAgain)
+    }
+
+    func testHighlightFeedCacheEvictsOldestMetadata() async throws {
+        let directory = URL.temporaryDirectory.appending(path: "Paper highlight feeds test \(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        try await store.saveHighlightFeedTitles(["old": "Old source"])
+        let new = Dictionary(uniqueKeysWithValues: (1...500).map { ("entry-\($0)", "New source") })
+        try await store.saveHighlightFeedTitles(new)
+        let cached = try await store.highlightFeedTitles(for: Array(new.keys) + ["old"], navigation: [:])
+        XCTAssertEqual(cached, new)
     }
 
     func testDecodesBriefingGenerationStatus() throws {

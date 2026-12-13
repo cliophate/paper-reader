@@ -10,6 +10,7 @@ struct LibraryAnnotation: Codable, Equatable, Sendable {
     let title: String
     let author: String
     let publishedAt: String
+    let url: String?
 }
 
 struct LibraryAnnotationPage: Codable, Sendable {
@@ -34,6 +35,7 @@ struct HighlightGroup: Identifiable {
     let id: String
     let title: String
     let date: Date?
+    let url: String?
     let highlights: [Highlight]
 
     static func grouped(_ page: LibraryAnnotationPage, matching query: String = "") -> [Self] {
@@ -54,7 +56,7 @@ struct HighlightGroup: Identifiable {
             }
             guard let newest = highlights.first, let sample = marks[newest.id]?.first else { return nil }
             let date = paperLibraryDate(sample.publishedAt) ?? paperLibraryDate(unique[newest.id]?.createdAt ?? sample.createdAt)
-            return Self(id: entryID, title: sample.title, date: date, highlights: highlights)
+            return Self(id: entryID, title: sample.title, date: date, url: sample.url, highlights: highlights)
         }.sorted { $0.highlights[0].id > $1.highlights[0].id }
     }
 }
@@ -64,6 +66,7 @@ struct HighlightLibrary: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var snapshot: LibraryAnnotationPage?
     @State private var results: LibraryAnnotationPage?
+    @State private var feedTitles: [String: String] = [:]
     @State private var search = ""
     @State private var loading = false
     @State private var issue: String?
@@ -133,7 +136,7 @@ struct HighlightLibrary: View {
                         .listRowBackground(selected == item.id ? theme.selected : theme.panel)
                     }
                 } header: {
-                    HighlightGroupHeader(group: group, model: model, onExpired: onExpired)
+                    HighlightGroupHeader(group: group, feed: feedTitles[group.id])
                 }
             }
 
@@ -151,7 +154,10 @@ struct HighlightLibrary: View {
         .refreshable { await load(term: term) }
         .task(id: Refresh(query: term, active: scenePhase == .active, online: model.offline.isOnline)) {
             guard scenePhase == .active else { return }
-            if snapshot == nil { snapshot = await model.offline.libraryFeature("highlight-library") }
+            if snapshot == nil {
+                snapshot = await model.offline.libraryFeature("highlight-library")
+                if let snapshot { await loadFeedTitles(for: snapshot, searchServer: false) }
+            }
             results = nil
             let query = term
             if !query.isEmpty {
@@ -186,6 +192,7 @@ struct HighlightLibrary: View {
                 if before != nil { results?.append(result) } else { results = result }
             }
             model.offline.reachedServer()
+            await loadFeedTitles(for: result, searchServer: true)
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch {
@@ -195,15 +202,32 @@ struct HighlightLibrary: View {
                 : "Couldn't refresh highlights. Showing saved highlights."
         }
     }
+
+    private func loadFeedTitles(for page: LibraryAnnotationPage, searchServer: Bool) async {
+        let groups = HighlightGroup.grouped(page)
+        let saved = await model.offline.highlightFeedTitles(for: groups.map(\.id), navigation: model.navigation)
+        guard !Task.isCancelled else { return }
+        feedTitles.merge(saved) { _, latest in latest }
+        guard searchServer else { return }
+        let missing = groups.filter { feedTitles[$0.id] == nil }
+        var titles = saved
+        do {
+            let found = try await model.api.highlightFeedTitles(for: missing)
+            try Task.checkCancellation()
+            feedTitles.merge(found) { _, latest in latest }
+            titles.merge(found) { _, latest in latest }
+        } catch PaperError.expiredSignIn {
+            if !Task.isCancelled { onExpired() }
+            return
+        } catch {}
+        if !Task.isCancelled { await model.offline.saveHighlightFeedTitles(titles) }
+    }
 }
 
 private struct HighlightGroupHeader: View {
     @Environment(\.paperTheme) private var theme
-    @State private var feed: String?
-
     let group: HighlightGroup
-    let model: LibraryModel
-    let onExpired: @MainActor () -> Void
+    let feed: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -222,21 +246,5 @@ private struct HighlightGroupHeader: View {
         .textCase(nil)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
-        .task(id: model.offline.isOnline) {
-            if let summary = await model.offline.libraryEntry(group.id) {
-                feed = summary.feedTitle
-            } else if let cached: String = await model.offline.libraryFeature("highlight-feed:\(group.id)") {
-                feed = cached
-            } else if model.offline.isOnline {
-                do {
-                    let article = try await model.api.article(group.id)
-                    try Task.checkCancellation()
-                    feed = article.summary.feedTitle
-                    await model.offline.saveLibraryFeature(article.summary.feedTitle, as: "highlight-feed:\(group.id)")
-                } catch PaperError.expiredSignIn {
-                    if !Task.isCancelled { onExpired() }
-                } catch {}
-            }
-        }
     }
 }

@@ -201,12 +201,16 @@ struct ReaderWebView: UIViewRepresentable {
         private var navigation: WKNavigation?
 
         func render(_ html: String, style: ReaderTemplate.Style, in view: WKWebView) {
-            if documentURL != nil, cover == nil, let snapshot = view.snapshotView(afterScreenUpdates: false) {
-                snapshot.frame = view.bounds
-                snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                snapshot.accessibilityElementsHidden = true
-                view.addSubview(snapshot)
-                cover = snapshot
+            if cover == nil {
+                let snapshot = documentURL != nil ? view.snapshotView(afterScreenUpdates: false) : nil
+                if let placeholder = snapshot ?? (pendingPassage != nil ? UIView() : nil) {
+                    placeholder.backgroundColor = view.backgroundColor
+                    placeholder.frame = view.bounds
+                    placeholder.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                    placeholder.accessibilityElementsHidden = true
+                    view.addSubview(placeholder)
+                    cover = placeholder
+                }
             }
             readyFallback?.cancel()
             finished = false
@@ -259,6 +263,10 @@ struct ReaderWebView: UIViewRepresentable {
             updateStyle(in: view)
             if requestedArticle != nil, !updateBody(in: view) { paintHighlights(in: view) }
             updateFooter(in: view)
+            if pendingPassage == nil { uncover() }
+        }
+
+        private func uncover() {
             guard let snapshot = cover else { return }
             cover = nil
             if reduceMotion {
@@ -278,6 +286,7 @@ struct ReaderWebView: UIViewRepresentable {
             renderedArticle = article
             let request = UUID()
             bodyUpdate = request
+            paintID = UUID()
             tappedHighlight = nil
             highlightMenu?.dismissMenu()
             view.callAsyncJavaScript(
@@ -318,9 +327,12 @@ struct ReaderWebView: UIViewRepresentable {
         }
 
         func paintHighlights(in view: WKWebView) {
-            guard finished, let url = documentURL,
-                  let data = try? JSONEncoder().encode(highlights),
-                  let items = String(data: data, encoding: .utf8) else { return }
+            guard finished, let url = documentURL else { return }
+            guard let data = try? JSONEncoder().encode(highlights) else {
+                uncover()
+                return
+            }
+            let items = String(decoding: data, as: UTF8.self)
             let request = UUID()
             paintID = request
             let passage = pendingPassage.flatMap { try? JSONEncoder().encode($0) }
@@ -338,6 +350,7 @@ struct ReaderWebView: UIViewRepresentable {
                     self.highlightError?("Paper couldn't display highlights in this article.")
                 }
                 if case let .success(value as Bool) = result, value { self.pendingPassage = nil }
+                if !passage.isEmpty { self.uncover() }
                 #if DEBUG && targetEnvironment(simulator)
                 if let view { self.readTestState(in: view, url: url) }
                 #endif

@@ -642,11 +642,56 @@ actor OfflineStore {
         return article
     }
 
-    func libraryEntry(_ id: String) throws -> Entry? {
-        try database.query("""
-            SELECT summary, local_read, local_starred, link FROM local_entries
-            WHERE id = ? AND summary IS NOT NULL
-            """, [.text(id)], map: decodeEntry).first
+    func highlightFeedTitles(for ids: [String], navigation: [String: String]) throws -> [String: String] {
+        var titles: [String: String] = [:]
+        for start in stride(from: 0, to: ids.count, by: 250) {
+            let batch = ids[start..<min(start + 250, ids.count)].map(OfflineDatabase.Value.text)
+            let values = Array(repeating: "(?)", count: batch.count).joined(separator: ", ")
+            let rows = try database.query("""
+                WITH wanted(id) AS (VALUES \(values))
+                SELECT wanted.id, coalesce(entry.feed, ''), entry.summary, cache.value FROM wanted
+                LEFT JOIN entries entry ON entry.id = wanted.id
+                LEFT JOIN settings cache ON cache.key = 'feature:highlight-feed:' || wanted.id
+                """, batch) { row in
+                let id = row.text(0)
+                let title = navigation[row.text(1)]
+                    ?? row.optionalData(2).flatMap { try? JSONDecoder().decode(Entry.self, from: $0).feedTitle }
+                    ?? row.optionalData(3).flatMap { try? JSONDecoder().decode(String.self, from: $0) }
+                return (id, title)
+            }
+            for (id, title) in rows { titles[id] = title }
+        }
+        return titles
+    }
+
+    func saveHighlightFeedTitles(_ titles: [String: String]) throws {
+        try Task.checkCancellation()
+        try database.transaction {
+            for (id, title) in titles { try set("feature:highlight-feed:\(id)", title) }
+            try database.run("""
+                DELETE FROM settings WHERE rowid IN (
+                    SELECT rowid FROM settings WHERE key GLOB 'feature:highlight-feed:*'
+                    ORDER BY rowid DESC LIMIT -1 OFFSET 500
+                )
+                """)
+        }
+    }
+
+    func saveBriefingSummaries(_ summaries: [BriefingSummary]) throws {
+        try Task.checkCancellation()
+        let keys = summaries.map { OfflineDatabase.Value.text("feature:briefing:\($0.id)") }
+        let keep = keys.isEmpty ? "" : " AND key NOT IN (\(Self.placeholders(keys.count)))"
+        try database.transaction {
+            try set("feature:briefing-library", summaries)
+            try database.run("DELETE FROM settings WHERE key GLOB 'feature:briefing:*'\(keep)", keys)
+        }
+    }
+
+    func saveBriefing(_ detail: BriefingDetail) throws {
+        try Task.checkCancellation()
+        let summaries: [BriefingSummary]? = try setting("feature:briefing-library")
+        guard summaries?.contains(where: { $0.id == detail.summary.id }) == true else { return }
+        try set("feature:briefing:\(detail.summary.id)", detail)
     }
 
     func libraryFeature<Value: Codable & Sendable>(_ key: String) throws -> Value? {

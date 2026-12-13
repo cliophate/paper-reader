@@ -13,6 +13,32 @@ extension PaperAPI {
         return page
     }
 
+    func highlightFeedTitles(for groups: [HighlightGroup]) async throws -> [String: String] {
+        let query = Self.highlightFeedQuery(groups.compactMap(\.url))
+        guard !query.isEmpty else { return [:] }
+        let page = try await entries(in: .all, matching: query, limit: 150)
+        let ids = Set(groups.map(\.id))
+        return Dictionary(page.items.filter { ids.contains($0.id) && !$0.feedTitle.isEmpty }
+            .map { ($0.id, $0.feedTitle) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func highlightFeedQuery(_ urls: [String]) -> String {
+        var terms: [String] = []
+        var seen = Set<String>()
+        var bytes = 0
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        for url in urls where seen.insert(url).inserted {
+            guard !url.isEmpty, !url.contains("\""), !url.contains(where: \.isWhitespace) else { continue }
+            let term = "url:\"\(url)\""
+            guard let encoded = term.addingPercentEncoding(withAllowedCharacters: unreserved) else { continue }
+            let size = encoded.utf8.count + 8 // Includes the separator between terms.
+            guard bytes + size <= 4_096 else { continue }
+            terms.append(term)
+            bytes += size
+        }
+        return terms.joined(separator: " OR ")
+    }
+
     func briefings() async throws -> [BriefingSummary] {
         let (data, _) = try await request("/api/briefings")
         return try decode(data)
@@ -76,8 +102,10 @@ enum PaperArticleLink: Hashable {
 
     init?(_ url: URL, server: PaperServer) {
         guard let link = url.readerLink,
-              link.scheme == server.url.scheme, link.host?.lowercased() == server.url.host?.lowercased(),
-              (link.port ?? 443) == (server.url.port ?? 443) else { return nil }
+              let scheme = link.scheme?.lowercased(), scheme == server.url.scheme?.lowercased(),
+              link.host?.lowercased() == server.url.host?.lowercased() else { return nil }
+        let defaultPort = scheme == "http" ? 80 : 443
+        guard (link.port ?? defaultPort) == (server.url.port ?? defaultPort) else { return nil }
         if link.path == "/",
            let id = URLComponents(url: link, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "entry" })?.value, !id.isEmpty {

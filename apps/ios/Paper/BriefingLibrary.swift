@@ -5,10 +5,13 @@ final class BriefingLibraryModel {
     private(set) var summaries: [BriefingSummary]?
     private(set) var issue: String?
     private var request = UUID()
+    private var updatesDuringRefresh: [String: BriefingSummary]?
 
     func refresh(model: LibraryModel, onExpired: @MainActor () -> Void) async {
         let current = UUID()
         request = current
+        updatesDuringRefresh = [:]
+        defer { if request == current { updatesDuringRefresh = nil } }
         if summaries == nil {
             let cached: [BriefingSummary]? = await model.offline.libraryFeature("briefing-library")
             guard !Task.isCancelled, request == current else { return }
@@ -16,12 +19,13 @@ final class BriefingLibraryModel {
         }
         do {
             guard model.offline.canRequestServer else { throw PaperError.unreachable }
-            let items = BriefingSummary.newestFirst(try await model.api.briefings())
+            let response = try await model.api.briefings()
             try Task.checkCancellation()
             guard request == current else { return }
+            let items = BriefingSummary.newestFirst(response.map { updatesDuringRefresh?[$0.id] ?? $0 })
             summaries = items
             issue = nil
-            await model.offline.saveLibraryFeature(items, as: "briefing-library")
+            await model.offline.saveBriefingSummaries(items)
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch {
@@ -32,11 +36,11 @@ final class BriefingLibraryModel {
     }
 
     func update(_ summary: BriefingSummary, offline: OfflineLibrary) async {
+        updatesDuringRefresh?[summary.id] = summary
         guard let summaries, summaries.contains(where: { $0.id == summary.id && $0 != summary }) else { return }
-        request = UUID()
         let items = summaries.map { $0.id == summary.id ? summary : $0 }
         self.summaries = items
-        await offline.saveLibraryFeature(items, as: "briefing-library")
+        await offline.saveBriefingSummaries(items)
     }
 }
 
@@ -47,6 +51,7 @@ struct BriefingLibrary: View {
     @State private var starting = false
     @State private var job: BriefingJob?
     @State private var generationIssue: String?
+    @State private var pollingPaused = false
     @State private var checkJob = 0
 
     let model: LibraryModel
@@ -63,12 +68,18 @@ struct BriefingLibrary: View {
             if let issue = library.issue {
                 status(issue)
             }
-            if starting || running {
+            if starting || (running && !pollingPaused) {
                 ProgressView(job?.kind.map { "Generating \($0.rawValue) briefing" } ?? "Starting briefing")
                     .listRowBackground(theme.panel)
             }
             if let generationIssue {
                 status(generationIssue)
+                if pollingPaused {
+                    Button("Retry") { checkJob += 1 }
+                        .disabled(!model.offline.canRequestServer)
+                        .accessibilityHint("Checks briefing generation again")
+                        .listRowBackground(theme.panel)
+                }
             } else if job?.status == .failed {
                 status(job?.error ?? "Couldn't generate the briefing.")
             }
@@ -104,8 +115,8 @@ struct BriefingLibrary: View {
         .task(id: scenePhase == .active ? online : nil) {
             if scenePhase == .active { await library.refresh(model: model, onExpired: onExpired) }
         }
-        .task(id: scenePhase == .active && online ? checkJob : nil) {
-            if scenePhase == .active, online { await trackGeneration() }
+        .task(id: scenePhase == .active && model.offline.canRequestServer ? checkJob : nil) {
+            if scenePhase == .active, model.offline.canRequestServer { await trackGeneration() }
         }
     }
 
@@ -160,41 +171,62 @@ struct BriefingLibrary: View {
             onExpired()
         } catch PaperError.server(409, _) {
             checkJob += 1
+        } catch PaperError.unreachable {
+            model.offline.disconnected()
+            generationIssue = PaperError.unreachable.localizedDescription
+            checkJob += 1
         } catch {
             generationIssue = error.localizedDescription
         }
     }
 
     private func trackGeneration() async {
-        do {
-            canGenerate = try await model.api.canGenerateBriefings()
-        } catch PaperError.expiredSignIn {
-            if !Task.isCancelled { onExpired() }
-            return
-        } catch {
-            return
-        }
-        guard !Task.isCancelled, canGenerate else { return }
-        repeat {
+        pollingPaused = false
+        var checkedConfiguration = false
+        var failures = 0
+        var delay = 2
+        while !Task.isCancelled {
             do {
+                if !checkedConfiguration {
+                    let configured = try await model.api.canGenerateBriefings()
+                    try Task.checkCancellation()
+                    model.offline.reachedServer()
+                    canGenerate = configured
+                    checkedConfiguration = true
+                    guard configured else {
+                        job = nil
+                        generationIssue = nil
+                        return
+                    }
+                }
                 let latest = try await model.api.briefingGeneration()
                 try Task.checkCancellation()
+                model.offline.reachedServer()
                 let previous = job
                 job = latest
                 generationIssue = nil
+                failures = 0
+                delay = 2
                 if latest.status == .completed, previous?.status == .running || previous?.jobId != latest.jobId {
                     await library.refresh(model: model, onExpired: onExpired)
                 }
+                guard latest.status == .running else { return }
             } catch PaperError.expiredSignIn {
                 if !Task.isCancelled { onExpired() }
                 return
             } catch {
                 guard !Task.isCancelled else { return }
+                if case PaperError.unreachable = error { model.offline.disconnected() }
                 generationIssue = "Couldn't check briefing generation."
+                failures += 1
+                if failures >= 6 {
+                    pollingPaused = true
+                    return
+                }
             }
-            guard running else { return }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-        } while !Task.isCancelled
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            if failures > 0 { delay = min(delay * 2, 30) }
+        }
     }
 }
 
@@ -313,8 +345,7 @@ struct BriefingReader: View {
             try Task.checkCancellation()
             guard request == current, !markingRead else { return }
             detail = loaded
-            await model.offline.saveLibraryFeature(loaded, as: cacheKey)
-            await library.update(loaded.summary, offline: model.offline)
+            await model.offline.saveBriefing(loaded)
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch {
@@ -332,8 +363,8 @@ struct BriefingReader: View {
             let marked = try await model.api.markBriefingRead(summary.id)
             detail = marked
             issue = nil
-            await model.offline.saveLibraryFeature(marked, as: cacheKey)
             await library.update(marked.summary, offline: model.offline)
+            await model.offline.saveBriefing(marked)
             await onUpdate()
         } catch PaperError.expiredSignIn {
             onExpired()

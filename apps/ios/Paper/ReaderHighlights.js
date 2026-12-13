@@ -55,6 +55,7 @@
             paperAppearance.releaseRestoration();
             const rect = range.getBoundingClientRect();
             scrollBy({ top: rect.top - innerHeight / 4, behavior: "instant" });
+            await new Promise(resolve => requestAnimationFrame(resolve));
             return true;
         },
         takeSelection() {

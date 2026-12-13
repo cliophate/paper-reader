@@ -173,7 +173,26 @@ final class OfflineLibrary {
 
     func article(_ id: String) async throws -> Article? { try await store.article(id) }
 
-    func libraryEntry(_ id: String) async -> Entry? { try? await store.libraryEntry(id) }
+    func highlightFeedTitles(for ids: [String], navigation: NavigationSnapshot?) async -> [String: String] {
+        let feeds = (navigation?.folders.flatMap(\.feeds) ?? []) + (navigation?.uncategorized ?? [])
+        let names = Dictionary(feeds.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        return (try? await store.highlightFeedTitles(for: ids, navigation: names)) ?? [:]
+    }
+
+    func saveHighlightFeedTitles(_ titles: [String: String]) async {
+        guard !paused, !cleared else { return }
+        try? await store.saveHighlightFeedTitles(titles)
+    }
+
+    func saveBriefingSummaries(_ summaries: [BriefingSummary]) async {
+        guard !paused, !cleared else { return }
+        try? await store.saveBriefingSummaries(summaries)
+    }
+
+    func saveBriefing(_ detail: BriefingDetail) async {
+        guard !paused, !cleared else { return }
+        try? await store.saveBriefing(detail)
+    }
 
     func libraryFeature<Value: Codable & Sendable>(_ key: String) async -> Value? {
         try? await store.libraryFeature(key)
