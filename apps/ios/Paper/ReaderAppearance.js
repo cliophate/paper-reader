@@ -55,6 +55,7 @@
     }
 
     globalThis.paperAppearance = {
+        releaseRestoration: release,
         async replaceBody(html, source, metadata) {
             await initialLayout;
             release();

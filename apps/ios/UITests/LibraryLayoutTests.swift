@@ -118,7 +118,54 @@ final class LibraryLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func launchLibrary(landscape: Bool = false, connect: Bool = false, harborRead: Bool = false) throws -> XCUIApplication {
+    func testPortraitBlackHighlightsLibrary() async throws {
+        let app = try launchLibrary(features: true)
+        openFeature("highlights", in: app)
+        let highlight = app.buttons["library-highlight-88"]
+        XCTAssertTrue(highlight.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        XCTAssertTrue(highlight.label.contains("Check the original ferry route."))
+        attachScreenshot(in: app, name: "iPad mini Portrait Black Highlights library")
+
+        highlight.tap()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+        let state = try await waitForReader(in: app, size: "19px", font: "Literata Variable", highlights: 2, scrolled: true)
+        XCTAssertGreaterThan(Int(state[8]) ?? 0, 5, "Expected the reader to jump to the last section")
+    }
+
+    @MainActor
+    func testLandscapeLightBriefing() throws {
+        let app = try launchLibrary(landscape: true, features: true)
+        openFeature("briefings", in: app)
+        let briefing = app.buttons["library-briefing-synthetic-morning"]
+        XCTAssertTrue(briefing.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        XCTAssertTrue(briefing.label.contains("1 unread"))
+        briefing.tap()
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(web.staticTexts["Your morning briefing"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(web.staticTexts["The survey crew released a new chart of the harbor."].exists)
+        attachScreenshot(in: app, name: "iPad mini Landscape Light Briefing")
+
+        let source = web.links["Making a map of the harbor"]
+        XCTAssertTrue(source.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
+        source.tap()
+        XCTAssertTrue(web.staticTexts["A map of the harbor"].waitForExistence(timeout: 20), app.debugDescription)
+    }
+
+    @MainActor
+    private func openFeature(_ name: String, in app: XCUIApplication) {
+        let row = app.buttons["sidebar-\(name)"]
+        if !row.isHittable {
+            let toggle = app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Show Sidebar")).firstMatch
+            XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
+            toggle.tap()
+        }
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
+        row.tap()
+    }
+
+    @MainActor
+    private func launchLibrary(landscape: Bool = false, connect: Bool = false, harborRead: Bool = false,
+                               features: Bool = false) throws -> XCUIApplication {
         continueAfterFailure = false
         var entries = try fixture("entries")
         // The filter test returns to a previously read story after switching streams.
@@ -175,6 +222,13 @@ final class LibraryLayoutTests: XCTestCase {
                 .replacingOccurrences(of: "Tide tables for the harbor", with: title)
                 .replacingOccurrences(of: #""read": true"#, with: #""read": false"#)
             fixtures["/api/annotations:synthetic-entry-\(id)"] = #"{"items":[],"parents":{},"next":null}"#
+        }
+        if features {
+            let highlights = try fixture("highlight-library")
+            fixtures["/api/annotations"] = highlights
+            fixtures["/api/annotations:synthetic-entry-12"] = highlights
+            fixtures["/api/briefings"] = try fixture("briefing-list")
+            fixtures["/api/briefings/synthetic-morning"] = try fixture("briefing-morning")
         }
         let fixtureJSON = String(decoding: try JSONEncoder().encode(fixtures), as: UTF8.self)
         let run = UUID().uuidString

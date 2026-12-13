@@ -642,6 +642,22 @@ actor OfflineStore {
         return article
     }
 
+    func libraryEntry(_ id: String) throws -> Entry? {
+        try database.query("""
+            SELECT summary, local_read, local_starred, link FROM local_entries
+            WHERE id = ? AND summary IS NOT NULL
+            """, [.text(id)], map: decodeEntry).first
+    }
+
+    func libraryFeature<Value: Codable & Sendable>(_ key: String) throws -> Value? {
+        try setting("feature:\(key)")
+    }
+
+    func saveLibraryFeature<Value: Codable & Sendable>(_ value: Value, as key: String) throws {
+        try Task.checkCancellation()
+        try set("feature:\(key)", value)
+    }
+
     func hydrate(_ articles: [Article], requested: ArraySlice<String>, feedIDs: Set<String>) throws {
         let found = Set(articles.map(\.summary.id))
         let missing = requested.filter { !found.contains($0) }.map(OfflineDatabase.Value.text)

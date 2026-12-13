@@ -81,6 +81,8 @@ struct ArticleReader: View {
     let toggleFocus: () -> Void
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
+    var initialArticle: Article? = nil
+    var passage: PassageAnchor? = nil
 
     private var neighbors: ReaderNeighbors {
         ReaderNeighbors(current: entry.id, previous: stories.neighbor(-1)?.id, next: stories.neighbor(1)?.id)
@@ -134,7 +136,8 @@ struct ArticleReader: View {
                         guard stories.selection == article.summary.id else { return }
                         self.article = nil
                         issue = "Paper could not display this article."
-                    }
+                    },
+                    passage: passage
                 )
                 .allowsHitTesting(article.summary.id == entry.id)
                 .overlay(alignment: .bottom) {
@@ -291,6 +294,7 @@ struct ArticleReader: View {
         .task(id: Load(id: entry.id, retry: retry)) {
             issue = nil
             do {
+                if article == nil, let initialArticle { buffer.replace(initialArticle) }
                 var loaded = try await buffer.load(entry.id, api: api, offline: offline)
                 try Task.checkCancellation()
                 // Older downloads predate the kind field. Use the live list when available.
@@ -298,6 +302,7 @@ struct ArticleReader: View {
                 let saved = await offline.readingPosition(entry, article: loaded.summary)
                 try Task.checkCancellation()
                 position = saved
+                if passage?.body == .feed { showingFeed = loaded.feedBody != nil }
                 article = loaded
                 if stories.selected?.id == entry.id, stories.selected?.read == false {
                     change(.read, automatic: true)
@@ -321,7 +326,7 @@ struct ArticleReader: View {
     }
 
     private var automaticTarget: AutomaticTarget? {
-        guard fullTextAvailable, article?.fullText == false, offline.isOnline, settings.loaded,
+        guard passage == nil, fullTextAvailable, article?.fullText == false, offline.isOnline, settings.loaded,
               scenePhase == .active else { return nil }
         let mode = settings.fullTextMode(for: entry.feedId)
         return mode == .never ? nil : AutomaticTarget(id: entry.id, mode: mode)
@@ -587,7 +592,7 @@ struct ActivitySheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-private struct SafariSheet: UIViewControllerRepresentable {
+struct SafariSheet: UIViewControllerRepresentable {
     let url: URL
 
     func makeUIViewController(context: Context) -> SFSafariViewController {

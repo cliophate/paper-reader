@@ -1,0 +1,66 @@
+import Foundation
+import XCTest
+@testable import Paper
+
+final class LibraryFeatureTests: XCTestCase {
+    func testGroupsHighlightsWithNotesAndOrdersByNewestPassage() throws {
+        let response = try fixture("highlight-library", as: LibraryAnnotationPage.self)
+        XCTAssertNil(response.next)
+        let groups = HighlightGroup.grouped(response)
+        XCTAssertEqual(groups.map(\.id), ["synthetic-entry-12", "synthetic-entry-11"])
+        XCTAssertEqual(groups[0].highlights.map(\.id), [88, 42])
+        XCTAssertEqual(groups[0].highlights[0].notes.map(\.note), ["Check the original ferry route."])
+        XCTAssertFalse(groups[0].highlights.contains { $0.id == 89 })
+        XCTAssertEqual(HighlightGroup.grouped(response, matching: "FERRY ROUTE")[0].highlights.map(\.id), [88])
+    }
+
+    func testSearchResultResolvesParentPassageAcrossPages() throws {
+        let response = try fixture("highlight-search", as: LibraryAnnotationPage.self)
+        let groups = HighlightGroup.grouped(response)
+        XCTAssertEqual(groups.first?.highlights.first?.id, 88)
+        XCTAssertEqual(groups.first?.highlights.first?.anchor.quote.exact, "Past surveys will stay in the harbor office.")
+
+        let saved = try JSONEncoder().encode(response)
+        let decoded = try JSONDecoder().decode(LibraryAnnotationPage.self, from: saved)
+        XCTAssertEqual(decoded.parents, response.parents)
+    }
+
+    func testSortsBriefingsAndDecodesReadState() throws {
+        let items = try fixture("briefing-list", as: [BriefingSummary].self)
+        let sorted = BriefingSummary.newestFirst(items)
+        XCTAssertEqual(sorted.map(\.id), ["synthetic-evening", "synthetic-morning"])
+        XCTAssertEqual(sorted.map(\.isRead), [true, false])
+        XCTAssertEqual(sorted[1].headline, "The harbor survey")
+        XCTAssertEqual(sorted[1].readStatus, "1 unread")
+    }
+
+    @MainActor
+    func testBriefingUsesStructuredContentAndPaperSourceLinks() throws {
+        let original = try fixture("briefing-morning", as: BriefingDetail.self)
+        let detail = try JSONDecoder().decode(BriefingDetail.self, from: JSONEncoder().encode(original))
+        let server = try PaperServer("https://paper.example.org")
+        let document = detail.document(server: server)
+        XCTAssertEqual(document.title, "Your morning briefing")
+        XCTAssertTrue(document.body.contains("<h2>A new chart for the harbor</h2>"))
+        XCTAssertTrue(document.body.contains("href=\"https://paper.example.org/?entry=synthetic-entry-12\""))
+        XCTAssertFalse(document.body.contains("Synthetic email"))
+
+        let article = try XCTUnwrap(URL(string: "https://paper.example.org/feed/7/field-notes/a/42"))
+        let external = try XCTUnwrap(URL(string: "https://other.example.org/a/42"))
+        XCTAssertEqual(PaperArticleLink(article, server: server), .number(42))
+        XCTAssertNil(PaperArticleLink(external, server: server))
+    }
+
+    func testDecodesBriefingGenerationStatus() throws {
+        let data = Data(#"{"status":"completed","kind":"morning","startedAt":"2026-09-11T06:00:00.000Z","jobId":"synthetic-job","finishedAt":"2026-09-11T06:10:00.000Z","briefingId":"synthetic-morning"}"#.utf8)
+        let job = try JSONDecoder().decode(BriefingJob.self, from: data)
+        XCTAssertEqual(job.status, .completed)
+        XCTAssertEqual(job.kind, .morning)
+        XCTAssertEqual(job.briefingId, "synthetic-morning")
+    }
+
+    private func fixture<Value: Decodable>(_ name: String, as type: Value.Type) throws -> Value {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json"))
+        return try JSONDecoder().decode(type, from: Data(contentsOf: url))
+    }
+}

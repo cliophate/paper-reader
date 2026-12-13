@@ -1,0 +1,109 @@
+{
+  "items": [
+    {
+      "id": 90,
+      "entryId": "synthetic-entry-12",
+      "parentId": 88,
+      "anchor": null,
+      "note": "Check the original ferry route.",
+      "revision": 1,
+      "createdAt": "2026-09-11T12:00:00.000Z",
+      "title": "Making a map of the harbor",
+      "author": "Alex Example",
+      "url": "https://notes.example.org/harbor",
+      "publishedAt": "2026-09-10T12:00:00.000Z",
+      "linkNumber": 12
+    },
+    {
+      "id": 89,
+      "entryId": "synthetic-entry-12",
+      "parentId": null,
+      "anchor": null,
+      "note": "Standalone note.",
+      "revision": 1,
+      "createdAt": "2026-09-11T12:00:00.000Z",
+      "title": "Making a map of the harbor",
+      "author": "Alex Example",
+      "url": "https://notes.example.org/harbor",
+      "publishedAt": "2026-09-10T12:00:00.000Z",
+      "linkNumber": 12
+    },
+    {
+      "id": 88,
+      "entryId": "synthetic-entry-12",
+      "parentId": null,
+      "anchor": {
+        "body": "feed",
+        "quote": {
+          "exact": "Past surveys will stay in the harbor office.",
+          "prefix": "er storms and check whether sand has shifted near the entrance.\n",
+          "suffix": " Their outlines show how the shore has changed since the old fer"
+        },
+        "position": {
+          "start": 1849,
+          "end": 1893
+        }
+      },
+      "note": "",
+      "revision": 1,
+      "createdAt": "2026-09-11T12:00:00.000Z",
+      "title": "Making a map of the harbor",
+      "author": "Alex Example",
+      "url": "https://notes.example.org/harbor",
+      "publishedAt": "2026-09-10T12:00:00.000Z",
+      "linkNumber": 12
+    },
+    {
+      "id": 87,
+      "entryId": "synthetic-entry-11",
+      "parentId": null,
+      "anchor": {
+        "body": "feed",
+        "quote": {
+          "exact": "The new tide tables",
+          "prefix": "",
+          "suffix": " show when"
+        },
+        "position": {
+          "start": 0,
+          "end": 19
+        }
+      },
+      "note": "",
+      "revision": 1,
+      "createdAt": "2026-09-11T12:00:00.000Z",
+      "title": "Tide tables for the harbor",
+      "author": "Alex Example",
+      "url": "https://notes.example.org/harbor",
+      "publishedAt": "2026-09-10T12:00:00.000Z",
+      "linkNumber": 11
+    },
+    {
+      "id": 42,
+      "entryId": "synthetic-entry-12",
+      "parentId": null,
+      "anchor": {
+        "body": "feed",
+        "position": {
+          "start": 87,
+          "end": 114
+        },
+        "quote": {
+          "exact": "puts both on the same chart",
+          "prefix": "nels. The new map pairs depth soundings with public records and ",
+          "suffix": ".\nReading the chart\nWalk the west pier at low tide to see the ol"
+        }
+      },
+      "note": "",
+      "revision": 1,
+      "createdAt": "2026-09-11T12:00:00.000Z",
+      "title": "Making a map of the harbor",
+      "author": "Alex Example",
+      "url": "https://notes.example.org/harbor",
+      "publishedAt": "2026-09-10T12:00:00.000Z",
+      "linkNumber": 12
+    }
+  ],
+  "parents": {},
+  "next": null
+}

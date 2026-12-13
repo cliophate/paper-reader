@@ -46,6 +46,17 @@
     }, true);
 
     globalThis.paperHighlights = {
+        async reveal(anchor) {
+            await document.fonts.ready;
+            const projection = passageText(root);
+            const position = locatePassage(passageIndex(projection.text), root.dataset.passageBody, anchor);
+            const range = position && projection.range(position);
+            if (!range) return false;
+            paperAppearance.releaseRestoration();
+            const rect = range.getBoundingClientRect();
+            scrollBy({ top: rect.top - innerHeight / 4, behavior: "instant" });
+            return true;
+        },
         takeSelection() {
             const anchor = selectionAnchor();
             if (anchor && anchor.quote.exact.length <= 32000) getSelection().removeAllRanges();

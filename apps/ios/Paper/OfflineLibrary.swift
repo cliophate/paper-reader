@@ -173,6 +173,17 @@ final class OfflineLibrary {
 
     func article(_ id: String) async throws -> Article? { try await store.article(id) }
 
+    func libraryEntry(_ id: String) async -> Entry? { try? await store.libraryEntry(id) }
+
+    func libraryFeature<Value: Codable & Sendable>(_ key: String) async -> Value? {
+        try? await store.libraryFeature(key)
+    }
+
+    func saveLibraryFeature<Value: Codable & Sendable>(_ value: Value, as key: String) async {
+        guard !paused, !cleared else { return }
+        try? await store.saveLibraryFeature(value, as: key)
+    }
+
     func readingPosition(_ entry: Entry, article: Entry) async -> Double {
         (try? await store.readingPosition(entry, article: article)) ?? entry.readingPosition ?? article.readingPosition ?? 0
     }

@@ -1,0 +1,242 @@
+import SwiftUI
+
+struct LibraryAnnotation: Codable, Equatable, Sendable {
+    let id: Int
+    let entryId: String
+    let parentId: Int?
+    let anchor: PassageAnchor?
+    let note: String
+    let createdAt: String
+    let title: String
+    let author: String
+    let publishedAt: String
+}
+
+struct LibraryAnnotationPage: Codable, Sendable {
+    var items: [LibraryAnnotation]
+    var parents: [Int: PassageAnchor]
+    var next: Int?
+
+    mutating func append(_ page: Self) {
+        items.append(contentsOf: page.items)
+        parents.merge(page.parents) { _, latest in latest }
+        next = page.next
+    }
+}
+
+struct HighlightGroup: Identifiable {
+    struct Highlight: Identifiable {
+        let id: Int
+        let anchor: PassageAnchor
+        let notes: [LibraryAnnotation]
+    }
+
+    let id: String
+    let title: String
+    let date: Date?
+    let highlights: [Highlight]
+
+    static func grouped(_ page: LibraryAnnotationPage, matching query: String = "") -> [Self] {
+        let term = String(query.prefix(200)).lowercased()
+        let unique = Dictionary(page.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let rows = unique.values.filter { $0.anchor != nil || $0.parentId != nil }
+        return Dictionary(grouping: rows, by: \.entryId).compactMap { entryID, articleRows -> Self? in
+            let marks = Dictionary(grouping: articleRows) { $0.parentId ?? $0.id }
+            let highlights = marks.keys.sorted(by: >).compactMap { id -> Highlight? in
+                guard let items = marks[id], let sample = items.first,
+                      let anchor = unique[id]?.anchor ?? page.parents[id] else { return nil }
+                let notes = items.filter { $0.parentId != nil }.sorted { $0.id > $1.id }
+                let fields = [sample.title, sample.author, anchor.quote.exact]
+                let match = term.isEmpty || fields.contains { $0.lowercased().contains(term) }
+                let visibleNotes = match ? notes : notes.filter { $0.note.lowercased().contains(term) }
+                guard match || !visibleNotes.isEmpty else { return nil }
+                return Highlight(id: id, anchor: anchor, notes: visibleNotes)
+            }
+            guard let newest = highlights.first, let sample = marks[newest.id]?.first else { return nil }
+            let date = paperLibraryDate(sample.publishedAt) ?? paperLibraryDate(unique[newest.id]?.createdAt ?? sample.createdAt)
+            return Self(id: entryID, title: sample.title, date: date, highlights: highlights)
+        }.sorted { $0.highlights[0].id > $1.highlights[0].id }
+    }
+}
+
+struct HighlightLibrary: View {
+    @Environment(\.paperTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var snapshot: LibraryAnnotationPage?
+    @State private var results: LibraryAnnotationPage?
+    @State private var search = ""
+    @State private var loading = false
+    @State private var issue: String?
+    @State private var request = UUID()
+
+    let model: LibraryModel
+    let selected: Int?
+    let open: (String, Int, PassageAnchor) -> Void
+    let onExpired: @MainActor () -> Void
+
+    private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var page: LibraryAnnotationPage? { term.isEmpty ? snapshot : results }
+    private var groups: [HighlightGroup] {
+        if let page { return HighlightGroup.grouped(page) }
+        return snapshot.map { HighlightGroup.grouped($0, matching: term) } ?? []
+    }
+
+    var body: some View {
+        List {
+            if let issue {
+                Text(issue).font(.inter(13, relativeTo: .footnote))
+                    .foregroundStyle(theme.muted)
+                    .listRowBackground(theme.panel)
+            }
+
+            if groups.isEmpty {
+                if loading || (snapshot == nil && issue == nil) {
+                    ProgressView("Loading highlights")
+                        .listRowBackground(theme.bg)
+                } else {
+                    ContentUnavailableView {
+                        Label(term.isEmpty ? "No highlights" : "No matches", systemImage: "highlighter")
+                    } description: {
+                        if term.isEmpty, snapshot != nil, issue == nil {
+                            Text("Select article text and tap Highlight. You can also select text with Apple Pencil.")
+                        }
+                    }
+                    .listRowBackground(theme.bg)
+                }
+            }
+
+            ForEach(groups) { group in
+                Section {
+                    ForEach(group.highlights) { item in
+                        Button {
+                            open(group.id, item.id, item.anchor)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(item.anchor.quote.exact)
+                                    .font(.literata(17, relativeTo: .body))
+                                    .foregroundStyle(theme.ink)
+                                ForEach(item.notes, id: \.id) { note in
+                                    Text(note.note)
+                                        .font(.inter(14, relativeTo: .subheadline))
+                                        .foregroundStyle(theme.muted)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint("Opens \(group.title) at this passage")
+                        .accessibilityAddTraits(selected == item.id ? [.isSelected] : [])
+                        .accessibilityIdentifier("library-highlight-\(item.id)")
+                        .listRowBackground(selected == item.id ? theme.selected : theme.panel)
+                    }
+                } header: {
+                    HighlightGroupHeader(group: group, model: model, onExpired: onExpired)
+                }
+            }
+
+            if let cursor = page?.next {
+                Button("Load more") { Task { await load(term: term, before: cursor) } }
+                    .disabled(loading)
+                    .listRowBackground(theme.panel)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(theme.bg.ignoresSafeArea())
+        .navigationTitle("Highlights")
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search highlights and notes")
+        .refreshable { await load(term: term) }
+        .task(id: Refresh(query: term, active: scenePhase == .active, online: model.offline.isOnline)) {
+            guard scenePhase == .active else { return }
+            if snapshot == nil { snapshot = await model.offline.libraryFeature("highlight-library") }
+            results = nil
+            let query = term
+            if !query.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+            await load(term: query)
+        }
+    }
+
+    private struct Refresh: Equatable {
+        let query: String
+        let active: Bool
+        let online: Bool
+    }
+
+    private func load(term: String, before: Int? = nil) async {
+        guard !Task.isCancelled, self.term == term else { return }
+        let current = UUID()
+        request = current
+        loading = true
+        defer { if request == current { loading = false } }
+        do {
+            guard model.offline.canRequestServer else { throw PaperError.unreachable }
+            let result = try await model.api.annotationPage(before: before, matching: term)
+            try Task.checkCancellation()
+            guard request == current, self.term == term else { return }
+            issue = nil
+            if term.isEmpty {
+                if before != nil { snapshot?.append(result) } else { snapshot = result }
+                if let snapshot { await model.offline.saveLibraryFeature(snapshot, as: "highlight-library") }
+            } else {
+                if before != nil { results?.append(result) } else { results = result }
+            }
+            model.offline.reachedServer()
+        } catch PaperError.expiredSignIn {
+            if !Task.isCancelled { onExpired() }
+        } catch {
+            guard !Task.isCancelled, request == current, self.term == term else { return }
+            if !term.isEmpty { results = nil }
+            issue = snapshot == nil ? "Couldn't refresh highlights. Pull down to retry."
+                : "Couldn't refresh highlights. Showing saved highlights."
+        }
+    }
+}
+
+private struct HighlightGroupHeader: View {
+    @Environment(\.paperTheme) private var theme
+    @State private var feed: String?
+
+    let group: HighlightGroup
+    let model: LibraryModel
+    let onExpired: @MainActor () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(group.title)
+                .font(.literata(18, relativeTo: .headline))
+                .foregroundStyle(theme.ink)
+            if let feed, !feed.isEmpty {
+                Text(feed)
+            }
+            if let date = group.date {
+                Text(date, format: .dateTime.month(.abbreviated).day().year())
+            }
+        }
+        .font(.inter(12, relativeTo: .caption))
+        .foregroundStyle(theme.muted)
+        .textCase(nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .task(id: model.offline.isOnline) {
+            if let summary = await model.offline.libraryEntry(group.id) {
+                feed = summary.feedTitle
+            } else if let cached: String = await model.offline.libraryFeature("highlight-feed:\(group.id)") {
+                feed = cached
+            } else if model.offline.isOnline {
+                do {
+                    let article = try await model.api.article(group.id)
+                    try Task.checkCancellation()
+                    feed = article.summary.feedTitle
+                    await model.offline.saveLibraryFeature(article.summary.feedTitle, as: "highlight-feed:\(group.id)")
+                } catch PaperError.expiredSignIn {
+                    if !Task.isCancelled { onExpired() }
+                } catch {}
+            }
+        }
+    }
+}
