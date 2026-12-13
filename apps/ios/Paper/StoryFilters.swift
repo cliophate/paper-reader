@@ -52,16 +52,10 @@ struct StoryFilters: View {
             Divider()
         }
         .background(theme.panel)
-        .readerPresentation(confirming)
         .sensoryFeedback(.impact(weight: .light), trigger: completedMarks)
         .onChange(of: filter) {
             confirming = false
             preview = nil
-        }
-        .onChange(of: stories.requestMarkAll, initial: true) {
-            guard stories.requestMarkAll else { return }
-            stories.requestMarkAll = false
-            Task { await askToMarkRead() }
         }
         .task(id: stories.receipt?.id) {
             guard let receipt = stories.receipt else { return }
@@ -96,7 +90,7 @@ struct StoryFilters: View {
     }
 
     private func askToMarkRead() async {
-        guard !stories.markingRead, disabledReason == nil, readFilter != .read, unreadCount != 0 else { return }
+        guard !stories.markingRead, disabledReason == nil, readFilter != .read else { return }
         stories.markingRead = true
         defer { stories.markingRead = false }
         do {

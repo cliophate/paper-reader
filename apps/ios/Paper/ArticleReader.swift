@@ -9,7 +9,6 @@ struct ReaderPresentation {
     var readerWidth: CGFloat = 0
     var appearanceAnchor = UnitPoint.top
     let appearanceViews = AppearanceViews()
-    let controls = ReaderControls()
 }
 
 // The navigation bar and detail column have separate SwiftUI coordinate spaces.
@@ -65,6 +64,7 @@ struct ArticleReader: View {
     @State private var fullTextIssue: String?
     @State private var position = 0.0
     @State private var pull = ReaderPull.idle
+    @State private var readerFeedback = 0
     @State private var thresholdFeedback = 0
     @State private var issue: String?
     @State private var retry = 0
@@ -79,7 +79,6 @@ struct ArticleReader: View {
     let highlights: HighlightStore
     let focused: Bool
     let toggleFocus: () -> Void
-    let stepBack: @MainActor () -> Bool
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
 
@@ -120,7 +119,7 @@ struct ArticleReader: View {
                 ReaderWebView(
                     article: article, offline: !offline.isOnline, textSize: textSize, font: settings.font,
                     lineSpacing: settings.lineSpacing, column: settings.column,
-                    controls: presentation.controls, stepBack: stepBack, position: position, store: offline,
+                    position: position, store: offline,
                     selected: article.summary.id == entry.id, next: stories.neighbor(1),
                     onPull: { state in
                         if state == .ready, pull != .ready { thresholdFeedback += 1 }
@@ -158,17 +157,21 @@ struct ArticleReader: View {
         }
         .font(.inter(14))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sensoryFeedback(.impact(weight: .light), trigger: readerFeedback)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
+                    .keyboardShortcut(shortcut("k"))
                     .disabled(!stories.hasPrevious)
                 Button("Next article", systemImage: "chevron.down") { move(by: 1) }
+                    .keyboardShortcut(shortcut("j"))
                     .disabled(!stories.hasNext || stories.loading)
                 appearanceButton
                 Button(entry.starred ? "Unstar" : "Star", systemImage: entry.starred ? "star.fill" : "star") {
                     change(entry.starred ? .unstar : .star)
                 }
                 .tint(entry.starred ? theme.signal : theme.ink)
+                .keyboardShortcut(shortcut("s"))
                 .disabled(updating)
                 markRead
                 if !compactActions { focusButton }
@@ -182,7 +185,6 @@ struct ArticleReader: View {
         }
         .toolbarBackground(theme.readerBackground, for: .navigationBar)
         .toolbarBackgroundVisibility(.visible, for: .navigationBar)
-        .readerPresentation(link != nil || highlightingIssue != nil || removeWithNotes != nil || confirmingCancel)
         .sheet(item: $link) { link in
             SafariSheet(url: link.url)
                 .ignoresSafeArea()
@@ -500,6 +502,7 @@ struct ArticleReader: View {
                systemImage: focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
             toggleFocus()
         }
+        .keyboardShortcut(shortcut("f"))
         .accessibilityIdentifier("reader-focus")
     }
 
@@ -514,6 +517,7 @@ struct ArticleReader: View {
         Button("Open original in Safari", systemImage: "safari") {
             if let original = originalURL { openURL(original) }
         }
+        .keyboardShortcut(shortcut("o"))
         .disabled(originalURL == nil)
     }
 
@@ -536,7 +540,12 @@ struct ArticleReader: View {
             change(current.read ? .unread : .read)
         }
         .id(current.read)
+        .keyboardShortcut(shortcut("m"))
         .disabled(updating)
+    }
+
+    private func shortcut(_ key: KeyEquivalent) -> KeyboardShortcut? {
+        stories.searchPresented ? nil : KeyboardShortcut(key, modifiers: [])
     }
 
     private func move(by step: Int) {
@@ -548,7 +557,7 @@ struct ArticleReader: View {
         Task {
             guard await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired)
             else { return }
-            if !automatic { stories.readerFeedback += 1 }
+            if !automatic { readerFeedback += 1 }
             if offline.supported != true { await onUpdate() }
         }
     }

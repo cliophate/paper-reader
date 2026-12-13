@@ -12,7 +12,6 @@ struct ReaderAppearance: View {
     let settings: ReadingSettings
     let api: PaperAPI
     let onExpired: @MainActor () -> Void
-    @FocusState private var panelFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,7 +21,7 @@ struct ReaderAppearance: View {
                         .font(.inter(17, .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    closeButton("Done")
+                    Button("Done") { dismiss() }
                         .frame(minHeight: 44)
                         .tint(theme.signal)
                 }
@@ -38,39 +37,8 @@ struct ReaderAppearance: View {
         }
         .frame(idealWidth: 400, maxWidth: 400)
         .background(theme.panel)
-        .background {
-            // SwiftUI can expose a shortcut's title even for a hidden button.
-            // Reserve Done for the compact sheet's header.
-            if !compactSheet {
-                closeButton("Close Appearance")
-                    .opacity(0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
         .foregroundStyle(theme.ink)
         .font(.inter(15))
-        .focusable()
-        .focusEffectDisabled()
-        .focused($panelFocused)
-        .onAppear { panelFocused = true }
-        .onKeyPress(.escape) {
-            #if DEBUG && targetEnvironment(simulator)
-            ReaderEscapeTrace.record("Appearance.onKeyPress Escape dismiss")
-            #endif
-            dismiss()
-            return .handled
-        }
-    }
-
-    private func closeButton(_ title: LocalizedStringKey) -> some View {
-        Button(title) {
-            #if DEBUG && targetEnvironment(simulator)
-            ReaderEscapeTrace.record("Appearance close compactSheet=\(compactSheet)")
-            #endif
-            dismiss()
-        }
-        .keyboardShortcut(".", modifiers: .command)
     }
 
     private var controls: some View {

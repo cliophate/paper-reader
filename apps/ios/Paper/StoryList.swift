@@ -143,7 +143,6 @@ struct StoryList: View {
                 .background(theme.panel)
             }
         }
-        .readerPresentation(showingOfflineStatus || (stories.replacing && !stories.entries.isEmpty && stories.issue != nil))
         .alert("Could not refresh articles", isPresented: Binding(
             get: { stories.replacing && !stories.entries.isEmpty && stories.issue != nil },
             set: { if !$0 { stories.dismissIssue() } }
@@ -347,8 +346,6 @@ struct StoryFilter: Hashable {
 final class StoryListModel {
     var search = ""
     var searchPresented = false
-    var requestMarkAll = false
-    var readerFeedback = 0
     var selection: String? {
         didSet {
             guard oldValue != selection, filter?.readFilter == .read else { return }
@@ -634,10 +631,7 @@ final class StoryListModel {
     func move(
         by step: Int, api: any OfflineTransport, offline: OfflineLibrary, filter: StoryFilter, onExpired: @MainActor () -> Void
     ) async {
-        guard let selection, let index = selectedIndex else {
-            self.selection = step > 0 ? entries.first?.id : entries.last?.id
-            return
-        }
+        guard let selection, let index = selectedIndex else { return }
         if step > 0, index + step == entries.count, hasMore {
             await load(api: api, offline: offline, filter: filter, replacing: false, onExpired: onExpired)
         }

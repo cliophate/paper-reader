@@ -1,6 +1,31 @@
 import SwiftUI
 import UIKit
 
+enum ReaderLevel: String {
+    case sidebar, list, article
+
+    var visibility: NavigationSplitViewVisibility {
+        switch self {
+        case .sidebar: .all
+        case .list: .doubleColumn
+        case .article: .detailOnly
+        }
+    }
+
+    init?(visibility: NavigationSplitViewVisibility) {
+        switch visibility {
+        case .all: self = .sidebar
+        case .doubleColumn: self = .list
+        case .detailOnly: self = .article
+        default: return nil
+        }
+    }
+
+    func visible(hasSelection: Bool) -> NavigationSplitViewVisibility {
+        !hasSelection && self == .article ? .doubleColumn : visibility
+    }
+}
+
 struct LibraryScreen: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -13,8 +38,6 @@ struct LibraryScreen: View {
     @State private var stories = StoryListModel()
     @State private var reader = ReaderPresentation()
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
-    @Environment(ReaderCommandState.self) private var commands
     @AppStorage("readerPortraitLevel") private var portraitLevel: ReaderLevel = .article
     @AppStorage("readerLandscapeLevel") private var landscapeLevel: ReaderLevel = .list
     @State private var portrait = false
@@ -28,60 +51,20 @@ struct LibraryScreen: View {
             library(width: geometry.size.width)
                 .onChange(of: geometry.size.height > geometry.size.width, initial: true) {
                     portrait = geometry.size.height > geometry.size.width
-                    #if DEBUG && targetEnvironment(simulator)
-                    ReaderEscapeTrace.record("orientation portrait=\(portrait) initialized=\(setInitialColumns)")
-                    #endif
                     if setInitialColumns { restoreColumns() }
                 }
         }
-        #if DEBUG && targetEnvironment(simulator)
-        .overlay(alignment: .bottomTrailing) {
-            if PaperAPI.simulatorFixtures != nil {
-                ReaderEscapeTrace().frame(width: 1, height: 1).allowsHitTesting(false)
-            }
-        }
-        .onChange(of: escapeState, initial: true) { _, state in
-            ReaderEscapeTrace.record("state \(state)")
-        }
-        #endif
     }
-
-    #if DEBUG && targetEnvironment(simulator)
-    private var escapeState: String {
-        guard PaperAPI.simulatorFixtures != nil else { return "" }
-        let compact = compactColumn == .detail ? "detail" : compactColumn == .content ? "content" : "sidebar"
-        let size = sizeClass == .compact ? "compact" : sizeClass == .regular ? "regular" : "nil"
-        let responder = ReaderEscapeTrace.firstResponder(in: reader.controls.webView?.window)
-        return "columnVisibility=\(ReaderEscapeTrace.visibility(columnVisibility)) compactColumn=\(compact) " +
-            "sizeClass=\(size) portrait=\(portrait) saved=\((portrait ? portraitLevel : landscapeLevel).rawValue) " +
-            "blocked=\(commands.blocked) searchPresented=\(stories.searchPresented) " +
-            "allowsNavigation=\(reader.controls.allowsNavigation) selection=\(reader.controls.hasSelection) " +
-            "editMenu=\(reader.controls.showingEditMenu) readerFocused=\(responder is ReaderEscapeShortcut.Marker) " +
-            "responder=\(responder.map { String(describing: type(of: $0)) } ?? "none")"
-    }
-    #endif
 
     private func library(width: CGFloat) -> some View {
         let active = stream ?? .all
         let activeReadFilter = active == .starred ? $starredReadFilter : $readFilter
         let filter = StoryFilter(stream: active, query: stories.search.trimmingCharacters(in: .whitespacesAndNewlines),
                                  readFilter: activeReadFilter.wrappedValue)
-        let shortcuts = actions(filter: filter, readFilter: activeReadFilter)
         let visibility = Binding(get: { columnVisibility }, set: { value in
             // During restoration the split view can report an empty detail
             // column as fullscreen. Preserve the user's saved layout.
-            if value == .detailOnly, stories.selection == nil {
-                #if DEBUG && targetEnvironment(simulator)
-                ReaderEscapeTrace.record("visibility binding ignored detailOnly without a selection")
-                #endif
-                return
-            }
-            #if DEBUG && targetEnvironment(simulator)
-            let route = value == columnVisibility ? "unchanged" :
-                setInitialColumns && sizeClass != .compact && ReaderLevel(visibility: value) != nil ? "choose" : "assign"
-            ReaderEscapeTrace.record("visibility binding \(ReaderEscapeTrace.visibility(columnVisibility)) -> " +
-                                     "\(ReaderEscapeTrace.visibility(value)) route=\(route)")
-            #endif
+            if value == .detailOnly, stories.selection == nil { return }
             guard value != columnVisibility else { return }
             if setInitialColumns, sizeClass != .compact, let level = ReaderLevel(visibility: value) {
                 choose(level)
@@ -116,9 +99,6 @@ struct LibraryScreen: View {
                     InitialColumnVisibility { splitView in
                         guard !setInitialColumns else { return }
                         setInitialColumns = true
-                        #if DEBUG && targetEnvironment(simulator)
-                        ReaderEscapeTrace.record("initial wide layout")
-                        #endif
                         restoreColumns()
                         if columnVisibility == .doubleColumn {
                             UIView.performWithoutAnimation { splitView?.hide(.primary) }
@@ -139,42 +119,13 @@ struct LibraryScreen: View {
                 .onGeometryChange(for: Bool.self) { $0.size.width > 0 && width < 900 } action: { hasLayout in
                     guard hasLayout, !setInitialColumns else { return }
                     setInitialColumns = true
-                    #if DEBUG && targetEnvironment(simulator)
-                    ReaderEscapeTrace.record("initial narrow layout")
-                    #endif
                     restoreColumns()
                 }
         }
         .navigationSplitViewStyle(.balanced)
-        .focusedSceneValue(\.readerActions, shortcuts)
-        .background {
-            let articleOnly = sizeClass == .compact ? compactColumn == .detail : columnVisibility == .detailOnly
-            ReaderEscapeShortcut(actions: reader.controls.allowsNavigation ? shortcuts : nil,
-                                 articleOnly: articleOnly && stories.selection != nil)
-                .frame(width: 1, height: 1)
-                .accessibilityHidden(true)
-        }
-        .readerPresentation(reader.showingAppearance || reader.share != nil ||
-                            stories.actionIssue != nil || model.offline.notice != nil)
-        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) {
-            commands.editing($0, began: true)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidEndEditingNotification)) {
-            commands.editing($0, began: false)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) {
-            commands.editing($0, began: true)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)) {
-            commands.editing($0, began: false)
-        }
-        .sensoryFeedback(.impact(weight: .light), trigger: stories.readerFeedback)
         .environment(model.offline)
         .background(theme.bg.ignoresSafeArea())
         .onChange(of: stream) {
-            #if DEBUG && targetEnvironment(simulator)
-            ReaderEscapeTrace.record("stream changed resetToList=\(width < 900)")
-            #endif
             stories.search = ""
             stories.searchPresented = false
             stories.selection = nil
@@ -182,9 +133,6 @@ struct LibraryScreen: View {
             if width < 900 { columnVisibility = .doubleColumn }
         }
         .onChange(of: stories.selection) { old, new in
-            #if DEBUG && targetEnvironment(simulator)
-            ReaderEscapeTrace.record("stories.selection \(old ?? "nil") -> \(new ?? "nil")")
-            #endif
             reader.showingAppearance = false
             reader.share = nil
             if old == nil || new == nil { restoreColumns() }
@@ -367,7 +315,6 @@ struct LibraryScreen: View {
                     stories: stories, filter: filter,
                     settings: model.readingSettings, highlights: model.highlights,
                     focused: columnVisibility == .detailOnly, toggleFocus: toggleFocus,
-                    stepBack: stepBack,
                     onExpired: onExpired, onUpdate: refresh
                 )
             } else {
@@ -378,12 +325,6 @@ struct LibraryScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.readerBackground.ignoresSafeArea())
-        .onKeyPress(.escape) {
-            #if DEBUG && targetEnvironment(simulator)
-            ReaderEscapeTrace.record("reader.onKeyPress Escape")
-            #endif
-            return stepBack() ? .handled : .ignored
-        }
         // The presenter outlives the toolbar and the selected article.
         .background(AppearanceMarker(views: reader.appearanceViews, location: .detail))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { reader.readerWidth = $0 }
@@ -402,108 +343,17 @@ struct LibraryScreen: View {
 
     private func restoreColumns() {
         let level = portrait ? portraitLevel : landscapeLevel
-        #if DEBUG && targetEnvironment(simulator)
-        ReaderEscapeTrace.record("restoreColumns saved=\(level.rawValue) hasArticle=\(stories.selection != nil)")
-        #endif
         columnVisibility = level.visible(hasSelection: stories.selection != nil)
     }
 
     private func choose(_ level: ReaderLevel) {
-        #if DEBUG && targetEnvironment(simulator)
-        ReaderEscapeTrace.record("choose \(level.rawValue) portrait=\(portrait) hasArticle=\(stories.selection != nil)")
-        #endif
         if portrait { portraitLevel = level }
         else { landscapeLevel = level }
         columnVisibility = level.visible(hasSelection: stories.selection != nil)
     }
 
     private func toggleFocus() {
-        #if DEBUG && targetEnvironment(simulator)
-        ReaderEscapeTrace.record("toggleFocus")
-        #endif
         choose(columnVisibility == .detailOnly ? .list : .article)
-    }
-
-    // Back is temporary. Only explicit layout choices change the stored level.
-    @discardableResult
-    private func stepBack() -> Bool {
-        #if DEBUG && targetEnvironment(simulator)
-        ReaderEscapeTrace.record("stepBack before \(escapeState)")
-        var handled = false
-        defer { ReaderEscapeTrace.record("stepBack after handled=\(handled) \(escapeState)") }
-        #endif
-        guard !commands.blocked, !stories.searchPresented, reader.controls.allowsNavigation else { return false }
-        if sizeClass == .compact {
-            guard compactColumn != .sidebar else { return false }
-            compactColumn = compactColumn == .detail ? .content : .sidebar
-        } else if columnVisibility == .detailOnly {
-            columnVisibility = .doubleColumn
-        } else if columnVisibility == .doubleColumn {
-            columnVisibility = .all
-        } else {
-            return false
-        }
-        #if DEBUG && targetEnvironment(simulator)
-        handled = true
-        #endif
-        return true
-    }
-
-    private func actions(filter: StoryFilter, readFilter: Binding<ReadFilter>) -> ReaderActions? {
-        guard !commands.blocked, !stories.searchPresented else { return nil }
-        return ReaderActions { command in
-            #if DEBUG && targetEnvironment(simulator)
-            ReaderEscapeTrace.record("scene command \(command) \(escapeState)")
-            #endif
-            guard !commands.blocked, !stories.searchPresented else { return }
-            func move(_ step: Int) {
-                Task {
-                    await stories.move(by: step, api: model.api, offline: model.offline, filter: filter, onExpired: onExpired)
-                }
-            }
-            switch command {
-            case .next: move(1)
-            case .previous: move(-1)
-            case .pageDown, .pageUp:
-                let forward = command == .pageDown
-                if stories.selection == nil {
-                    move(forward ? 1 : -1)
-                } else if reader.controls.articleID == stories.selection {
-                    reader.controls.page(forward: forward) { move(1) }
-                }
-            case .star, .read:
-                guard let entry = stories.selected else { return }
-                let operation: ArticleOperation = command == .star
-                    ? (entry.starred ? .unstar : .star) : (entry.read ? .unread : .read)
-                Task {
-                    guard await stories.update(entry, operation: operation, api: model.api,
-                                               offline: model.offline, onExpired: onExpired) else { return }
-                    stories.readerFeedback += 1
-                    if model.offline.supported != true { await refresh() }
-                }
-            case .safari:
-                if reader.controls.articleID == stories.selection, let url = reader.controls.originalURL { openURL(url) }
-            case .focus:
-                if stories.selection == nil { move(1) }
-                toggleFocus()
-            case .sidebar:
-                choose(columnVisibility == .all ? .list : .sidebar)
-            case .back:
-                stepBack()
-            case .refresh:
-                Task {
-                    await stories.reloadCurrent(api: model.api, offline: model.offline, onExpired: onExpired)
-                    await refresh()
-                }
-            case .filter(let value):
-                readFilter.wrappedValue = value
-            case .markAll, .search:
-                if columnVisibility == .detailOnly { columnVisibility = .doubleColumn }
-                if sizeClass == .compact { compactColumn = .content }
-                if command == .search { stories.searchPresented = true }
-                else { stories.requestMarkAll = true }
-            }
-        }
     }
 
     private func refresh() async {
