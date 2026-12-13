@@ -540,6 +540,7 @@ struct ArticleReader: View {
         case .discuss:
             guard offline.isOnline, services.discussionConfigured == true else { return }
             discussion = DiscussionTarget(entryId: entry.id, fullText: article.fullText, quote: anchor.quote.exact)
+            Diagnostics.record(.discussOpened)
         case .kirby:
             guard offline.isOnline, services.kirbyConfigured == true, kirbyRequest == nil else { return }
             let request = UUID()
@@ -552,6 +553,7 @@ struct ArticleReader: View {
                     let url = try await api.createKirbyNote(title: article.summary.title, sourceUrl: article.url,
                                                           quote: anchor.quote.exact)
                     guard kirbyRequest == request else { return }
+                    Diagnostics.record(.kirbyNoteCreated)
                     kirbyURL = url
                     kirbyStatus = "Kirby note draft created"
                 } catch PaperError.expiredSignIn { onExpired() }
@@ -679,11 +681,19 @@ struct BrowserLink: Identifiable {
 struct ActivitySheet: UIViewControllerRepresentable {
     let url: URL
     var text: String? = nil
+    var onComplete: (@MainActor @Sendable () -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         var items: [Any] = [url]
         if let text { items.append(text) }
-        return UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let onComplete {
+            controller.completionWithItemsHandler = { _, completed, _, error in
+                guard completed, error == nil else { return }
+                Task { @MainActor in onComplete() }
+            }
+        }
+        return controller
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

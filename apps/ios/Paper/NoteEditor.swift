@@ -95,7 +95,11 @@ struct NoteEditor: View {
     }
 
     private func save() {
-        if store.saveNote(text, target: target, editing: note) { dismiss() }
-        else { failure = "Paper couldn't save this note on your iPad. Try again." }
+        guard store.saveNote(text, target: target, editing: note) else {
+            failure = "Paper couldn't save this note on your iPad. Try again."
+            return
+        }
+        Diagnostics.record(.noteEdited)
+        dismiss()
     }
 }

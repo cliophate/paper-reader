@@ -133,7 +133,9 @@ struct HighlightShareSheet: View {
     var body: some View {
         ZStack {
             if let document {
-                ActivitySheet(url: document.file, text: document.text)
+                ActivitySheet(url: document.file, text: document.text) {
+                    Diagnostics.record(.highlightsExported)
+                }
                 #if DEBUG && targetEnvironment(simulator)
                 if PaperAPI.hasSimulatorFixtures {
                     Text(String(document.text.prefix(80)))
