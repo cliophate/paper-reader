@@ -14,10 +14,8 @@ final class DiagnosticsUITests: LibraryTestCase {
 
     @MainActor
     private func checkDiagnosticsToggle(landscape: Bool) throws {
-        // Settings is available from the sidebar as soon as the list toolbar appears.
-        let app = try launchLibrary(landscape: landscape, waitForStories: false)
+        let app = try launchLibrary(landscape: landscape)
         let search = app.buttons["story-search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 90), app.debugDescription)
         XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 15))
         if !landscape { XCTAssertFalse(app.staticTexts["Select an article"].exists) }
         openSettings(in: app)

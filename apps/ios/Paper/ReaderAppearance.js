@@ -31,6 +31,28 @@
     const bridge = window.webkit.messageHandlers.readerHighlights;
     const saved = Math.max(0, Math.min(1, Number(main.dataset.position) || 0));
     const maximum = () => Math.max(0, document.documentElement.scrollHeight - innerHeight);
+    // Scrolling uses the throttled position message. Layout and restoration can
+    // move the line without recording a new reading position.
+    const next = main.querySelector?.(":scope > footer > button");
+    let lastProgress;
+    function reportProgress() {
+        if (!next) return;
+        const height = maximum();
+        const value = height > 0 ? Math.max(0, Math.min(1, scrollY / height)) : 0;
+        if (value === lastProgress) return;
+        lastProgress = value;
+        bridge.postMessage({ kind: "progress", value });
+    }
+    if (next) {
+        next.addEventListener("click", event => {
+            if (event.isTrusted && !next.parentElement.hidden) {
+                bridge.postMessage({ kind: "advance", title: next.querySelector("strong").textContent });
+            }
+        });
+        new ResizeObserver(reportProgress).observe(main);
+        addEventListener("resize", reportProgress);
+    }
+
     let restoredTop = 0;
     let restoring = saved > 0;
     const releaseEvents = ["pointerdown", "touchstart", "wheel", "keydown"];
@@ -39,6 +61,7 @@
         if (!restoring) return;
         scrollTo({ top: maximum() * saved, behavior: "instant" });
         restoredTop = scrollY;
+        reportProgress();
     }
 
     const layout = restoring ? new ResizeObserver(restoreFraction) : null;
@@ -63,8 +86,12 @@
     let pendingPosition = null;
     let positionTimer = null;
     function postPosition(value) {
-        if (value === lastSentPosition) return;
+        if (value === lastSentPosition) {
+            if (value !== lastProgress) reportProgress();
+            return;
+        }
         lastSentPosition = value;
+        lastProgress = value;
         bridge.postMessage({ kind: "position", value });
     }
     function flushPosition() {
@@ -112,6 +139,7 @@
     const initialLayout = document.fonts.ready.then(() => {
         restoreFraction();
         return new Promise(resolve => requestAnimationFrame(() => {
+            reportProgress();
             bridge.postMessage({ kind: "ready" });
             resolve();
         }));
@@ -142,6 +170,7 @@
         },
         async replaceBody(html, source, metadata) {
             await initialLayout;
+            flushPosition();
             release();
             ++revision;
             const y = Math.max(0, scrollY);
@@ -167,6 +196,7 @@
             }
             if (match) restore({ element: match, top: position.top });
             else scrollTo({ top: y === 0 ? 0 : fraction * maximum(), behavior: "instant" });
+            reportProgress();
         },
         async apply(root, article) {
             // The navigation timeout may fire before the fonts finish loading.

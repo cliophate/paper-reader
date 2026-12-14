@@ -69,6 +69,7 @@ struct HighlightLibrary: View {
     @State private var results: SearchResults?
     @State private var feedTitles: [String: String] = [:]
     @State private var search = ""
+    @State private var titleVisible = true
     @State private var editor: NoteTarget?
     @State private var export: AnnotationExport.Request?
     @State private var appliedVersion = 0
@@ -92,19 +93,39 @@ struct HighlightLibrary: View {
         let groups: [HighlightGroup] = displayed?.groups ?? []
         let refresh = Refresh(query: term, active: scenePhase == .active, online: model.offline.isOnline,
                               version: model.highlights.version)
-        highlightList(groups)
-            .navigationTitle("Highlights")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    exportButton.disabled(groups.isEmpty)
+        VStack(spacing: 0) {
+            highlightList(groups)
+                .refreshable { await load(term: term) }
+            ColumnBar {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    TextField("Search highlights and notes", text: $search)
+                        .font(.inter(15))
+                        .foregroundStyle(theme.ink)
+                        .frame(minHeight: 44)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("highlight-search")
+                    if !search.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
+                            .frame(width: 44, height: 44)
+                    }
                 }
+                .padding(.leading, 14)
+                .frame(minHeight: 44)
+                exportButton
+                    .frame(width: 44, height: 44)
+                    .disabled(groups.isEmpty)
             }
-            .sheet(item: $editor) { NoteEditor(target: $0, store: model.highlights) }
-            .sheet(item: $export) { HighlightShareSheet(request: $0, api: model.api, onExpired: onExpired) }
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search highlights and notes")
-            .onChange(of: term) { loadedPages = 1 }
-            .refreshable { await load(term: term) }
-            .task(id: refresh) { await refreshHighlights() }
+            .buttonStyle(ColumnButtonStyle())
+            .foregroundStyle(theme.muted)
+        }
+        .navigationTitle(titleVisible ? "" : "Highlights")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $editor) { NoteEditor(target: $0, store: model.highlights) }
+        .sheet(item: $export) { HighlightShareSheet(request: $0, api: model.api, onExpired: onExpired) }
+        .onChange(of: term) { loadedPages = 1 }
+        .task(id: refresh) { await refreshHighlights() }
     }
 
     private var exportButton: some View {
@@ -115,6 +136,7 @@ struct HighlightLibrary: View {
 
     private func highlightList(_ groups: [HighlightGroup]) -> some View {
         List {
+            StoryListHeader(title: "Highlights", subtitle: nil, visible: $titleVisible)
             if let issue {
                 Text(issue).font(.inter(13, relativeTo: .footnote))
                     .foregroundStyle(theme.muted)
@@ -130,16 +152,18 @@ struct HighlightLibrary: View {
                     .listRowBackground(theme.panel)
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .listSectionSpacing(0)
+        .scrollDismissesKeyboard(.interactively)
         .scrollContentBackground(.hidden)
-        .background(theme.bg.ignoresSafeArea())
+        .background(theme.panel.ignoresSafeArea())
     }
 
     @ViewBuilder
     private var emptyState: some View {
         if loading || (snapshot == nil && issue == nil) {
             ProgressView("Loading highlights")
-                .listRowBackground(theme.bg)
+                .listRowBackground(theme.panel)
         } else {
             ContentUnavailableView {
                 Label(term.isEmpty ? "No highlights" : "No matches", systemImage: "highlighter")
@@ -148,7 +172,7 @@ struct HighlightLibrary: View {
                     Text("Select article text and tap Highlight. You can also select text with Apple Pencil.")
                 }
             }
-            .listRowBackground(theme.bg)
+            .listRowBackground(theme.panel)
         }
     }
 
@@ -162,7 +186,9 @@ struct HighlightLibrary: View {
             }
         } header: {
             HighlightGroupHeader(group: group, feed: feedTitles[group.id])
+                .listRowInsets(.init())
         }
+        .listSectionSeparator(.hidden)
     }
 
     private func refreshHighlights() async {
@@ -284,14 +310,16 @@ private struct HighlightRow: View {
 
     var body: some View {
         let traits: AccessibilityTraits = selected ? .isSelected : []
-        let background: Color = selected ? theme.selected : theme.panel
         Button(action: open) { passage }
+            .buttonStyle(.plain)
             .contextMenu { actions }
             .accessibilityLabel(Text(verbatim: spokenText))
             .accessibilityHint("Opens \(title) at this passage")
             .accessibilityAddTraits(traits)
             .accessibilityIdentifier("library-highlight-\(item.id)")
-            .listRowBackground(background)
+            .listRowInsets(.init(top: 6, leading: 24, bottom: 6, trailing: 24))
+            .listRowBackground(PaperRowBackground(selected: selected))
+            .listRowSeparator(.hidden)
     }
 
     private var spokenText: String {
@@ -304,10 +332,13 @@ private struct HighlightRow: View {
             Text(item.anchor.quote.exact)
                 .font(.literata(17, relativeTo: .body))
                 .foregroundStyle(theme.ink)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) { theme.highlightRule.frame(width: 2.5) }
             ForEach(item.notes, id: \.id) { note in
                 Text(note.note)
                     .font(.inter(14, relativeTo: .subheadline))
                     .foregroundStyle(theme.muted)
+                    .padding(.leading, 12)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -331,18 +362,24 @@ private struct HighlightGroupHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(group.title)
-                .font(.literata(18, relativeTo: .headline))
+                .font(.inter(15, .semibold, relativeTo: .headline))
                 .foregroundStyle(theme.ink)
-            if let feed, !feed.isEmpty {
-                Text(feed)
-            }
-            if let date = group.date {
-                Text(date, format: .dateTime.month(.abbreviated).day().year())
+            HStack(spacing: 10) {
+                if let feed, !feed.isEmpty { Text(feed) }
+                if let date = group.date {
+                    Text(date, format: .dateTime.month(.abbreviated).day().year())
+                        .monospacedDigit()
+                }
             }
         }
         .font(.inter(12, relativeTo: .caption))
         .foregroundStyle(theme.muted)
         .textCase(nil)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+        .padding(.top, 16)
+        .padding(.bottom, 6)
+        .background(theme.panel)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }

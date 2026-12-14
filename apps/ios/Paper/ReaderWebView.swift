@@ -36,11 +36,12 @@ struct ReaderWebView: UIViewRepresentable {
     let lineSpacing: Int
     let column: ReaderColumn
     let position: Double
+    let progress: ReaderProgress
     let store: OfflineLibrary
     let selected: Bool
     let next: Entry?
     let onPull: (ReaderPull) -> Void
-    let advance: () -> Void
+    let advance: (_ pulled: Bool) -> Void
     let highlights: [ReaderHighlight]
     let services: ReaderServices
     let passageAction: (PassageAction, PassageAnchor) -> Void
@@ -75,7 +76,8 @@ struct ReaderWebView: UIViewRepresentable {
             }
             #endif
             let view = SelectionWebView(frame: .zero, configuration: configuration)
-            view.isOpaque = false
+            // The reader paints a solid page. Reused tiles must cover the old header after a jump.
+            view.isOpaque = true
             view.allowsLinkPreview = false
             view.scrollView.topEdgeEffect.style = .hard
             view.scrollView.bottomEdgeEffect.style = .hard
@@ -121,7 +123,9 @@ struct ReaderWebView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.reduceMotion = reduceMotion
         coordinator.pull.onPull = onPull
-        coordinator.pull.advance = advance
+        coordinator.pull.advance = { [advance] in advance(true) }
+        coordinator.onAdvance = { [advance] in advance(false) }
+        coordinator.progress = selected ? progress : nil
         let footerChanged = selected && coordinator.next != next?.headline
         if selected { coordinator.next = next?.headline }
         coordinator.pull.enabled = selected && next != nil
@@ -147,12 +151,14 @@ struct ReaderWebView: UIViewRepresentable {
             coordinator.pendingPassage = passage
             coordinator.visit = ReadingVisit(id: article.summary.id, position: position, store: store)
             let html = ReaderTemplate.render(article, style: style, offline: offline, position: position, next: next?.headline)
+            coordinator.advancing = coordinator.nextID == article.summary.id
             coordinator.render(html, style: style, next: next?.headline, in: view)
         } else {
             if footerChanged { coordinator.updateFooter(in: view) }
             if styleChanged { coordinator.updateStyle(in: view) }
             if !coordinator.updateBody(in: view), highlightsChanged { coordinator.paintHighlights(in: view) }
         }
+        if selected { coordinator.nextID = next?.id }
         if scenePhase != .active { coordinator.visit?.flush() }
     }
 
@@ -248,8 +254,13 @@ struct ReaderWebView: UIViewRepresentable {
         var visit: ReadingVisit?
         var articleID: String? { visit?.id }
         var next: String?
+        var nextID: String?
+        var advancing = false
+        var onAdvance: (() -> Void)?
+        weak var progress: ReaderProgress?
         var reduceMotion = false
         private var cover: UIView?
+        private var coveringPassage = false
         var styleInputs: StyleInputs?
         var style: ReaderTemplate.Style?
 
@@ -289,6 +300,7 @@ struct ReaderWebView: UIViewRepresentable {
             styleInputs = inputs
             let palette = UIColor(theme.readerBackground)
             view.backgroundColor = palette
+            view.underPageBackgroundColor = palette
             view.scrollView.backgroundColor = palette
             view.scrollView.indicatorStyle = theme.isDark ? .white : .black
             let updated = ReaderTemplate.Style(
@@ -305,6 +317,8 @@ struct ReaderWebView: UIViewRepresentable {
             pull.detach(from: view)
             pull.onPull = nil
             pull.advance = nil
+            onAdvance = nil
+            progress = nil
             visit?.flush()
             visit = nil
             readyFallback?.cancel()
@@ -336,18 +350,21 @@ struct ReaderWebView: UIViewRepresentable {
             cover = nil
         }
 
+        private func coverViewport(in view: WKWebView) {
+            coveringPassage = pendingPassage != nil
+            guard cover == nil else { return }
+            let snapshot = documentURL != nil ? view.snapshotView(afterScreenUpdates: false) : nil
+            guard let placeholder = snapshot ?? (coveringPassage ? UIView() : nil) else { return }
+            placeholder.backgroundColor = view.backgroundColor
+            placeholder.frame = view.bounds
+            placeholder.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            placeholder.accessibilityElementsHidden = true
+            view.addSubview(placeholder)
+            cover = placeholder
+        }
+
         func render(_ html: String, style: ReaderTemplate.Style, next: String? = nil, in view: WKWebView) {
-            if cover == nil {
-                let snapshot = documentURL != nil ? view.snapshotView(afterScreenUpdates: false) : nil
-                if let placeholder = snapshot ?? (pendingPassage != nil ? UIView() : nil) {
-                    placeholder.backgroundColor = view.backgroundColor
-                    placeholder.frame = view.bounds
-                    placeholder.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                    placeholder.accessibilityElementsHidden = true
-                    view.addSubview(placeholder)
-                    cover = placeholder
-                }
-            }
+            coverViewport(in: view)
             readyFallback?.cancel()
             cancelHighlightPaint()
             finished = false
@@ -410,12 +427,17 @@ struct ReaderWebView: UIViewRepresentable {
             Diagnostics.visible(articleID)
             guard let snapshot = cover else { return }
             cover = nil
-            if reduceMotion {
+            // Never blend the previous viewport with the revealed passage.
+            if coveringPassage || (!advancing && reduceMotion) {
                 snapshot.removeFromSuperview()
-            } else {
-                UIView.animate(withDuration: 0.16) { snapshot.alpha = 0 } completion: { _ in
-                    snapshot.removeFromSuperview()
-                }
+                return
+            }
+            let nudge = advancing && !reduceMotion
+            UIView.animate(withDuration: advancing ? 0.2 : 0.16, delay: 0, options: .curveEaseOut) {
+                if nudge { snapshot.transform = CGAffineTransform(translationX: 0, y: -12) }
+                snapshot.alpha = 0
+            } completion: { _ in
+                snapshot.removeFromSuperview()
             }
         }
 
@@ -447,8 +469,14 @@ struct ReaderWebView: UIViewRepresentable {
             guard finished, let url = documentURL, renderedNext != next else { return }
             renderedNext = next
             view.callAsyncJavaScript(
-                "if (location.href === page) document.querySelector('main > footer').textContent = title;",
-                arguments: ["page": url.absoluteString, "title": next.map { "Next: " + $0 } ?? ""],
+                """
+                if (location.href === page) {
+                    const footer = document.querySelector("main > footer");
+                    footer.querySelector("strong").textContent = title;
+                    footer.hidden = !available;
+                }
+                """,
+                arguments: ["page": url.absoluteString, "title": next ?? "", "available": next != nil],
                 in: nil, in: Self.world, completionHandler: nil
             )
         }
@@ -519,6 +547,8 @@ struct ReaderWebView: UIViewRepresentable {
             var arguments = ["page": url.absoluteString, "items": payload.items]
             var script = "if (location.href !== page) return null; return paperHighlights.render(JSON.parse(items));"
             if let passage = payload.passage {
+                // A chip jump reuses the loaded page, bypassing render's navigation cover.
+                coverViewport(in: view)
                 arguments["passage"] = passage
                 script = """
                     if (location.href !== page) return false;
@@ -602,17 +632,20 @@ struct ReaderWebView: UIViewRepresentable {
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, message.frameInfo.request.url == documentURL,
                   let webView = message.webView,
-                  let body = message.body as? [String: Any] else { return }
-            if body["kind"] as? String == "ready" {
+                  let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
+            if kind == "ready" {
                 ready(in: webView)
                 return
             }
             guard let view = webView as? SelectionWebView else { return }
-            switch body["kind"] as? String {
-            case "position":
-                if let value = body["value"] as? Double, value.isFinite {
-                    visit?.scroll(to: value)
-                }
+            switch kind {
+            case "progress", "position":
+                guard let value = body["value"] as? Double, value.isFinite else { return }
+                progress?.fraction = min(1, max(0, value))
+                if kind == "position" { visit?.scroll(to: value) }
+            case "advance":
+                guard finished, pull.enabled, let next, body["title"] as? String == next else { return }
+                onAdvance?()
             case "selection":
                 view.hasPassageSelection = body["available"] as? Bool == true
                 pull.hasSelection = body["selected"] as? Bool == true

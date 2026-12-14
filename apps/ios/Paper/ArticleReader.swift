@@ -34,7 +34,34 @@ struct ReaderAppearanceButton: View {
     }
 }
 
+@Observable @MainActor
+final class ReaderProgress {
+    var fraction = 0.0
+}
+
+// Observe the scroll fraction here so each scroll doesn't rebuild the reader.
+private struct ReaderProgressLine: View {
+    @Environment(\.paperTheme) private var theme
+    let progress: ReaderProgress
+
+    var body: some View {
+        let fraction = progress.fraction
+        GeometryReader { proxy in
+            theme.accent.frame(width: proxy.size.width * CGFloat(fraction))
+        }
+        .frame(height: 2)
+        .transaction { $0.animation = nil }
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Reading progress")
+        .accessibilityValue(Text(verbatim: "\(Int((fraction * 100).rounded()))%"))
+        .accessibilityIdentifier("reader-progress")
+    }
+}
+
 struct ArticleReader: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var progress = ReaderProgress()
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -100,6 +127,7 @@ struct ArticleReader: View {
         VStack(spacing: 0) {
             reader
             articleBar
+                .overlay(alignment: .top) { ReaderProgressLine(progress: progress) }
         }
         .sheet(item: $editor) { NoteEditor(target: $0, store: highlights) }
         .sheet(item: $export) { HighlightShareSheet(request: $0, api: api, onExpired: onExpired) }
@@ -141,13 +169,15 @@ struct ArticleReader: View {
         ReaderWebView(
             article: article, offline: !offline.isOnline, textSize: textSize, font: settings.font,
             lineSpacing: settings.lineSpacing, column: settings.column,
-            position: position, store: offline,
+            position: position, progress: progress, store: offline,
             selected: article.summary.id == entry.id, next: stories.neighbor(1),
             onPull: { state in
                 if state == .ready, pull != .ready { thresholdFeedback += 1 }
                 pull = state
             },
-            advance: { if stories.selection == article.summary.id { move(by: 1, pull: true) } },
+            advance: { pulled in
+                if stories.selection == article.summary.id { move(by: 1, pull: pulled) }
+            },
             highlights: highlights.highlights(for: article.summary.id),
             services: offline.isOnline ? services : ReaderServices(),
             passageAction: perform, editNote: { editor = highlights.target($0, in: entry.id) },
@@ -168,14 +198,16 @@ struct ArticleReader: View {
                 Label(pull == .ready ? "Release for \(next.headline)" : "Pull up for \(next.headline)",
                       systemImage: pull == .ready ? "arrow.up.circle.fill" : "arrow.up")
                     .font(.inter(13, .semibold))
-                    .foregroundStyle(theme.muted)
+                    .foregroundStyle(pull == .ready ? theme.signal : theme.muted)
                     .lineLimit(2)
+                    .offset(y: pull == .ready || reduceMotion ? 0 : 6)
+                    .animation(reduceMotion ? nil : .spring(duration: 0.25, bounce: 0.28), value: pull)
                     .padding(12)
                     .background(theme.readerBackground)
                     .allowsHitTesting(false)
             }
         }
-        .sensoryFeedback(.impact(weight: .light), trigger: thresholdFeedback)
+        .sensoryFeedback(.impact(weight: .medium), trigger: thresholdFeedback)
     }
 
     private var readerWithControls: some View {
@@ -293,6 +325,7 @@ struct ArticleReader: View {
                 confirmingCancel = false
                 readerTestState = ""
                 pull = .idle
+                progress.fraction = 0
             }
             .onDisappear { buffer.retain([]) }
             .task(id: automaticTarget) {

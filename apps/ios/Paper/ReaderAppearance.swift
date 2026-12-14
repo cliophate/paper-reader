@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ReaderAppearance: View {
     @Environment(\.paperTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
     @State private var contentHeight: CGFloat?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -120,7 +121,7 @@ struct ReaderAppearance: View {
                 }
                 .frame(width: 40, height: 40)
                 .clipShape(Circle())
-                .overlay { Circle().strokeBorder(theme.line) }
+                .overlay { Circle().strokeBorder(theme.line, lineWidth: 1 / displayScale) }
                 .padding(4)
                 .overlay {
                     if selected { Circle().strokeBorder(theme.accent, lineWidth: 2) }

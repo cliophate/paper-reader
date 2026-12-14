@@ -47,6 +47,7 @@ final class BriefingLibraryModel {
 struct BriefingLibrary: View {
     @Environment(\.paperTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
+    @State private var titleVisible = true
     @State private var canGenerate = false
     @State private var starting = false
     @State private var job: BriefingJob?
@@ -63,8 +64,9 @@ struct BriefingLibrary: View {
     private var online: Bool { model.offline.isOnline }
     private var running: Bool { job?.status == .running }
 
-    var body: some View {
+    private var briefingList: some View {
         List {
+            StoryListHeader(title: "Briefings", subtitle: nil, visible: $titleVisible)
             if let issue = library.issue {
                 status(issue)
             }
@@ -87,31 +89,45 @@ struct BriefingLibrary: View {
             if let items = library.summaries {
                 if items.isEmpty, library.issue == nil {
                     ContentUnavailableView("No briefings", systemImage: "newspaper")
-                        .listRowBackground(theme.bg)
+                        .listRowBackground(theme.panel)
                 }
                 ForEach(items) { briefing in briefingRow(briefing) }
             } else if library.issue == nil {
                 ProgressView("Loading briefings")
-                    .listRowBackground(theme.bg)
+                    .listRowBackground(theme.panel)
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(theme.bg.ignoresSafeArea())
-        .navigationTitle("Briefings")
-        .toolbar {
-            if online && canGenerate {
-                ToolbarItem(placement: .topBarTrailing) {
+        .background(theme.panel.ignoresSafeArea())
+        .refreshable { await library.refresh(model: model, onExpired: onExpired) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            briefingList
+            ColumnBar {
+                Button("Refresh briefings", systemImage: "arrow.clockwise") {
+                    Task { await library.refresh(model: model, onExpired: onExpired) }
+                }
+                .frame(width: 44, height: 44)
+                .disabled(!model.offline.canRequestServer)
+                Spacer(minLength: 0)
+                if online && canGenerate {
                     Menu("New briefing", systemImage: "plus") {
                         ForEach(BriefingKind.allCases, id: \.self) { kind in
                             Button(kind.title) { Task { await generate(kind) } }
                         }
                     }
+                    .frame(width: 44, height: 44)
                     .disabled(starting || running)
                 }
             }
+            .buttonStyle(ColumnButtonStyle())
+            .foregroundStyle(theme.muted)
         }
-        .refreshable { await library.refresh(model: model, onExpired: onExpired) }
+        .navigationTitle(titleVisible ? "" : "Briefings")
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: scenePhase == .active ? online : nil) {
             if scenePhase == .active { await library.refresh(model: model, onExpired: onExpired) }
         }
@@ -134,12 +150,12 @@ struct BriefingLibrary: View {
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Image(systemName: "circle.fill")
                     .font(.system(size: 6))
-                    .foregroundStyle(briefing.isRead ? Color.clear : theme.signal)
+                    .foregroundStyle(briefing.isRead ? Color.clear : theme.ink.opacity(0.55))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(briefing.headline)
-                        .font(.literata(18, relativeTo: .headline))
-                        .foregroundStyle(theme.ink)
+                        .font(.inter(15, briefing.isRead ? .regular : .semibold, relativeTo: .headline))
+                        .foregroundStyle(briefing.isRead ? theme.muted : theme.ink)
                     if let date = briefing.date {
                         Text(date, format: .dateTime.month(.abbreviated).day().year().hour().minute())
                     }
@@ -156,6 +172,8 @@ struct BriefingLibrary: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected == briefing.id ? [.isSelected] : [])
         .accessibilityIdentifier("library-briefing-\(briefing.id)")
+        .listRowInsets(.init(top: 5, leading: 10, bottom: 5, trailing: 14))
+        .listRowSeparator(.hidden)
         .listRowBackground(PaperRowBackground(selected: selected == briefing.id))
     }
 

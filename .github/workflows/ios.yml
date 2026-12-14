@@ -21,7 +21,8 @@ concurrency:
 
 jobs:
   ipa:
-    runs-on: &macos-runner macos-26-intel
+    # Cold simulator launches on the Intel pool can exhaust the suite's time budget.
+    runs-on: macos-26
     timeout-minutes: 60
     env: &xcode-env
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -165,7 +166,7 @@ jobs:
     name: Upload to TestFlight
     needs: testflight-credentials
     if: needs.testflight-credentials.outputs.ready == 'true'
-    runs-on: *macos-runner
+    runs-on: macos-26-intel
     timeout-minutes: 30
     env: *xcode-env
     defaults: *ios-defaults
