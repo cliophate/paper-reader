@@ -12,6 +12,7 @@ struct StoryFilters: View {
     let filter: StoryFilter
     let title: String
     let unreadCount: Int?
+    let navigation: NavigationSnapshot?
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
 
@@ -141,14 +142,16 @@ struct StoryFilters: View {
         stories.markingRead = true
         defer { stories.markingRead = false }
         do {
-            let receipt: PaperAPI.ReadReceipt
-            if let preview {
-                receipt = try await api.confirmRead(preview)
-            } else {
-                receipt = try await api.markStreamRead(filter.requestStream)
+            let receipt = try await stories.markAll(in: filter, navigation: navigation, previewCount: preview?.count) {
+                if let preview { return try await api.confirmRead(preview) }
+                return try await api.markStreamRead(filter.requestStream)
             }
             Diagnostics.record(.markAllRead)
-            await onUpdate()
+            // Navigation and offline sync can take longer than the write. Show Undo immediately.
+            Task {
+                await onUpdate()
+                stories.finishCountRefresh(receipt.id)
+            }
             guard stories.isCurrent(filter) else { return }
             // Only the automatic switch after Mark all carries its Undo to Unread.
             var destination = filter
@@ -157,7 +160,10 @@ struct StoryFilters: View {
             if destination != filter {
                 readFilter = destination.readFilter
             } else {
-                await stories.reloadCurrent(api: api, offline: offline, onExpired: onExpired)
+                Task {
+                    guard stories.isCurrent(filter), stories.receipt?.id == receipt.id else { return }
+                    await stories.reloadCurrent(api: api, offline: offline, onExpired: onExpired)
+                }
             }
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
@@ -175,6 +181,7 @@ struct StoryFilters: View {
         defer { stories.markingRead = false }
         do {
             try await api.undoRead(token)
+            stories.finishCountRefresh(receipt.id)
             if stories.isCurrent(filter) {
                 stories.receipt = nil
                 if let ids = receipt.ids { stories.applyRead(false, to: ids) }
@@ -259,5 +266,53 @@ extension NavigationSnapshot {
         }
         let start = sources.firstIndex { $0.0 == stream }.map { $0 + 1 } ?? 0
         return (sources.dropFirst(start) + sources.prefix(start)).first { $0.0 != stream && $0.1 > 0 }?.0
+    }
+}
+
+struct BulkRead {
+    let filter: StoryFilter
+    private var visible = UnreadDeltas()
+    private let previewCount: Int?
+
+    var wholeStream: Bool { filter.query.isEmpty && filter.readFilter != .starred }
+
+    init(filter: StoryFilter, entries: [Entry], pinnedID: String?, previewCount: Int?) {
+        self.previewCount = previewCount
+        self.filter = filter
+        for row in entries where includes(row, pinnedID: pinnedID) {
+            visible.add(-1, feed: row.feedId, labels: row.labels?.compactMap(\.id) ?? [])
+        }
+    }
+
+    func includes(_ entry: Entry, pinnedID: String?) -> Bool {
+        entry.id != pinnedID && !entry.read && filter.readFilter.includes(entry)
+    }
+
+    func sidebar(_ navigation: NavigationSnapshot) -> NavigationSnapshot {
+        var feeds = visible.feeds
+        var labels = visible.labels
+        // Search, view and starred previews give a total, not a breakdown by feed.
+        // For whole feeds and folders we can also clear counts beyond the loaded page.
+        if wholeStream {
+            switch filter.stream {
+            case .all:
+                for folder in navigation.folders {
+                    for feed in folder.feeds { feeds[feed.id] = -feed.unread }
+                }
+                for feed in navigation.uncategorized { feeds[feed.id] = -feed.unread }
+                for label in navigation.labels ?? [] { labels[label.id] = -(label.unreadCount ?? 0) }
+            case .category(let id):
+                for feed in navigation.folders.first(where: { $0.id == id })?.feeds ?? [] {
+                    feeds[feed.id] = -feed.unread
+                }
+            case .feed(let id):
+                if let count = navigation.unreadCount(in: filter.stream) { feeds[id] = -count }
+            case .label(let id):
+                if let count = navigation.unreadCount(in: filter.stream) { labels[id] = -count }
+            case .starred, .view: break
+            }
+        }
+        let total = wholeStream && filter.stream == .all ? 0 : previewCount.map { max(0, navigation.unread - $0) }
+        return navigation.adjustingCounts(unreadByFeed: feeds, unreadByLabel: labels, unreadTotal: total)
     }
 }

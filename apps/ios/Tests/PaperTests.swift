@@ -143,6 +143,28 @@ final class PaperTests: XCTestCase {
         XCTAssertEqual(navigation.nextUnread(after: other), feed)
     }
 
+    func testFollowingFoldersUseSidebarOrderWithoutWrapping() {
+        let a = Feed(id: "a", title: "A", url: "", unread: 1)
+        let b = Feed(id: "b", title: "B", url: "", unread: 0)
+        let c = Feed(id: "c", title: "C", url: "", unread: 1)
+        let folders = [a, b, c].map { Folder(id: $0.id, title: $0.title, unread: $0.unread, feeds: [$0]) }
+        let navigation = NavigationSnapshot(unread: 2, starred: 1, folders: folders, uncategorized: [], savedViews: [])
+        func candidates(_ stream: Paper.Stream, _ state: ReadFilter, query: String = "") -> [String] {
+            let filter = StoryFilter(stream: stream, query: query, readFilter: state)
+            return FolderRequest(current: "last", filter: filter, navigation: navigation,
+                                 stars: [.feed("b"): 1], online: true)?.candidates.map(\.id) ?? []
+        }
+        XCTAssertEqual(candidates(.category("a"), .all), ["b", "c"])
+        XCTAssertEqual(candidates(.category("a"), .unread), ["c"])
+        XCTAssertEqual(candidates(.feed("a"), .starred), ["b"])
+        XCTAssertEqual(candidates(.feed("c"), .all), [])
+        XCTAssertEqual(candidates(.label(1), .unread), ["a", "c"])
+        XCTAssertEqual(candidates(.view("saved"), .all), ["a", "b", "c"])
+        XCTAssertEqual(candidates(.category("c"), .all), [])
+        XCTAssertEqual(candidates(.all, .unread), [])
+        XCTAssertEqual(candidates(.category("a"), .all, query: "coast"), [])
+    }
+
     func testRelativeReadUsesStreamOrderAndTheDisplayedSearchSnapshot() throws {
         let page: EntryPage = try fixture("entries")
         var rows = page.items
@@ -281,6 +303,8 @@ final class PaperTests: XCTestCase {
         XCTAssertTrue(html.contains("<strong>&lt;River&gt; &amp; sea</strong></button></footer>"))
         XCTAssertTrue(ReaderTemplate.render(item.entry, style: style).contains("<footer hidden>"))
         XCTAssertTrue(html.contains(#"data-position="0.25""#))
+        let folder = ReaderTemplate.render(item.entry, style: style, next: "Delta", nextLabel: "Next folder · Arts & Tech")
+        XCTAssertTrue(folder.contains("<span>Next folder · Arts &amp; Tech</span>"))
     }
 
     @MainActor
@@ -300,11 +324,39 @@ final class PaperTests: XCTestCase {
         let html = ReaderTemplate.render(article, theme: .light)
 
         XCTAssertTrue(html.contains("<h1>A &amp; B &lt; C</h1>"))
+        XCTAssertTrue(html.contains(#"role="button" aria-label="Open original article" href="https://example.org/?a=1&amp;b=2""#))
         XCTAssertTrue(html.contains("A &lt; B"))
         XCTAssertTrue(html.contains("Alex&#39;s &amp; Jo"))
         XCTAssertTrue(html.contains("?a=1&amp;b=2"))
         XCTAssertTrue(html.contains("<li>&lt;Charts&gt;</li>"))
         XCTAssertTrue(html.contains("<article data-passage-body=\"feed\"><p>Synthetic article</p></article>"))
+    }
+
+    @MainActor
+    func testReaderTemplateReplacesFramesWithSafeLinksInsideTheColumn() throws {
+        struct Item: Decodable { let entry: Article }
+        let item: Item = try fixture("article-harbor")
+        let markup = """
+        <p>Before</p><iframe width="1280" src="https://www.youtube-nocookie.com/embed/a_1-x?rel=0"></iframe>
+        <iframe src='//youtube.com/embed/second'></iframe>
+        <iframe src="/charts?a=1&amp;b=2" width="1000">Fallback</iframe>
+        <iframe src="javascript:alert(1)"></iframe><iframe src="https://user@example.com/"></iframe>
+        <p>After</p>
+        """
+        let article = Article(summary: item.entry.summary, author: "", url: "https://notes.example.org/story",
+                              contentHtml: markup, fullText: false, labels: [])
+        let html = ReaderTemplate.render(article, theme: .black)
+        XCTAssertFalse(html.contains("<iframe"))
+        XCTAssertFalse(html.contains("Fallback"))
+        XCTAssertFalse(html.contains("javascript:"))
+        XCTAssertFalse(html.contains("user@example"))
+        XCTAssertTrue(html.contains(#"href="https://www.youtube.com/watch?v=a_1-x" aria-label="Open video, youtube.com""#))
+        XCTAssertTrue(html.contains(#"href="https://www.youtube.com/watch?v=second""#))
+        XCTAssertTrue(html.contains(#"href="https://notes.example.org/charts?a=1&amp;b=2" aria-label="Open embed, notes.example.org""#))
+        XCTAssertTrue(html.contains("embed, object { max-width: 100%"))
+        XCTAssertTrue(html.contains("default-src 'none'; script-src 'none'"))
+        XCTAssertFalse(html.contains("frame-src"))
+        XCTAssertTrue(ReaderTemplate.body(article).hasSuffix("<p>After</p>"))
     }
 
     @MainActor

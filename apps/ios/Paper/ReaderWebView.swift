@@ -40,6 +40,7 @@ struct ReaderWebView: UIViewRepresentable {
     let store: OfflineLibrary
     let selected: Bool
     let next: Entry?
+    let nextLabel: String
     let onPull: (ReaderPull) -> Void
     let advance: (_ pulled: Bool) -> Void
     let highlights: [ReaderHighlight]
@@ -134,8 +135,11 @@ struct ReaderWebView: UIViewRepresentable {
         coordinator.pull.advance = { [advance] in advance(true) }
         coordinator.onAdvance = { [advance] in advance(false) }
         coordinator.progress = selected ? progress : nil
-        let footerChanged = selected && coordinator.next != next?.headline
-        if selected { coordinator.next = next?.headline }
+        let footerChanged = selected && (coordinator.next != next?.headline || coordinator.nextLabel != nextLabel)
+        if selected {
+            coordinator.next = next?.headline
+            coordinator.nextLabel = nextLabel
+        }
         coordinator.pull.enabled = selected && next != nil
         coordinator.openLink = openLink
         coordinator.onError = onError
@@ -160,7 +164,8 @@ struct ReaderWebView: UIViewRepresentable {
             coordinator.visit?.flush()
             coordinator.pendingPassage = passage
             coordinator.visit = ReadingVisit(id: article.summary.id, position: position, store: store)
-            let html = ReaderTemplate.render(article, style: style, offline: offline, position: position, next: next?.headline)
+            let html = ReaderTemplate.render(article, style: style, offline: offline, position: position,
+                                             next: next?.headline, nextLabel: nextLabel)
             coordinator.advancing = coordinator.nextID == article.summary.id
             coordinator.render(html, style: style, next: next?.headline, in: view)
         } else {
@@ -266,6 +271,7 @@ struct ReaderWebView: UIViewRepresentable {
         var visit: ReadingVisit?
         var articleID: String? { visit?.id }
         var next: String?
+        var nextLabel = "Up next"
         var nextID: String?
         var advancing = false
         var onAdvance: (() -> Void)?
@@ -284,6 +290,7 @@ struct ReaderWebView: UIViewRepresentable {
         private var hasPaintedHighlights = false
         private var renderedStyle: ReaderTemplate.Style?
         private var renderedNext: String?
+        private var renderedLabel = "Up next"
         var requestedArticle: Article?
         var pendingPassage: PassageAnchor?
         private var renderedArticle: Article?
@@ -392,6 +399,7 @@ struct ReaderWebView: UIViewRepresentable {
             highlightMenu?.dismissMenu()
             renderedStyle = style
             renderedNext = next
+            renderedLabel = nextLabel
             self.next = next
             renderedArticle = requestedArticle
             let url = URL(string: "\(ReaderTemplate.origin)/\(UUID().uuidString)")!
@@ -482,17 +490,19 @@ struct ReaderWebView: UIViewRepresentable {
         }
 
         func updateFooter(in view: WKWebView) {
-            guard finished, let url = documentURL, renderedNext != next else { return }
+            guard finished, let url = documentURL, renderedNext != next || renderedLabel != nextLabel else { return }
             renderedNext = next
+            renderedLabel = nextLabel
             view.callAsyncJavaScript(
                 """
                 if (location.href === page) {
                     const footer = document.querySelector("main > footer");
+                    footer.querySelector("span").textContent = label;
                     footer.querySelector("strong").textContent = title;
                     footer.hidden = !available;
                 }
                 """,
-                arguments: ["page": url.absoluteString, "title": next ?? "", "available": next != nil],
+                arguments: ["page": url.absoluteString, "title": next ?? "", "label": nextLabel, "available": next != nil],
                 in: nil, in: Self.world, completionHandler: nil
             )
         }

@@ -62,6 +62,7 @@ private struct ReaderProgressLine: View {
 struct ArticleReader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var progress = ReaderProgress()
+    @State private var folderNotice: String?
     @Environment(\.paperTheme) private var theme
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -108,8 +109,13 @@ struct ArticleReader: View {
     var initialArticle: Article? = nil
     var passage: PassageAnchor? = nil
 
+    var nextFolder: FolderPage? = nil
+    var openFolder: ((FolderPage) -> Void)? = nil
+
+    private var nextEntry: Entry? { stories.neighbor(1) ?? nextFolder?.first }
+
     private var neighbors: ReaderNeighbors {
-        ReaderNeighbors(current: entry.id, previous: stories.neighbor(-1)?.id, next: stories.neighbor(1)?.id)
+        ReaderNeighbors(current: entry.id, previous: stories.neighbor(-1)?.id, next: nextEntry?.id)
     }
 
     private var displayedArticle: Article? {
@@ -128,6 +134,22 @@ struct ArticleReader: View {
     var body: some View {
         VStack(spacing: 0) {
             reader
+                .overlay(alignment: .top) {
+                    if let folderNotice {
+                        Text(folderNotice)
+                            .font(.inter(13, relativeTo: .footnote))
+                            .foregroundStyle(theme.muted)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(theme.readerBackground, in: .capsule)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                            .task(id: entry.id) {
+                                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { self.folderNotice = nil }
+                            }
+                    }
+                }
             articleBar
                 .overlay(alignment: .top) { ReaderProgressLine(progress: progress) }
         }
@@ -172,7 +194,8 @@ struct ArticleReader: View {
             article: article, offline: !offline.isOnline, textSize: textSize, font: settings.font,
             lineSpacing: settings.lineSpacing, column: settings.column,
             position: position, progress: progress, store: offline,
-            selected: article.summary.id == entry.id, next: stories.neighbor(1),
+            selected: article.summary.id == entry.id, next: nextEntry,
+            nextLabel: nextFolder.map { "Next folder · \($0.title)" } ?? "Up next",
             onPull: { state in
                 if state == .ready, pull != .ready { thresholdFeedback += 1 }
                 pull = state
@@ -198,7 +221,7 @@ struct ArticleReader: View {
         #endif
         .allowsHitTesting(article.summary.id == entry.id)
         .overlay(alignment: .bottom) {
-            if pull != .idle, let next = stories.neighbor(1) {
+            if pull != .idle, let next = nextEntry {
                 Label(pull == .ready ? "Release for \(next.headline)" : "Pull up for \(next.headline)",
                       systemImage: pull == .ready ? "arrow.up.circle.fill" : "arrow.up")
                     .font(.inter(13, .semibold))
@@ -450,17 +473,12 @@ struct ArticleReader: View {
             fullArticleButton
             ReaderAppearanceButton(isPresented: $presentation.showingAppearance, settings: settings,
                                    api: api, onExpired: onExpired)
-            VStack {
-                Button("Next article", systemImage: "chevron.down") { move(by: 1) }
-                    .keyboardShortcut(shortcut("j"))
-                    .disabled(!stories.hasNext || stories.loading)
-            }
-            // Keep Previous reachable by touch even at the last article.
-            .contentShape(Rectangle())
-            .contextMenu {
-                Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
-                    .disabled(!stories.hasPrevious)
-            }
+            Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
+                .keyboardShortcut(shortcut("k"))
+                .disabled(!stories.hasPrevious)
+            Button("Next article", systemImage: "chevron.down") { move(by: 1) }
+                .keyboardShortcut(shortcut("j"))
+                .disabled((!stories.hasNext && nextFolder == nil) || stories.loading)
             shareButton
         }
         .buttonStyle(ColumnButtonStyle())
@@ -491,9 +509,6 @@ struct ArticleReader: View {
         Menu("More", systemImage: "ellipsis") {
             safariButton
             exportHighlightsButton
-            Button("Previous article", systemImage: "chevron.up") { move(by: -1) }
-                .keyboardShortcut(shortcut("k"))
-                .disabled(!stories.hasPrevious)
             if fullTextAvailable { fullTextMenu }
             Button("Copy link", systemImage: "link") {
                 if let originalURL { UIPasteboard.general.url = originalURL }
@@ -692,7 +707,7 @@ struct ArticleReader: View {
         }
         .id(current.read)
         .keyboardShortcut(shortcut("m"))
-        .disabled(updating)
+        .disabled(updating || stories.markingAll)
     }
 
     private func shortcut(_ key: KeyEquivalent) -> KeyboardShortcut? {
@@ -701,6 +716,12 @@ struct ArticleReader: View {
 
     private func move(by step: Int, pull: Bool = false) {
         Diagnostics.record(pull ? .pullToNext : step > 0 ? .nextButton : .previousButton)
+        if step > 0, let nextFolder, let openFolder {
+            openFolder(nextFolder)
+            folderNotice = nextFolder.title
+            return
+        }
+        folderNotice = nil
         Task { await stories.move(by: step, api: api, offline: offline, filter: filter, onExpired: onExpired) }
     }
 
