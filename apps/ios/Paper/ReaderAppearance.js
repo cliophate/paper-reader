@@ -31,7 +31,8 @@
     const bridge = window.webkit.messageHandlers.readerHighlights;
     const saved = Math.max(0, Math.min(1, Number(main.dataset.position) || 0));
     const maximum = () => Math.max(0, document.documentElement.scrollHeight - innerHeight);
-    // Display progress tracks layout even when no reading position should be saved.
+    // Scrolling uses the throttled position message. Layout and restoration can
+    // move the line without recording a new reading position.
     const next = main.querySelector?.(":scope > footer > button");
     let lastProgress;
     function reportProgress() {
@@ -60,6 +61,7 @@
         if (!restoring) return;
         scrollTo({ top: maximum() * saved, behavior: "instant" });
         restoredTop = scrollY;
+        reportProgress();
     }
 
     const layout = restoring ? new ResizeObserver(restoreFraction) : null;
@@ -84,8 +86,12 @@
     let pendingPosition = null;
     let positionTimer = null;
     function postPosition(value) {
-        if (value === lastSentPosition) return;
+        if (value === lastSentPosition) {
+            if (value !== lastProgress) reportProgress();
+            return;
+        }
         lastSentPosition = value;
+        lastProgress = value;
         bridge.postMessage({ kind: "position", value });
     }
     function flushPosition() {
@@ -120,7 +126,6 @@
     }
 
     addEventListener("scroll", () => {
-        reportProgress();
         if (restoring && Math.abs(scrollY - restoredTop) <= 1) return;
         release();
         const height = maximum();
@@ -165,6 +170,7 @@
         },
         async replaceBody(html, source, metadata) {
             await initialLayout;
+            flushPosition();
             release();
             ++revision;
             const y = Math.max(0, scrollY);

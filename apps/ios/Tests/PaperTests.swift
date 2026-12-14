@@ -551,18 +551,27 @@ final class PaperTests: XCTestCase {
         function scrollTo({ top }) { scrollY = top; }
         const document = {
             documentElement: { scrollHeight: 1600 },
-            querySelector() { return { dataset: { position: "0" }, querySelectorAll: () => [] }; },
+            querySelector() {
+                return {
+                    dataset: { position: "0" },
+                    querySelector: selector => selector.includes("footer") ? { addEventListener() {} } : null,
+                    querySelectorAll: () => []
+                };
+            },
             fonts: { ready: Promise.resolve() }
         };
         """)
         context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
-        XCTAssertEqual(context.evaluateScript("observed")?.toInt32(), 0)
+        // One layout observer for progress and no restoration observer at the top.
+        XCTAssertEqual(context.evaluateScript("observed")?.toInt32(), 1)
         let throttled = context.evaluateScript("""
+        posted.length = 0;
         for (let i = 1; i <= 10; i++) { scrollY = i * 50; handlers.scroll(); }
         const before = posted.filter(m => m.kind === "position");
         handlers.scrollend();
         const after = posted.filter(m => m.kind === "position");
-        before.length === 1 && before[0].value === 0.05 && after.length === 2 && after[1].value === 0.5 && cleared === 1;
+        before.length === 1 && before[0].value === 0.05 && after.length === 2 && after[1].value === 0.5 &&
+            cleared === 1 && !posted.some(m => m.kind === "progress");
         """)
         XCTAssertNil(context.exception?.toString())
         XCTAssertEqual(throttled?.toBool(), true)

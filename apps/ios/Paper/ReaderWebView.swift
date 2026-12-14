@@ -632,24 +632,20 @@ struct ReaderWebView: UIViewRepresentable {
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, message.frameInfo.request.url == documentURL,
                   let webView = message.webView,
-                  let body = message.body as? [String: Any] else { return }
-            if body["kind"] as? String == "ready" {
+                  let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
+            if kind == "ready" {
                 ready(in: webView)
                 return
             }
             guard let view = webView as? SelectionWebView else { return }
-            switch body["kind"] as? String {
-            case "progress":
-                if let value = body["value"] as? Double, value.isFinite {
-                    progress?.fraction = min(1, max(0, value))
-                }
+            switch kind {
+            case "progress", "position":
+                guard let value = body["value"] as? Double, value.isFinite else { return }
+                progress?.fraction = min(1, max(0, value))
+                if kind == "position" { visit?.scroll(to: value) }
             case "advance":
                 guard finished, pull.enabled, let next, body["title"] as? String == next else { return }
                 onAdvance?()
-            case "position":
-                if let value = body["value"] as? Double, value.isFinite {
-                    visit?.scroll(to: value)
-                }
             case "selection":
                 view.hasPassageSelection = body["available"] as? Bool == true
                 pull.hasSelection = body["selected"] as? Bool == true

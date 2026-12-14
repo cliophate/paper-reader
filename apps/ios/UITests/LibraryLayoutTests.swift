@@ -151,18 +151,19 @@ final class LibraryLayoutTests: LibraryTestCase {
         _ = verifyMainActorResponsive(in: app, context: "after opening the sidebar",
                                       minimumSamples: afterLaunch + 2)
         let filter = app.segmentedControls["story-filter"]
-        let stream = app.descendants(matching: .any)["library-stream"].firstMatch
+        // A first-match lookup across every type faults in each node's AX attributes.
+        let stream = app.buttons.matching(identifier: "library-stream").element
         let hidden = app.buttons["library-show-all"]
-        let empty = app.descendants(matching: .any)["Harbor Review"].firstMatch
+        let empty = app.buttons["Harbor Review"]
         XCTAssertTrue(empty.waitForExistence(timeout: 10))
         filter.buttons["Unread"].tap()
         XCTAssertTrue(stream.wait(for: \.label, toEqual: "Unread", timeout: 10))
         XCTAssertTrue(hidden.waitForExistence(timeout: 10))
         XCTAssertFalse(empty.exists)
-        XCTAssertTrue(app.descendants(matching: .any)["Tidewatch"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Tidewatch"].exists)
         filter.buttons["Starred"].tap()
         XCTAssertTrue(stream.wait(for: \.label, toEqual: "Starred", timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any)["Tidewatch"].firstMatch.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Tidewatch"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(hidden.wait(for: \.isHittable, toEqual: true, timeout: 10))
         hidden.tap()
         XCTAssertTrue(filter.buttons["All"].wait(for: \.isSelected, toEqual: true, timeout: 10))
@@ -615,7 +616,7 @@ class LibraryTestCase: XCTestCase {
     @MainActor
     func launchLibrary(landscape: Bool = false, connect: Bool = false, harborRead: Bool = false,
                        longList: Bool = false, features: Bool = false, illustrated: Bool = false,
-                       kirby: Bool = false, discussion: Bool = false, waitForStories: Bool = true) throws -> XCUIApplication {
+                       kirby: Bool = false, discussion: Bool = false) throws -> XCUIApplication {
         var entries = try fixture("entries")
         // The filter test returns to a previously read story after switching streams.
         if harborRead {
@@ -773,7 +774,7 @@ class LibraryTestCase: XCTestCase {
 
         XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
         app.launch()
-        if !connect && waitForStories { waitForLibrary(in: app) }
+        if !connect { waitForLibrary(in: app) }
         return app
     }
 
@@ -1133,7 +1134,8 @@ class LibraryTestCase: XCTestCase {
         )).firstMatch
         // A cold simulator can take over a minute to start WebKit and load the bundled fonts.
         XCTAssertTrue(ready.waitForExistence(timeout: 90), "Expected WebKit to finish loading the article")
-        XCTAssertTrue(headline.exists, "Expected the article headline in WebKit")
+        // The script can report loaded fonts before WebKit publishes its accessibility tree.
+        XCTAssertTrue(headline.waitForExistence(timeout: 15), "Expected the article headline in WebKit")
     }
 
     @MainActor
