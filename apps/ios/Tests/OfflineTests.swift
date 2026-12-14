@@ -159,6 +159,72 @@ final class OfflineTests: XCTestCase {
     }
 
     @MainActor
+    func testMarkAllProjectsTheWholeFolderAndRollsBackOnFailure() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let offline = OfflineLibrary(directory: directory)
+        let unread = entry("first", time: 20)
+        let other = entry("second", time: 10)
+        let api = FixtureTransport(changes: [], library: [unread, other], pageSize: 1)
+        let filter = StoryFilter(stream: .category("design"), query: "", readFilter: .unread)
+        let feed = Feed(id: "feed", title: "Test", url: "", unread: 2)
+        let outside = Feed(id: "outside", title: "Tides", url: "", unread: 4)
+        let folder = Folder(id: "design", title: "Design", unread: 2, feeds: [feed])
+        let navigation = NavigationSnapshot(unread: 6, starred: 0, folders: [folder], uncategorized: [outside], savedViews: [])
+        let stories = StoryListModel()
+        await stories.reset(to: filter, api: api, offline: offline, onExpired: { XCTFail() })
+        stories.selection = unread.id
+        do {
+            _ = try await stories.markAll(in: filter, navigation: navigation) {
+                XCTAssertTrue(stories.hasMore)
+                XCTAssertEqual(stories.selected?.read, true)
+                XCTAssertEqual(stories.sidebar(navigation)?.unread, 4)
+                XCTAssertEqual(stories.sidebar(navigation)?.folders.first?.unread, 0)
+                XCTAssertEqual(stories.sidebar(navigation)?.uncategorized, [outside])
+                await stories.load(api: api, offline: offline, filter: filter, replacing: false, onExpired: { XCTFail() })
+                XCTAssertTrue(stories.displayed(other).read)
+                throw PaperError.unreachable
+            }
+            XCTFail("Expected the server failure")
+        } catch PaperError.unreachable {}
+        XCTAssertFalse(stories.markingAll)
+        XCTAssertEqual(stories.selected, unread)
+        XCTAssertEqual(stories.displayed(other), other)
+        XCTAssertEqual(stories.sidebar(navigation), navigation)
+        XCTAssertNil(stories.receipt)
+
+        let receipt = try await stories.markAll(in: filter, navigation: navigation) {
+            PaperAPI.ReadReceipt(count: 2, undoToken: "undo", ids: nil)
+        }
+        XCTAssertEqual(receipt.undoToken, "undo")
+        XCTAssertEqual(stories.sidebar(navigation)?.unread, 4)
+        stories.finishCountRefresh(receipt.id)
+        XCTAssertEqual(stories.sidebar(navigation), navigation)
+        XCTAssertTrue(stories.entries.allSatisfy(\.read))
+        XCTAssertTrue(stories.caughtUp(in: filter, online: true))
+    }
+
+    @MainActor
+    func testNextFolderKeepsSortAndSkipsEmptyProjectedPages() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let offline = OfflineLibrary(directory: directory)
+        let folder = Folder(id: "design", title: "Design", unread: 0, feeds: [])
+        let navigation = NavigationSnapshot(unread: 0, starred: 2, folders: [folder], uncategorized: [], savedViews: [])
+        let rows = [entry("plain", time: 1), entry("older", time: 2, starred: true), entry("newer", time: 3, starred: true)]
+        let api = FixtureTransport(changes: [], library: rows, order: "oldest", pageSize: 1)
+        let filter = StoryFilter(stream: .view("saved"), query: "", readFilter: .starred)
+        let request = try XCTUnwrap(FolderRequest(current: "last", filter: filter, navigation: navigation, stars: nil, online: true))
+        let page = await request.load(api: api, offline: offline, onExpired: { XCTFail() })
+        XCTAssertEqual(page?.filter, StoryFilter(stream: .category("design"), query: "", readFilter: .starred))
+        XCTAssertEqual(page?.first.id, "older")
+        XCTAssertEqual(page?.stories.entries, [rows[1]])
+        XCTAssertEqual(page?.stories.order, "oldest")
+        XCTAssertEqual(page?.stories.hasMore, true)
+        XCTAssertNil(page?.stories.selection)
+    }
+
+    @MainActor
     func testReadFiltersPinOnlyTheOpenArticleUntilTheStreamChanges() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -461,16 +527,14 @@ final class OfflineTests: XCTestCase {
         let all = SidebarSources(library, filter: .all, stars: nil)
         XCTAssertEqual(all.feeds, [second])
         XCTAssertEqual(all.folders.first?.feeds, [first])
-        XCTAssertEqual(all.hidden, 0)
         let unread = SidebarSources(library, filter: .unread, stars: nil)
-        XCTAssertEqual(unread.hidden, 1)
+        XCTAssertEqual(unread.folders, [folder])
         XCTAssertTrue(unread.feeds.isEmpty)
         let stars = SidebarSources(library, filter: .starred, stars: [.feed("second"): 3])
-        XCTAssertEqual(stars.hidden, 1)
         XCTAssertTrue(stars.folders.isEmpty)
         XCTAssertEqual(stars.feeds, [second])
         XCTAssertEqual(stars.counts[.feed("second")], 3)
-        XCTAssertEqual(SidebarSources(library, filter: .starred, stars: nil).hidden, 0)
+        XCTAssertEqual(SidebarSources(library, filter: .starred, stars: nil).folders, [folder])
     }
 
     @MainActor

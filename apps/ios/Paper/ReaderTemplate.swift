@@ -66,7 +66,35 @@ enum ReaderTemplate {
     }
 
     static func body(_ article: Article) -> String {
-        article.contentHtml.isEmpty ? "<p>\(escape(article.summary.excerpt))</p>" : article.contentHtml
+        let html = article.contentHtml
+        if html.isEmpty { return "<p>\(escape(article.summary.excerpt))</p>" }
+        guard html.range(of: "<iframe", options: .caseInsensitive) != nil else { return html }
+        // Paper supplies sanitized markup. Convert both the initial body and feed/full swaps.
+        return html.replacing(#/(?is)<iframe\b([^>]*)>.*?</iframe\s*>/#) { frame in
+            guard let source = frame.1.firstMatch(of: #/(?i)\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/#),
+                  let value = source.1 ?? source.2 ?? source.3 else { return "" }
+            let raw = String(value).replacingOccurrences(of: "&amp;", with: "&")
+            guard !raw.isEmpty, let url = URL(string: raw, relativeTo: article.originalURL)?.absoluteURL.readerLink,
+                  let host = url.host()?.lowercased() else { return "" }
+            return embedCard(url, host: host)
+        }
+    }
+
+    private static func embedCard(_ url: URL, host: String) -> String {
+        var target = url
+        let name = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let youtube = name == "youtube.com" || name == "youtube-nocookie.com"
+        if youtube, let match = url.path().firstMatch(of: #/^\/embed\/([A-Za-z0-9_-]+)\/?$/#) {
+            target = URL(string: "https://www.youtube.com/watch?v=\(match.1)") ?? url
+        }
+        let video = youtube || name == "player.vimeo.com"
+        let action = video ? "Open video" : "Open embed"
+        let label = escape(youtube ? "youtube.com" : name)
+        // Generated text keeps the card out of the passage offsets shared with the web reader.
+        return """
+        <a class="paper-embed" href="\(escape(target.absoluteString))" aria-label="\(action), \(label)" \
+        data-action="\(video ? "▶" : "↗") \(action)" data-host="\(label)"></a>
+        """
     }
 
     static func passageSource(_ article: Article) -> String {
@@ -74,13 +102,13 @@ enum ReaderTemplate {
     }
 
     static func render(_ article: Article, style: Style, offline: Bool = false,
-                       position: Double = 0, next: String? = nil) -> String {
+                       position: Double = 0, next: String? = nil, nextLabel: String = "Up next") -> String {
         let chips = article.labels.map { "<li>\(escape($0.title))</li>" }.joined()
         let labels = """
         <ul class="labels" aria-label="Article details">\(chips)<li hidden><button type="button" data-highlights></button></li></ul>
         """
         let footer = """
-        <footer\(next == nil ? " hidden" : "")><button type="button"><span>Up next</span>
+        <footer\(next == nil ? " hidden" : "")><button type="button"><span>\(escape(nextLabel))</span>
         <strong>\(escape(next ?? ""))</strong></button></footer>
         """
         return render(title: article.summary.headline, edition: article.summary.feedTitle,
@@ -116,6 +144,9 @@ enum ReaderTemplate {
         let feed = edition.map { #"<p class="feed">\#(escape($0))</p>"# } ?? ""
         let nonce = UUID().uuidString
         let base = baseURL.map { "<base href=\"\(escape($0.absoluteString))\">" } ?? ""
+        let original = baseURL.map {
+            #"<a role="button" aria-label="Open original article" href="\#(escape($0.absoluteString))"></a>"#
+        } ?? ""
         let basePolicy = base.isEmpty ? "'none'" : "https: http:"
         let mediaPolicy = offline ? "'none'" : "https:"
         let passageBody = source.isEmpty ? "" : " data-passage-body=\"\(source)\""
@@ -161,6 +192,9 @@ enum ReaderTemplate {
               font-family: 'Literata Variable', Georgia, serif; font-weight: 625;
               line-height: 1.16; letter-spacing: -.015em; margin: 8px 0;
             }
+            .article-title { position: relative; }
+            .article-title > a { position: absolute; inset: 0; touch-action: manipulation; }
+            .article-title > a:active { background: var(--soft); opacity: .4; }
             main > header:not(:has(.feed)) h1 { font-family: 'Inter Variable', system-ui, sans-serif; margin-top: 0; }
             .feed, .metadata, .labels { font: max(13px, .68rem)/1.5 'Inter Variable', system-ui, sans-serif; color: var(--muted); }
             .feed { margin: 0; font-weight: 600; color: color-mix(in srgb, var(--ink) 78%, transparent); }
@@ -223,7 +257,17 @@ enum ReaderTemplate {
             figure, blockquote { margin-inline: 0; }
             blockquote { border-inline-start: 2px solid var(--rule); padding-inline-start: 1em; color: var(--muted); }
             figcaption { font-size: .82em; color: var(--muted); }
-            img, video, audio, svg { max-width: 100%; }
+            img, video, audio, svg, embed, object { max-width: 100%; box-sizing: border-box; }
+            iframe { display: none; }
+            .paper-embed {
+              display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+              box-sizing: border-box; max-width: 100%; min-height: 44px; margin-block: 1em;
+              padding: 10px 14px; border-radius: 8px; background: var(--soft);
+              color: var(--ink); text-decoration: none; -webkit-user-select: none;
+              font: 500 max(14px, .75rem)/1.4 'Inter Variable', system-ui, sans-serif;
+            }
+            .paper-embed::before { content: attr(data-action); }
+            .paper-embed::after { content: attr(data-host); color: var(--muted); font-weight: 400; }
             img, video { height: auto; }
             pre, table { display: block; max-width: 100%; overflow-x: auto; }
             pre, code { background: var(--soft); border: 1px solid var(--rule); border-radius: 6px; }
@@ -239,7 +283,7 @@ enum ReaderTemplate {
           <main data-position="\(position)">
             <header>
               \(feed)
-              <h1>\(escape(title))</h1>
+              <div class="article-title"><h1>\(escape(title))</h1>\(original)</div>
               <p class="metadata">\(metadata)</p>
               \(labels)
             </header>

@@ -328,6 +328,8 @@ struct BriefingReader: View {
                 emptySlot
                 ReaderAppearanceButton(isPresented: $presentation.showingAppearance, settings: model.readingSettings,
                                        api: model.api, onExpired: onExpired)
+                // Previous, Next and Share.
+                emptySlot
                 emptySlot
                 emptySlot
             }

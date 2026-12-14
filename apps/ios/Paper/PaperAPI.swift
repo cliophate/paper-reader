@@ -103,8 +103,8 @@ struct NavigationSnapshot: Codable, Equatable {
     var labels: [SyncLabel]? = nil
 
     func adjustingCounts(unreadByFeed byFeed: [String: Int], unreadByLabel: [Int: Int] = [:],
-                         starredDelta: Int = 0) -> Self {
-        guard !byFeed.isEmpty || !unreadByLabel.isEmpty || starredDelta != 0 else { return self }
+                         starredDelta: Int = 0, unreadTotal: Int? = nil) -> Self {
+        guard !byFeed.isEmpty || !unreadByLabel.isEmpty || starredDelta != 0 || unreadTotal != nil else { return self }
         func count(_ feed: Feed) -> Feed {
             Feed(id: feed.id, title: feed.title, url: feed.url, unread: max(0, feed.unread + (byFeed[feed.id] ?? 0)),
                  iconUrl: feed.iconUrl)
@@ -126,7 +126,7 @@ struct NavigationSnapshot: Codable, Equatable {
         for feed in uncategorized where seen.insert(feed.id).inserted {
             total += byFeed[feed.id] ?? 0
         }
-        return NavigationSnapshot(unread: max(0, total), starred: max(0, starred + starredDelta),
+        return NavigationSnapshot(unread: unreadTotal ?? max(0, total), starred: max(0, starred + starredDelta),
                                   folders: folders.map { folder in
             let feeds = folder.feeds.map(count)
             return Folder(id: folder.id, title: folder.title, unread: feeds.reduce(0) { $0 + $1.unread }, feeds: feeds)
@@ -742,6 +742,9 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
                       let since = query.first(where: { $0.name == "since" })?.value,
                       fixtures["\(path):\(since)"] != nil {
                 suffix = ":\(since)"
+            } else if path == "/api/entries", query.contains(where: { $0.name == "kind" && $0.value == "category" }),
+                      let id = query.first(where: { $0.name == "id" })?.value, fixtures["\(path):category:\(id)"] != nil {
+                suffix = ":category:\(id)"
             } else if path == "/api/entries", query.contains(where: { $0.name == "limit" }),
                       fixtures["\(path):bootstrap"] != nil {
                 suffix = ":bootstrap"

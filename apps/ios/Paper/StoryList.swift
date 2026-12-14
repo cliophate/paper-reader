@@ -36,7 +36,7 @@ struct StoryList: View {
                     articleList(wideColumn: column.size.width > 480)
                 }
                 StoryFilters(readFilter: $readFilter, stories: stories, api: api, offline: offline,
-                             filter: filter, title: title, unreadCount: unreadCount,
+                             filter: filter, title: title, unreadCount: unreadCount, navigation: navigation,
                              onExpired: onExpired, onUpdate: onUpdate)
             }
             .onChange(of: stories.searchPresented) {
@@ -252,7 +252,7 @@ struct StoryList: View {
             }
             .scrollContentBackground(.hidden)
             .background(theme.panel.ignoresSafeArea())
-            .scrollEdgeEffectStyle(.hard, for: .all)
+            .scrollEdgeEffectHidden()
             .font(.inter(14))
             .sensoryFeedback(.impact(weight: .light), trigger: completedSwipe)
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -341,7 +341,7 @@ struct StoryList: View {
         Button(entry.readActionTitle, systemImage: entry.readSymbol) {
             Task { await update(entry, operation: entry.read ? .unread : .read, swipe: swipe) }
         }
-        .disabled(stories.updating.contains(entry.id))
+        .disabled(stories.markingAll || stories.updating.contains(entry.id))
     }
 
     private func starButton(_ entry: Entry, swipe: Bool = false) -> some View {
@@ -412,6 +412,7 @@ struct StoryListHeader: View {
                 .tracking(-0.4)
                 .foregroundStyle(theme.ink)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("story-list-title")
                 .onScrollVisibilityChange(threshold: 0.2) { visible = $0 }
             if let subtitle {
                 subtitle
@@ -515,6 +516,45 @@ final class StoryListModel {
     var receipt: PaperAPI.ReadReceipt?
     @ObservationIgnored private var receiptFilter: StoryFilter?
     var markingRead = false
+    private var bulkRead: BulkRead?
+    private var refreshingCounts: (id: UUID, before: NavigationSnapshot, after: NavigationSnapshot)?
+    var markingAll: Bool { bulkRead.map { isCurrent($0.filter) } ?? false }
+
+    func finishCountRefresh(_ id: UUID) {
+        if refreshingCounts?.id == id { refreshingCounts = nil }
+    }
+
+    // The underlying rows and offline store stay untouched until the server confirms.
+    // Dropping the projection also rolls back rows replaced by a concurrent refresh.
+    func markAll(
+        in filter: StoryFilter, navigation: NavigationSnapshot?, previewCount: Int? = nil,
+        persist: @MainActor () async throws -> PaperAPI.ReadReceipt
+    ) async throws -> PaperAPI.ReadReceipt {
+        bulkRead = PerformanceTrace.measure("StoryListModel.markAll.project") {
+            BulkRead(filter: filter, entries: entries, pinnedID: pinnedID, previewCount: previewCount)
+        }
+        defer { bulkRead = nil }
+        let receipt = try await PerformanceTrace.measureAsync("StoryListModel.markAll.request", persist)
+        if let bulkRead, receipt.count > 0 {
+            PerformanceTrace.measure("StoryListModel.markAll.commit") {
+                if let navigation {
+                    // Hold the optimistic counts only while the pre-write snapshot is still on screen.
+                    refreshingCounts = (receipt.id, navigation, bulkRead.sidebar(navigation))
+                }
+                if isCurrent(filter) {
+                    let pinned = pinnedID
+                    applyRead(true, to: entries.compactMap { bulkRead.includes($0, pinnedID: pinned) ? $0.id : nil })
+                }
+            }
+        }
+        return receipt
+    }
+
+    func clearingView(_ id: String) -> Bool {
+        guard let bulkRead else { return false }
+        return bulkRead.wholeStream && (bulkRead.filter.stream == .all || bulkRead.filter.stream == .view(id))
+    }
+
     private(set) var order: String?
     @ObservationIgnored private var backgroundedAt: Date?
     struct RowDates: Equatable, Sendable {
@@ -610,6 +650,11 @@ final class StoryListModel {
 
     // Keep an in-flight read visible even when a page replaces the original row.
     func displayed(_ entry: Entry) -> Entry {
+        if let bulkRead, isCurrent(bulkRead.filter), bulkRead.includes(entry, pinnedID: pinnedID) {
+            var result = entry
+            result.read = true
+            return result
+        }
         guard let pending = pendingReads[entry.id] else { return entry }
         var result = entry
         result.read = pending.read
@@ -617,12 +662,15 @@ final class StoryListModel {
     }
 
     func sidebar(_ navigation: NavigationSnapshot?) -> NavigationSnapshot? {
+        guard var navigation else { return nil }
+        if let refreshingCounts, refreshingCounts.before == navigation { navigation = refreshingCounts.after }
+        if let bulkRead { navigation = bulkRead.sidebar(navigation) }
         guard !pendingReads.isEmpty else { return navigation }
         var deltas = UnreadDeltas()
         for change in pendingReads.values {
             deltas.add(change.read ? -1 : 1, feed: change.feed, labels: change.labels)
         }
-        return navigation?.adjustingCounts(unreadByFeed: deltas.feeds, unreadByLabel: deltas.labels)
+        return navigation.adjustingCounts(unreadByFeed: deltas.feeds, unreadByLabel: deltas.labels)
     }
 
     func didEnterBackground(at date: Date = .now) { backgroundedAt = date }
@@ -634,6 +682,7 @@ final class StoryListModel {
     }
 
     func unreadCount(for filter: StoryFilter, navigation: NavigationSnapshot?) -> Int? {
+        if bulkRead?.filter == filter { return 0 }
         if filter.readFilter != .starred, filter.query.isEmpty,
            let count = navigation?.unreadCount(in: filter.stream) { return count }
         // Starred totals include read articles. Searches and saved views have no navigation count.
@@ -643,6 +692,7 @@ final class StoryListModel {
 
     // Retained read rows stay navigable. Count only matches, including optimistic edits.
     private var matchingUnreadCount: Int {
+        if let bulkRead, isCurrent(bulkRead.filter) { return 0 }
         var count = unreadRows
         if let pinnedID, let index = indexByID[pinnedID], !entries[index].read { count -= 1 }
         for (id, change) in pendingReads where id != pinnedID {
@@ -921,6 +971,7 @@ final class StoryListModel {
         persist: @MainActor () async throws -> Void
     ) async -> Bool {
         let id = entry.id
+        if operation.isReadChange && markingAll { return false }
         let wasSelected = selection == id
         guard updating.insert(id).inserted else { return false }
         if operation.isReadChange, entry.read != operation.value {

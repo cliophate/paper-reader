@@ -37,6 +37,7 @@ struct LibraryScreen: View {
     @State private var setInitialColumns = false
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var stories = StoryListModel()
+    @State private var nextFolder: FolderPage?
     @State private var reader = ReaderPresentation()
     @State private var features = LibraryFeatureRoutes()
     @Environment(\.scenePhase) private var scenePhase
@@ -115,6 +116,8 @@ struct LibraryScreen: View {
         .onChange(of: columnVisibility == .all || portraitListVisibility == .all) { if $1 { Diagnostics.record(.sidebarOpened) } }
         .onChange(of: readFilter) { Diagnostics.filter(readFilter) }
         .onChange(of: stream) {
+            // A reader jump installs a loaded page and its selection together.
+            if stories.isCurrent(filter), stories.selection != nil { return }
             stories.search = ""
             stories.searchPresented = false
             stories.selection = nil
@@ -130,6 +133,7 @@ struct LibraryScreen: View {
             if new != nil { compactColumn = .detail }
         }
         let lists = navigation.task(id: filter) {
+            if stories.isCurrent(filter), !stories.loading { return }
             await stories.reset(to: filter, api: model.api, offline: model.offline, onExpired: onExpired)
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -352,13 +356,28 @@ struct LibraryScreen: View {
                                     if standaloneFeature { features.reader = nil } else { toggleFocus() }
                                 }, onExpired: onExpired, onUpdate: refresh)
             } else if let entry = stories.selected {
+                let request = folderRequest(after: entry, filter: filter)
                 ArticleReader(
                     presentation: $reader, entry: entry, api: model.api, offline: model.offline,
                     stories: stories, filter: filter,
                     settings: model.readingSettings, highlights: model.highlights,
                     focused: columnVisibility == .detailOnly, toggleFocus: toggleFocus,
-                    onExpired: onExpired, onUpdate: refresh
+                    onExpired: onExpired, onUpdate: refresh,
+                    nextFolder: nextFolder?.request == request ? nextFolder : nil,
+                    openFolder: { page in
+                        guard stories.selection == page.request.current, stories.isCurrent(page.request.filter),
+                              !stories.hasNext, !stories.loading else { return }
+                        page.stories.selection = page.first.id
+                        stories = page.stories
+                        stream = page.filter.stream
+                    }
                 )
+                .task(id: request) {
+                    nextFolder = nil
+                    guard let request else { return }
+                    let page = await request.load(api: model.api, offline: model.offline, onExpired: onExpired)
+                    if !Task.isCancelled { nextFolder = page }
+                }
             } else {
                 Text("Select an article")
                     .font(.inter(14))
@@ -372,6 +391,14 @@ struct LibraryScreen: View {
                 .presentationDragIndicator(.visible)
         }
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func folderRequest(after entry: Entry, filter: StoryFilter) -> FolderRequest? {
+        guard !stories.hasNext, !stories.loading, !stories.markingRead, stories.issue == nil,
+              stories.isCurrent(filter), let navigation = model.navigation else { return nil }
+        return FolderRequest(current: entry.id, filter: filter, navigation: navigation,
+                             stars: filter.readFilter == .starred ? sidebarState.counts.stars : nil,
+                             online: model.offline.isOnline)
     }
 
     private func restoreColumns(portrait: Bool? = nil) {
@@ -686,7 +713,7 @@ private struct LibrarySidebar: View {
         if !navigation.savedViews.isEmpty {
             Section(isExpanded: $state.savedViewsExpanded) {
                 ForEach(navigation.savedViews) { view in
-                    let count = state.counts.views[view.id]
+                    let count = readFilter == .unread && stories.clearingView(view.id) ? nil : state.counts.views[view.id]
                     sidebarLink(view.title, to: .view(view.id), count: count?.count, capped: count?.capped == true) {
                         Image(systemName: "line.3.horizontal.decrease")
                     }
@@ -700,7 +727,7 @@ private struct LibrarySidebar: View {
     @ViewBuilder private func sources(_ navigation: NavigationSnapshot) -> some View {
         let tree = SidebarSources(navigation, filter: readFilter, stars: state.counts.stars)
         let icons = model.feedIcons
-        if !navigation.folders.isEmpty || !navigation.uncategorized.isEmpty {
+        if readFilter == .unread || readFilter == .starred || !navigation.folders.isEmpty || !navigation.uncategorized.isEmpty {
             Section {
                 ForEach(tree.folders) { folder in
                     let destination = Stream.category(folder.id)
@@ -716,16 +743,12 @@ private struct LibrarySidebar: View {
                     }
                 }
                 ForEach(tree.feeds) { feed in feedRow(feed, icon: icons[feed.id], count: tree.counts[.feed(feed.id)]) }
-                if tree.hidden > 0 {
-                    Button {
-                        readFilter = .all
-                    } label: {
-                        Text("\(tree.hidden) \(tree.hidden == 1 ? "source" : "sources") hidden · Show all")
-                            .font(.inter(13, relativeTo: .footnote))
-                            .foregroundStyle(theme.muted)
-                    }
-                    .accessibilityIdentifier("library-show-all")
-                    .listRowBackground(theme.panel)
+                if tree.folders.isEmpty && tree.feeds.isEmpty {
+                    Text("0 \(readFilter.rawValue.lowercased())")
+                        .font(.inter(13, relativeTo: .footnote))
+                        .foregroundStyle(theme.muted)
+                        .accessibilityIdentifier("library-empty-sources")
+                        .listRowBackground(theme.panel)
                 }
             } header: {
                 sectionTitle("Sources")
@@ -777,6 +800,7 @@ private struct LibrarySidebar: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
         .accessibilityValue(countLabel(count, capped: capped))
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .focusEffectDisabled()
         .listRowInsets(.init(top: 0, leading: 12, bottom: 0, trailing: 12))
         .listRowBackground(PaperRowBackground(selected: selected))
