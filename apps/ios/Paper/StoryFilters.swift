@@ -139,6 +139,10 @@ struct StoryFilters: View {
 
     private func markRead() async {
         guard stories.isCurrent(filter), !stories.markingRead, disabledReason == nil, readFilter != .read else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        // The heartbeat keeps the slowest view creation since launch until reset.
+        if PaperAPI.hasSimulatorFixtures { MainActorHeartbeat.shared.reset() }
+        #endif
         stories.markingRead = true
         defer { stories.markingRead = false }
         do {

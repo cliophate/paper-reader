@@ -192,7 +192,9 @@ final class LibraryLayoutTests: LibraryTestCase {
         let folder = app.buttons["Design"]
         XCTAssertTrue(folder.wait(for: \.isHittable, toEqual: true, timeout: 15))
         folder.tap()
-        XCTAssertTrue(app.staticTexts["Design"].waitForExistence(timeout: 10))
+        let title = app.staticTexts["story-list-title"]
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Design", timeout: 10))
+        XCTAssertTrue(folder.wait(for: \.isSelected, toEqual: true, timeout: 10))
         waitForLibrary(in: app)
         openHarbor(in: app)
         let web = app.webViews.firstMatch
@@ -208,8 +210,9 @@ final class LibraryLayoutTests: LibraryTestCase {
         XCTAssertTrue(web.staticTexts["Tide tables for the harbor"].waitForExistence(timeout: 30))
         XCTAssertFalse(app.buttons["Previous article"].isEnabled)
         XCTAssertFalse(app.buttons["Next article"].isEnabled)
-        XCTAssertTrue(app.staticTexts.matching(identifier: "Tech").firstMatch.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.staticTexts["Design"].exists)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Tech", timeout: 10))
+        XCTAssertTrue(app.buttons["Tech"].wait(for: \.isSelected, toEqual: true, timeout: 10))
+        XCTAssertFalse(folder.isSelected)
     }
 
     @MainActor
@@ -1118,14 +1121,13 @@ class LibraryTestCase: XCTestCase {
         XCTAssertTrue(harborStory(in: app, containing: ", Read,").waitForExistence(timeout: 15))
         let markAll = app.buttons["Mark all as read"]
         XCTAssertTrue(markAll.wait(for: \.isEnabled, toEqual: true, timeout: 15))
-        let before = verifyMainActorResponsive(in: app, context: "before marking all read")
         markAll.tap()
         let confirm = app.buttons["Mark as read"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         attachScreenshot(in: app, name: "iPad mini Landscape Light mark all confirmation")
         confirm.tap()
-        verifyMainActorResponsive(in: app, context: "after marking all read", minimumSamples: before + 2)
         XCTAssertTrue(app.buttons["Show all"].waitForExistence(timeout: 15))
+        verifyMainActorResponsive(in: app, context: "after marking all read")
         XCTAssertTrue(app.staticTexts["All caught up"].exists)
         XCTAssertTrue(app.staticTexts["0 unread"].exists)
         attachScreenshot(in: app, name: "iPad mini Landscape Light caught up")

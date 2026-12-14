@@ -412,6 +412,7 @@ struct StoryListHeader: View {
                 .tracking(-0.4)
                 .foregroundStyle(theme.ink)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("story-list-title")
                 .onScrollVisibilityChange(threshold: 0.2) { visible = $0 }
             if let subtitle {
                 subtitle
