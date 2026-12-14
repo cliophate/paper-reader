@@ -420,6 +420,8 @@ private struct PaperRoot: View {
             issue = message
         } catch {
             if message != nil {
+                library?.offline.stop()
+                Diagnostics.disconnect()
                 library = nil
                 showingSettings = false
             }

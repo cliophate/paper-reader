@@ -99,9 +99,11 @@ struct StoryList: View {
             try await api.setOrder(order, for: filter.requestStream)
             if stories.isCurrent(filter) { await load(replacing: true) }
         } catch PaperError.expiredSignIn {
-            onExpired()
+            if !Task.isCancelled { onExpired() }
+        } catch is CancellationError {
+            return
         } catch {
-            stories.actionIssue = error.localizedDescription
+            if !Task.isCancelled { stories.actionIssue = error.localizedDescription }
         }
     }
 
@@ -366,9 +368,11 @@ struct StoryList: View {
             }
             if receipt.count > 0 { await onUpdate() }
         } catch PaperError.expiredSignIn {
-            onExpired()
+            if !Task.isCancelled { onExpired() }
+        } catch is CancellationError {
+            return
         } catch {
-            stories.actionIssue = error.localizedDescription
+            if !Task.isCancelled { stories.actionIssue = error.localizedDescription }
         }
     }
 
@@ -490,28 +494,37 @@ final class StoryListModel {
         didSet {
             guard oldValue != selection else { return }
             Diagnostics.select(selection)
-            if let pinnedID {
-                entries.removeAll { $0.id == pinnedID }
-                self.pinnedID = nil
+            let state = filter?.readFilter
+            let pruneFilter = state == .read || state == .starred
+            let oldPinned = pinnedID
+            if oldPinned != nil { self.pinnedID = nil }
+            guard oldPinned != nil || pruneFilter else { return }
+            let current = selection
+            let filtered = entries.filter { entry in
+                if let oldPinned, entry.id == oldPinned { return false }
+                if pruneFilter, let state, entry.id != current, !state.includes(entry) { return false }
+                return true
+            }
+            if filtered.count != entries.count {
+                entries = filtered
                 mutationVersion += 1
             }
-            guard let state = filter?.readFilter, state == .read || state == .starred else { return }
-            let current = selection
-            entries.removeAll { $0.id != current && !state.includes($0) }
-            mutationVersion += 1
         }
     }
     var actionIssue: String?
     var receipt: PaperAPI.ReadReceipt?
-    private var receiptFilter: StoryFilter?
+    @ObservationIgnored private var receiptFilter: StoryFilter?
     var markingRead = false
     private(set) var order: String?
-    private var backgroundedAt: Date?
+    @ObservationIgnored private var backgroundedAt: Date?
     struct RowDates: Equatable, Sendable {
         let timestamp: Int64
         let details: String
         let refreshAt: Date
         let relativeAge: String
+        let thumbnailSource: String?
+        let originalSource: String?
+        let imageURL: URL?
     }
 
     private(set) var confirmedPage = false
@@ -533,12 +546,12 @@ final class StoryListModel {
     private(set) var updating: Set<String> = []
     private(set) var continuation = ""
     private let localPageSize = 50
-    private var localCursor: OfflineStore.ListCursor?
+    @ObservationIgnored private var localCursor: OfflineStore.ListCursor?
     private(set) var showingLocal = false
     private var filter: StoryFilter?
     private var loadID = UUID()
-    private var mutationVersion = 0
-    private var changesDuringLoad: [String: [ArticleOperation]] = [:]
+    @ObservationIgnored private var mutationVersion = 0
+    @ObservationIgnored private var changesDuringLoad: [String: [ArticleOperation]] = [:]
 
     private var pendingReads: [String: (feed: String, labels: [Int], read: Bool)] = [:]
 
@@ -546,7 +559,9 @@ final class StoryListModel {
 
     func rowDates(for entry: Entry) -> RowDates {
         if let cached = rowDatesByID[entry.id],
-           cached.timestamp == entry.timestamp {
+           cached.timestamp == entry.timestamp,
+           cached.thumbnailSource == entry.thumbnailUrl,
+           cached.originalSource == entry.url {
             return cached
         }
         // SwiftUI can briefly retain a disappearing row from the previous page.
@@ -580,6 +595,8 @@ final class StoryListModel {
         var datesChanged = reset
         for entry in entries {
             if let existing = dates[entry.id], existing.timestamp == entry.timestamp,
+               existing.thumbnailSource == entry.thumbnailUrl,
+               existing.originalSource == entry.url,
                existing.refreshAt > now { continue }
             dates[entry.id] = StoryRowFormatters.dates(for: entry, now: now, grouped: grouped, timeZone: timeZone)
             datesChanged = true
@@ -761,6 +778,7 @@ final class StoryListModel {
             try Task.checkCancellation()
             guard loadID == id else { return }
             try PerformanceTrace.measure("StoryListModel.applyPage") {
+                guard cursor.isEmpty || cursor != page.continuation else { throw PaperError.invalidResponse }
                 offline.reachedServer()
                 var result: [Entry] = replacing ? [] : entries
                 var known = Set(result.map(\.id))
@@ -770,7 +788,6 @@ final class StoryListModel {
                     if entry.id == pinnedID && matches { pinnedID = nil }
                     if (entry.id == selection || matches), known.insert(entry.id).inserted { result.append(entry) }
                 }
-                guard cursor.isEmpty || cursor != page.continuation else { throw PaperError.invalidResponse }
                 entries = replacing ? retainingOpenRows(in: result, filter: filter) : result
                 localCursor = nil
                 continuation = page.continuation
@@ -916,12 +933,14 @@ final class StoryListModel {
         do {
             try await persist()
             if let index = indexByID[id] {
-                entries[index].apply(operation)
+                var rows = entries
+                rows[index].apply(operation)
                 // A fast Next can win the race with the automatic read write.
                 if selection != id, let state = filter?.readFilter,
-                   (state == .read && wasSelected || state == .starred), !state.includes(entries[index]) {
-                    entries.remove(at: index)
+                   (state == .read && wasSelected || state == .starred), !state.includes(rows[index]) {
+                    rows.remove(at: index)
                 }
+                entries = rows
                 mutationVersion += 1
             }
             if loading { changesDuringLoad[id, default: []].append(operation) }
@@ -1042,11 +1061,18 @@ enum StoryRowFormatters {
         return formatter
     }()
 
+    private static var hourMinuteZone: TimeZone?
+    private static var hourMinute = Date.FormatStyle().hour().minute()
+
     static func age(_ date: Date, now: Date, grouped: Bool, timeZone: TimeZone) -> String {
         let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
         if minutes < 60 { return "\(minutes)m" }
         if grouped {
-            return date.formatted(Date.FormatStyle(timeZone: timeZone).hour().minute())
+            if hourMinuteZone != timeZone {
+                hourMinute = Date.FormatStyle(timeZone: timeZone).hour().minute()
+                hourMinuteZone = timeZone
+            }
+            return date.formatted(hourMinute)
         }
         if minutes < 1_440 { return "\(minutes / 60)h" }
         if minutes < 10_080 { return "\(minutes / 1_440)d" }
@@ -1070,7 +1096,10 @@ enum StoryRowFormatters {
             timestamp: entry.timestamp,
             details: details(entry, now: now, grouped: grouped, timeZone: timeZone),
             refreshAt: refreshAt,
-            relativeAge: relativeDate(entry.date, now: now)
+            relativeAge: relativeDate(entry.date, now: now),
+            thumbnailSource: entry.thumbnailUrl,
+            originalSource: entry.url,
+            imageURL: entry.imageURL
         )
     }
 }
@@ -1079,6 +1108,7 @@ struct StoryRowDisplay: Equatable, Sendable {
     let id: String
     let headline: String
     let feedTitle: String
+    let feedInitial: String
     let excerpt: String
     let read: Bool
     let starred: Bool
@@ -1092,11 +1122,12 @@ struct StoryRowDisplay: Equatable, Sendable {
         id = entry.id
         headline = entry.headline
         feedTitle = entry.feedTitle
+        feedInitial = FeedMark.initial(for: entry.feedTitle)
         excerpt = entry.excerpt
         read = entry.read
         starred = entry.starred
         details = dates.details
-        thumbnailURL = showThumbnails ? entry.imageURL : nil
+        thumbnailURL = showThumbnails ? dates.imageURL : nil
         let state = entry.read ? "Read" : "Unread"
         let summary = "\(entry.headline), \(entry.feedTitle), \(state), \(dates.relativeAge)"
         accessibilitySummary = entry.starred ? "\(summary), Starred" : summary
@@ -1109,7 +1140,7 @@ private struct StoryRow: View, Equatable {
     @Environment(OfflineLibrary.self) private var offline
     @State private var thumbnail: (url: URL, image: UIImage)? = nil
     private struct ThumbnailRequest: Equatable {
-        let url: URL?
+        let url: URL
         let online: Bool
     }
 
@@ -1125,7 +1156,9 @@ private struct StoryRow: View, Equatable {
 
     var body: some View {
         PerformanceTrace.measure("StoryRow.body") {
-            let image = thumbnail?.url == display.thumbnailURL ? thumbnail?.image : nil
+            let cached = display.thumbnailURL.flatMap { FeedIconCache.shared.cachedImage(at: $0) }
+            let image = cached ?? (thumbnail?.url == display.thumbnailURL ? thumbnail?.image : nil)
+            let request = image == nil ? display.thumbnailURL.map { ThumbnailRequest(url: $0, online: offline.isOnline) } : nil
             return VStack(alignment: .leading, spacing: 2) {
                 metadata
                 HStack(alignment: .top, spacing: 8) {
@@ -1163,21 +1196,22 @@ private struct StoryRow: View, Equatable {
             .accessibilityLabel(display.accessibilitySummary)
             .accessibilityAddTraits(display.selected ? .isSelected : [])
             .accessibilityIdentifier(image == nil ? "story-row" : "story-row-with-thumbnail")
-            .task(id: ThumbnailRequest(url: display.thumbnailURL, online: display.thumbnailURL != nil && offline.isOnline)) {
-                guard let url = display.thumbnailURL else {
-                    if thumbnail != nil { thumbnail = nil }
+            .task(id: request) {
+                guard let url = request?.url else {
+                    if display.thumbnailURL == nil, thumbnail != nil { thumbnail = nil }
                     return
                 }
-                guard let image = await FeedIconCache.shared.image(at: url, online: { offline.isOnline }),
+                guard let fetched = await FeedIconCache.shared.image(at: url, online: { offline.isOnline }),
                       !Task.isCancelled else { return }
-                thumbnail = (url, image)
+                thumbnail = (url, fetched)
             }
         }
     }
 
     private var metadata: some View {
         HStack(spacing: 5) {
-            FeedMark(title: display.feedTitle, icon: display.icon, maximumSize: 16)
+            FeedMark(title: display.feedTitle, icon: display.icon, maximumSize: 16,
+                     precomputedInitial: display.feedInitial)
             Text(display.feedTitle)
                 .font(.inter(12, .semibold, relativeTo: .caption))
                 .foregroundStyle(theme.muted)

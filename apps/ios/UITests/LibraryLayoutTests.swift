@@ -511,16 +511,13 @@ final class HighlightActionTests: LibraryTestCase {
 
     @MainActor
     func testConfiguredKirbyFromSelection() throws {
-        // The simulator's paged selection menu makes this unreliable on hosted CI runners.
-        // Kirby works through the same menu path as Highlight and Note, which other tests cover.
-        throw XCTSkip("Kirby selection action is verified manually until the CI menu timing is fixed.")
         let app = try launchLibrary(kirby: true, discussion: true)
         openHarbor(in: app)
         try selectReaderWord(in: app, size: "19px", font: "Literata Variable")
         _ = selectionAction("Highlight", in: app)
         _ = selectionAction("Note", in: app)
-        let action = selectionAction("Create Kirby note", in: app)
         _ = selectionAction("Discuss", in: app)
+        let action = selectionAction("Create Kirby note", in: app)
         action.tap()
         XCTAssertTrue(app.staticTexts["Kirby note draft created"].waitForExistence(timeout: 15))
     }
@@ -592,7 +589,11 @@ final class LibraryFeatureUITests: LibraryTestCase {
         let mark = app.buttons["Mark briefing read"]
         let appearance = app.buttons["reader-appearance"]
         XCTAssertEqual(mark.frame.midY, appearance.frame.midY, accuracy: 4)
-        XCTAssertLessThan(mark.frame.midX, appearance.frame.midX)
+        let barWidth = min(560, web.frame.width - 12)
+        let barMinX = web.frame.minX + (web.frame.width - barWidth) / 2
+        let slot = barWidth / 6
+        XCTAssertEqual(mark.frame.midX, barMinX + slot * 0.5, accuracy: 8)
+        XCTAssertEqual(appearance.frame.midX, barMinX + slot * 3.5, accuracy: 8)
         openAppearance(in: app)
         closeAppearance(in: app)
 
@@ -1199,26 +1200,32 @@ class LibraryTestCase: XCTestCase {
     @MainActor
     fileprivate func selectReaderWord(in app: XCUIApplication, size: String, font: String, line: String? = nil) throws {
         let web = app.webViews.firstMatch
-        @MainActor func selectWord(doubleTap: Bool = false) throws {
-            let state = try waitForReader(in: app, size: size, font: font, highlights: 1, line: line,
-                                          scrolled: false, viewportWidth: Int(web.frame.width.rounded()))
-            XCTAssertTrue((0..<Double(web.frame.height)).contains(try XCTUnwrap(Double(state[4]))),
-                          "Expected the test word to be visible")
-            let word = try coordinate(in: web, x: state[3], y: state[4])
-            if doubleTap { word.doubleTap() }
-            else { word.press(forDuration: 1.2) }
-        }
-
-        try selectWord()
+        let state = try waitForReader(in: app, size: size, font: font, highlights: 1, line: line,
+                                      scrolled: false, viewportWidth: Int(web.frame.width.rounded()))
+        XCTAssertTrue((0..<Double(web.frame.height)).contains(try XCTUnwrap(Double(state[4]))),
+                      "Expected the test word to be visible")
+        let word = try coordinate(in: web, x: state[3], y: state[4])
         let selection = readerState(in: app, size: size, font: font, highlights: 1, line: line, hasSelection: true)
-        if !selection.waitForExistence(timeout: 10) { try selectWord(doubleTap: true) }
-        let selected = selection.waitForExistence(timeout: 10)
-        _ = try XCTUnwrap(selected ? selection.label : nil, "Expected WebKit to select the fixture word")
+        let menu = app.menuItems["Highlight"]
+
+        word.doubleTap()
+        if !selection.waitForExistence(timeout: 8) {
+            word.press(forDuration: 1.2)
+            let selected = selection.waitForExistence(timeout: 10)
+            _ = try XCTUnwrap(selected ? selection.label : nil, "Expected WebKit to select the fixture word")
+        }
+        // WebKit can hold the selection without presenting the edit menu under simulator load.
+        if !menu.wait(for: \.isHittable, toEqual: true, timeout: 6) {
+            word.tap()
+            if !menu.wait(for: \.isHittable, toEqual: true, timeout: 6) {
+                word.doubleTap()
+            }
+        }
     }
 
     @MainActor
     fileprivate func selectionAction(_ name: String, in app: XCUIApplication) -> XCUIElement {
-        let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+        let item = app.menuItems[name]
         XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
         return item
     }
@@ -1373,24 +1380,6 @@ class LibraryTestCase: XCTestCase {
         let matched = ready.waitForExistence(timeout: 45)
         let label = try XCTUnwrap(matched ? ready.label : nil, "Expected \(size), \(font) and \(highlights) highlights, got \(diagnostic.label)")
         return label.components(separatedBy: " | ")
-    }
-
-    @MainActor
-    fileprivate func verifySearchTyping(in app: XCUIApplication) {
-        let search = app.searchFields.firstMatch
-        if !search.isHittable {
-            let searchButton = app.buttons["Search"]
-            if searchButton.isHittable {
-                searchButton.tap()
-            } else {
-                let story = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "A map of the harbor")).firstMatch
-                story.swipeDown()
-            }
-        }
-        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
-        search.tap()
-        search.typeText("fjksmo")
-        XCTAssertEqual(search.value as? String, "fjksmo")
     }
 
     @MainActor

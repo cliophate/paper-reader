@@ -128,9 +128,11 @@ struct StoryFilters: View {
             preview = result
             confirming = true
         } catch PaperError.expiredSignIn {
-            onExpired()
+            if !Task.isCancelled { onExpired() }
+        } catch is CancellationError {
+            return
         } catch {
-            stories.actionIssue = error.localizedDescription
+            if !Task.isCancelled { stories.actionIssue = error.localizedDescription }
         }
     }
 
@@ -158,9 +160,11 @@ struct StoryFilters: View {
                 await stories.reloadCurrent(api: api, offline: offline, onExpired: onExpired)
             }
         } catch PaperError.expiredSignIn {
-            onExpired()
+            if !Task.isCancelled { onExpired() }
+        } catch is CancellationError {
+            return
         } catch {
-            stories.actionIssue = error.localizedDescription
+            if !Task.isCancelled { stories.actionIssue = error.localizedDescription }
         }
     }
 
@@ -180,9 +184,11 @@ struct StoryFilters: View {
                 await stories.reloadCurrent(api: api, offline: offline, onExpired: onExpired)
             }
         } catch PaperError.expiredSignIn {
-            onExpired()
+            if !Task.isCancelled { onExpired() }
+        } catch is CancellationError {
+            return
         } catch {
-            stories.actionIssue = error.localizedDescription
+            if !Task.isCancelled { stories.actionIssue = error.localizedDescription }
         }
     }
 }

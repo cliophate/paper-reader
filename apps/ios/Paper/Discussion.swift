@@ -34,7 +34,7 @@ struct Discussion: Decodable, Sendable {
         let paragraphs: [Paragraph]
     }
 
-    struct Message: Decodable, Identifiable, Sendable {
+    struct Message: Decodable, Identifiable, Equatable, Sendable {
         let id: String
         let role: String
         let quote: String?

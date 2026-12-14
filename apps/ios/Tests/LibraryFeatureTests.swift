@@ -32,6 +32,20 @@ final class LibraryFeatureTests: XCTestCase {
         XCTAssertEqual(sorted.map(\.isRead), [true, false])
         XCTAssertEqual(sorted[1].headline, "The harbor survey")
         XCTAssertEqual(sorted[1].readStatus, "1 unread")
+        for prefix in [
+            "Paper morning | ", "Paper evening | ",
+            "Paper morning briefing | ", "paper evening briefing | ",
+            "Morning Paper Briefing | ", "Evening Paper Briefing | ",
+        ] {
+            let summary = BriefingSummary(id: "x", kind: .morning, subject: prefix + "Harbor update",
+                                          createdAt: "2026-09-11T06:10:00.000Z", acknowledgedAt: nil,
+                                          entryCount: 1, unreadCount: 1, missingCount: 0)
+            XCTAssertEqual(summary.headline, "Harbor update", prefix)
+        }
+        let plain = BriefingSummary(id: "y", kind: .morning, subject: "Harbor update",
+                                    createdAt: "2026-09-11T06:10:00.000Z", acknowledgedAt: nil,
+                                    entryCount: 1, unreadCount: 1, missingCount: 0)
+        XCTAssertEqual(plain.headline, "Harbor update")
     }
 
     @MainActor

@@ -119,19 +119,27 @@ struct FeedMark: View {
     let title: String
     let icon: URL?
     var maximumSize: CGFloat = 21
+    var precomputedInitial: String? = nil
     @State private var loaded: (url: URL, image: UIImage)?
 
-    private var initial: String {
+    nonisolated static func initial(for title: String) -> String {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let letters = name.first == "@" ? name.dropFirst() : name[...]
         return letters.first.map { String(String($0).uppercased().prefix(1)) } ?? "•"
     }
 
+    private var initial: String {
+        precomputedInitial ?? Self.initial(for: title)
+    }
+
     var body: some View {
         let size = min(scaledSize, maximumSize)
+        let cached = icon.flatMap { FeedIconCache.shared.cachedImage(at: $0) }
+        let image = cached ?? (loaded?.url == icon ? loaded?.image : nil)
+        let request = image == nil ? icon.map { IconRequest(url: $0, online: offline.isOnline) } : nil
         Group {
-            if let loaded, loaded.url == icon {
-                Image(uiImage: loaded.image)
+            if let image {
+                Image(uiImage: image)
                     .renderingMode(.original)
                     .resizable()
                     .scaledToFit()
@@ -145,16 +153,16 @@ struct FeedMark: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-        .task(id: IconRequest(url: icon, online: offline.isOnline)) {
-            guard let icon,
-                  let image = await FeedIconCache.shared.image(at: icon, online: { offline.isOnline }),
+        .task(id: request) {
+            guard let url = request?.url,
+                  let fetched = await FeedIconCache.shared.image(at: url, online: { offline.isOnline }),
                   !Task.isCancelled else { return }
-            loaded = (icon, image)
+            loaded = (url, fetched)
         }
     }
 
     private struct IconRequest: Equatable {
-        let url: URL?
+        let url: URL
         let online: Bool
     }
 

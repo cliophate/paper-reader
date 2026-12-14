@@ -4,8 +4,8 @@ import SwiftUI
 final class BriefingLibraryModel {
     private(set) var summaries: [BriefingSummary]?
     private(set) var issue: String?
-    private var request = UUID()
-    private var updatesDuringRefresh: [String: BriefingSummary]?
+    @ObservationIgnored private var request = UUID()
+    @ObservationIgnored private var updatesDuringRefresh: [String: BriefingSummary]?
 
     func refresh(model: LibraryModel, onExpired: @MainActor () -> Void) async {
         let current = UUID()
@@ -25,11 +25,13 @@ final class BriefingLibraryModel {
             let items = BriefingSummary.newestFirst(response.map { updatesDuringRefresh?[$0.id] ?? $0 })
             summaries = items
             issue = nil
+            model.offline.reachedServer()
             await model.offline.saveBriefingSummaries(items)
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch {
             guard !Task.isCancelled, request == current else { return }
+            if case PaperError.unreachable = error { model.offline.disconnected() }
             issue = summaries == nil ? "Couldn't refresh briefings. Pull down to retry."
                 : "Couldn't refresh briefings. Showing saved briefings."
         }
@@ -186,7 +188,9 @@ struct BriefingLibrary: View {
             job = try await model.api.generateBriefing(kind)
             checkJob += 1
         } catch PaperError.expiredSignIn {
-            onExpired()
+            if !Task.isCancelled { onExpired() }
+        } catch is CancellationError {
+            return
         } catch PaperError.server(409, _) {
             checkJob += 1
         } catch PaperError.unreachable {
@@ -194,7 +198,7 @@ struct BriefingLibrary: View {
             generationIssue = PaperError.unreachable.localizedDescription
             checkJob += 1
         } catch {
-            generationIssue = error.localizedDescription
+            if !Task.isCancelled { generationIssue = error.localizedDescription }
         }
     }
 
@@ -252,6 +256,7 @@ struct BriefingReader: View {
     @Environment(\.paperTheme) private var theme
     @Binding var presentation: ReaderPresentation
     @State private var detail: BriefingDetail?
+    @State private var renderedDocument: BriefingDocument?
     @State private var issue: String?
     @State private var webError = false
     @State private var link: BrowserLink?
@@ -271,8 +276,8 @@ struct BriefingReader: View {
 
     private var document: some View {
         Group {
-            if let detail, !webError {
-                BriefingWebView(document: detail.document(server: model.api.server),
+            if let renderedDocument, !webError {
+                BriefingWebView(document: renderedDocument,
                                 settings: model.readingSettings, offline: !model.offline.isOnline,
                                 openLink: openLink, onError: { webError = true })
             } else if webError || issue != nil {
@@ -316,15 +321,15 @@ struct BriefingReader: View {
                     }
                     .disabled(detail.summary.isRead || !model.offline.isOnline || markingRead)
                 } else {
-                    Color.clear.frame(height: 44)
+                    emptySlot
                 }
                 // Reserve Star and Full article so Aa stays in the fourth slot.
-                Color.clear.frame(height: 44)
-                Color.clear.frame(height: 44)
+                emptySlot
+                emptySlot
                 ReaderAppearanceButton(isPresented: $presentation.showingAppearance, settings: model.readingSettings,
                                        api: model.api, onExpired: onExpired)
-                Color.clear.frame(height: 44)
-                Color.clear.frame(height: 44)
+                emptySlot
+                emptySlot
             }
             .buttonStyle(ColumnButtonStyle())
             .foregroundStyle(theme.muted)
@@ -346,6 +351,15 @@ struct BriefingReader: View {
         .refreshable { await load() }
     }
 
+    private var emptySlot: some View {
+        Color.clear.frame(height: 44).accessibilityHidden(true)
+    }
+
+    private func applyDetail(_ value: BriefingDetail?) {
+        detail = value
+        renderedDocument = value?.document(server: model.api.server)
+    }
+
     private func openLink(_ url: URL) {
         if let article = PaperArticleLink(url, server: model.api.server) {
             openArticle(article)
@@ -362,14 +376,14 @@ struct BriefingReader: View {
         if detail == nil {
             let cached: BriefingDetail? = await model.offline.libraryFeature(cacheKey)
             guard !Task.isCancelled, request == current else { return }
-            detail = cached
+            applyDetail(cached)
         }
         do {
             guard model.offline.canRequestServer else { throw PaperError.unreachable }
             let loaded = try await model.api.briefing(summary.id)
             try Task.checkCancellation()
             guard request == current, !markingRead else { return }
-            detail = loaded
+            applyDetail(loaded)
             await model.offline.saveBriefing(loaded)
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
@@ -386,15 +400,17 @@ struct BriefingReader: View {
         defer { markingRead = false }
         do {
             let marked = try await model.api.markBriefingRead(summary.id)
-            detail = marked
+            applyDetail(marked)
             issue = nil
             await library.update(marked.summary, offline: model.offline)
             await model.offline.saveBriefing(marked)
             await onUpdate()
         } catch PaperError.expiredSignIn {
-            onExpired()
+            if !Task.isCancelled { onExpired() }
+        } catch is CancellationError {
+            return
         } catch {
-            issue = error.localizedDescription
+            if !Task.isCancelled { issue = error.localizedDescription }
         }
     }
 }

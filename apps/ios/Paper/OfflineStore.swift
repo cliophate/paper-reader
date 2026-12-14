@@ -745,6 +745,7 @@ actor OfflineStore {
     }
 
     func saveHighlightFeedTitles(_ titles: [String: String]) throws {
+        guard !titles.isEmpty else { return }
         try Task.checkCancellation()
         try database.transaction {
             for (id, title) in titles { try set("feature:highlight-feed:\(id)", title) }

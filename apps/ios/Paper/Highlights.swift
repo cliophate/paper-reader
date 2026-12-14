@@ -220,13 +220,13 @@ final class HighlightStore {
 
     var changes: Changes { Changes(edits: pending) }
     @ObservationIgnored private var annotationOrder: [String] = []
-    private var refreshTokens: [String: UUID] = [:]
+    @ObservationIgnored private var refreshTokens: [String: UUID] = [:]
     private var loadIssues: [String: String] = [:]
     private var storageIssue: String?
-    private var loaded = false
+    @ObservationIgnored private var loaded = false
     @ObservationIgnored private var loadTask: Task<Void, Never>?
-    private var replaying = false
-    private var inFlight: UUID?
+    @ObservationIgnored private var replaying = false
+    @ObservationIgnored private var inFlight: UUID?
     @ObservationIgnored private var worker: UUID?
     @ObservationIgnored private var wake: AsyncStream<Wake>.Continuation?
     #if DEBUG && targetEnvironment(simulator)
@@ -642,19 +642,21 @@ final class HighlightStore {
         guard !Task.isCancelled else { return }
         let id = UUID()
         let (events, continuation) = AsyncStream<Wake>.makeStream()
-        #if DEBUG && targetEnvironment(simulator)
-        let shouldMonitorPath = !PaperAPI.hasSimulatorFixtures
-        #else
-        let shouldMonitorPath = true
-        #endif
         var timer: Task<Void, Never>?
         var wasReachable: Bool?
         worker = id
         wake = continuation
         continuation.yield(.foreground)
-        let watcher = shouldMonitorPath ? NetworkPathWatcher(label: "Paper highlight connectivity") { reachable in
-            continuation.yield(.network(reachable))
-        } : nil
+        let makeWatcher = {
+            NetworkPathWatcher(label: "Paper highlight connectivity") { reachable in
+                continuation.yield(.network(reachable))
+            }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        let watcher: NetworkPathWatcher? = PaperAPI.hasSimulatorFixtures ? nil : makeWatcher()
+        #else
+        let watcher: NetworkPathWatcher? = makeWatcher()
+        #endif
         defer {
             timer?.cancel()
             watcher?.cancel()
