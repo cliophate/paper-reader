@@ -76,7 +76,9 @@ struct ArticleReader: View {
     @State private var kirbyRequest: UUID?
     @State private var removeWithNotes: String?
     @State private var confirmingCancel = false
+    #if DEBUG && targetEnvironment(simulator)
     @State private var readerTestState = ""
+    #endif
     @State private var highlightUndo: HighlightUndo?
     @Binding var presentation: ReaderPresentation
     @State private var article: Article?
@@ -183,7 +185,6 @@ struct ArticleReader: View {
             passageAction: perform, editNote: { editor = highlights.target($0, in: entry.id) },
             removeHighlight: requestRemoval,
             highlightError: { highlightingIssue = $0 },
-            onTestState: { if readerTestState != $0 { readerTestState = $0 } },
             openLink: { link = BrowserLink(url: $0) },
             onError: {
                 guard stories.selection == article.summary.id else { return }
@@ -192,6 +193,9 @@ struct ArticleReader: View {
             },
             passage: passage
         )
+        #if DEBUG && targetEnvironment(simulator)
+        .onTestState { if readerTestState != $0 { readerTestState = $0 } }
+        #endif
         .allowsHitTesting(article.summary.id == entry.id)
         .overlay(alignment: .bottom) {
             if pull != .idle, let next = stories.neighbor(1) {
@@ -323,7 +327,9 @@ struct ArticleReader: View {
                 removeWithNotes = nil
                 highlightingIssue = nil
                 confirmingCancel = false
+                #if DEBUG && targetEnvironment(simulator)
                 readerTestState = ""
+                #endif
                 pull = .idle
                 progress.fraction = 0
             }
@@ -594,9 +600,14 @@ struct ArticleReader: View {
                     Diagnostics.record(.kirbyNoteCreated)
                     kirbyURL = url
                     kirbyStatus = "Kirby note draft created"
-                } catch PaperError.expiredSignIn { onExpired() }
-                catch {
-                    if kirbyRequest == request { kirbyStatus = "Couldn't create Kirby note. " + error.localizedDescription }
+                } catch PaperError.expiredSignIn {
+                    if !Task.isCancelled, kirbyRequest == request { onExpired() }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if !Task.isCancelled, kirbyRequest == request {
+                        kirbyStatus = "Couldn't create Kirby note. " + error.localizedDescription
+                    }
                 }
             }
         }

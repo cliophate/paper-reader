@@ -25,8 +25,10 @@ final class FeedIconTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "https://notes.example.org/chart.png"))
         let missing = await cache.image(at: url, online: { false })
         XCTAssertNil(missing)
+        XCTAssertNil(cache.cachedImage(at: url))
         let downloaded = await cache.image(at: url, online: { true })
         XCTAssertNotNil(downloaded)
+        XCTAssertTrue(cache.cachedImage(at: url) === downloaded)
         let cached = await cache.image(at: url, online: { false })
         XCTAssertTrue(cached === downloaded)
     }

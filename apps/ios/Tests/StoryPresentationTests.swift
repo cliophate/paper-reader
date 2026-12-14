@@ -124,5 +124,8 @@ final class StoryPresentationTests: XCTestCase {
         XCTAssertEqual(original, changed { $0.readingMinutes = 5 })
         XCTAssertNotEqual(original, changed { $0.excerpt = "New excerpt" })
         XCTAssertEqual(original, changed { $0.stateRevision = 42 })
+        XCTAssertEqual(original.feedInitial, "F")
+        XCTAssertEqual(row(story("a", now, feed: "@harbor")).feedInitial, "H")
+        XCTAssertEqual(row(story("a", now, feed: "  ")).feedInitial, "•")
     }
 }

@@ -201,10 +201,17 @@ struct HighlightLibrary: View {
         }
         let version = model.highlights.version
         if appliedVersion != version || (snapshot == nil && model.highlights.hasPending) {
+            let changes = model.highlights.changes
             let page = snapshot?.page ?? LibraryAnnotationPage(items: [], parents: [:], next: nil)
-            let updated = await PreparedHighlights.prepare(page, changes: model.highlights.changes)
+            let updated = await PreparedHighlights.prepare(page, changes: changes)
             guard !Task.isCancelled else { return }
             snapshot = updated
+            if let existing = results, existing.term == query {
+                let updatedResults = await PreparedHighlights.prepare(existing.highlights.page, matching: query,
+                                                                      changes: changes)
+                guard !Task.isCancelled else { return }
+                results = SearchResults(term: query, highlights: updatedResults)
+            }
             appliedVersion = version
         }
         if !query.isEmpty {
@@ -295,7 +302,7 @@ struct HighlightLibrary: View {
             if !Task.isCancelled { onExpired() }
             return
         } catch {}
-        if !Task.isCancelled { await model.offline.saveHighlightFeedTitles(titles) }
+        if !Task.isCancelled, !titles.isEmpty { await model.offline.saveHighlightFeedTitles(titles) }
     }
 }
 

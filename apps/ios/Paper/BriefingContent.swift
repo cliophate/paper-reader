@@ -16,11 +16,22 @@ struct BriefingSummary: Codable, Identifiable, Equatable, Sendable {
     let unreadCount: Int
     let missingCount: Int
 
+    private static let subjectPrefixes = [
+        "Paper morning briefing | ",
+        "Paper evening briefing | ",
+        "Paper morning | ",
+        "Paper evening | ",
+        "Morning Paper Briefing | ",
+        "Evening Paper Briefing | ",
+    ]
+
     var headline: String {
-        subject.replacingOccurrences(
-            of: #"^(?:Paper (?:morning|evening)(?: briefing)?|(?:Morning|Evening) Paper Briefing) \| "#,
-            with: "", options: [.regularExpression, .caseInsensitive]
-        )
+        for prefix in Self.subjectPrefixes {
+            if let range = subject.range(of: prefix, options: [.anchored, .caseInsensitive]) {
+                return String(subject[range.upperBound...])
+            }
+        }
+        return subject
     }
 
     var date: Date? { paperLibraryDate(createdAt) }
@@ -32,7 +43,10 @@ struct BriefingSummary: Codable, Identifiable, Equatable, Sendable {
     }
 
     static func newestFirst(_ items: [Self]) -> [Self] {
-        items.sorted { ($0.date ?? .distantPast, $0.id) > ($1.date ?? .distantPast, $1.id) }
+        items
+            .map { (item: $0, date: $0.date ?? .distantPast) }
+            .sorted { ($0.date, $0.item.id) > ($1.date, $1.item.id) }
+            .map(\.item)
     }
 }
 
@@ -108,9 +122,11 @@ struct BriefingJob: Decodable, Equatable, Sendable {
     let error: String?
 }
 
+private let isoDateWithFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+private let isoDateWhole = Date.ISO8601FormatStyle()
+
 func paperLibraryDate(_ value: String) -> Date? {
-    (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
-        ?? (try? Date.ISO8601FormatStyle().parse(value))
+    (try? isoDateWithFraction.parse(value)) ?? (try? isoDateWhole.parse(value))
 }
 
 struct BriefingDocument: Equatable {

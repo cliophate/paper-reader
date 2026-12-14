@@ -80,12 +80,14 @@ struct DiscussionSheet: View {
     }
 
     private func messages(_ discussion: Discussion, provider: Discussion.Provider) -> some View {
-        ScrollViewReader { proxy in
+        let paragraphIDs = Set(discussion.source.paragraphs.map(\.id))
+        return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     discussionHeader(discussion, provider: provider)
                     ForEach(discussion.messages) { message in
-                        messageRow(message, in: discussion)
+                        DiscussionMessageRow(message: message, paragraphIDs: paragraphIDs)
+                            .equatable()
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -117,34 +119,6 @@ struct DiscussionSheet: View {
             Text("Sending shares the article and this conversation with your " + provider.name + ".")
                 .foregroundStyle(theme.muted)
         }
-    }
-
-    private func messageRow(_ message: Discussion.Message, in discussion: Discussion) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(message.role == "user" ? "You" : "Paper").font(.inter(14, .semibold))
-            if let passage = message.quote, !passage.isEmpty {
-                Text(passage).font(.literata(16, relativeTo: .body)).foregroundStyle(theme.muted)
-            }
-            Text(citations(message.text, in: discussion)).textSelection(.enabled)
-            if message.status == "running" { ProgressView() }
-            if let error = message.error { Text(error).foregroundStyle(theme.signal) }
-        }
-    }
-
-    private func citations(_ text: String, in discussion: Discussion) -> AttributedString {
-        var result = AttributedString()
-        var start = text.startIndex
-        for match in text.matches(of: /\[(P[0-9]+)\]/) {
-            let id = String(match.1)
-            guard discussion.source.paragraphs.contains(where: { $0.id == id }) else { continue }
-            result += AttributedString(String(text[start..<match.range.lowerBound]))
-            var link = AttributedString(String(match.0))
-            link.link = URL(string: "paper-source:/" + id)
-            result += link
-            start = match.range.upperBound
-        }
-        result += AttributedString(String(text[start...]))
-        return result
     }
 
     private var tooLong: Bool { question.utf16.count > 4_000 || quote.utf16.count > 6_000 }
@@ -201,7 +175,10 @@ struct DiscussionSheet: View {
                     }
                 }
                 return
-            } catch PaperError.expiredSignIn { onExpired(); return }
+            } catch PaperError.expiredSignIn {
+                if !Task.isCancelled { onExpired() }
+                return
+            }
             catch {
                 guard !Task.isCancelled, discussion != nil else { return }
                 reconnecting = true
@@ -235,6 +212,11 @@ struct DiscussionSheet: View {
     }
 
     private func change(delete: Bool) async {
+        if delete {
+            guard !sending else { return }
+            sending = true
+        }
+        defer { if delete { sending = false } }
         do {
             try await api.changeDiscussion(entryId: target.entryId, delete: delete)
             if delete { dismiss() }
@@ -242,7 +224,46 @@ struct DiscussionSheet: View {
     }
 
     private func report(_ error: any Error) {
+        guard !Task.isCancelled else { return }
         if case PaperError.expiredSignIn = error { onExpired() }
-        else if !Task.isCancelled { issue = error.localizedDescription }
+        else if !(error is CancellationError) { issue = error.localizedDescription }
+    }
+}
+
+private struct DiscussionMessageRow: View, Equatable {
+    @Environment(\.paperTheme) private var theme
+    let message: Discussion.Message
+    let paragraphIDs: Set<String>
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message && lhs.paragraphIDs == rhs.paragraphIDs
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(message.role == "user" ? "You" : "Paper").font(.inter(14, .semibold))
+            if let passage = message.quote, !passage.isEmpty {
+                Text(passage).font(.literata(16, relativeTo: .body)).foregroundStyle(theme.muted)
+            }
+            Text(citations(message.text)).textSelection(.enabled)
+            if message.status == "running" { ProgressView() }
+            if let error = message.error { Text(error).foregroundStyle(theme.signal) }
+        }
+    }
+
+    private func citations(_ text: String) -> AttributedString {
+        var result = AttributedString()
+        var start = text.startIndex
+        for match in text.matches(of: /\[(P[0-9]+)\]/) {
+            let id = String(match.1)
+            guard paragraphIDs.contains(id) else { continue }
+            result += AttributedString(String(text[start..<match.range.lowerBound]))
+            var link = AttributedString(String(match.0))
+            link.link = URL(string: "paper-source:/" + id)
+            result += link
+            start = match.range.upperBound
+        }
+        result += AttributedString(String(text[start...]))
+        return result
     }
 }

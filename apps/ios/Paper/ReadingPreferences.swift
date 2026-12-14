@@ -172,12 +172,12 @@ final class ReadingSettings {
     private static let maxFullTextAttempts = 200
     private var snapshot = ReadingPreferences()
     private var pending: [ReadingPreferences.Key: String] = [:]
-    private var bases: [ReadingPreferences.Key: String] = [:]
+    @ObservationIgnored private var bases: [ReadingPreferences.Key: String] = [:]
     private(set) var loaded = false
     @ObservationIgnored private var fullTextAttempts: Set<String> = []
     @ObservationIgnored private var fullTextAttemptOrder: [String] = []
-    private var syncing = false
-    private var sequence = 0
+    @ObservationIgnored private var syncing = false
+    @ObservationIgnored private var sequence = 0
     private let writer = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     private(set) var issue: String?
 
@@ -284,7 +284,7 @@ final class ReadingSettings {
                     }
                 }
             } catch PaperError.expiredSignIn {
-                onExpired()
+                if !Task.isCancelled { onExpired() }
             } catch is CancellationError {
                 return
             } catch {

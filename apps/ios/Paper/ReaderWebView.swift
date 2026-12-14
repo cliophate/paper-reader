@@ -48,10 +48,18 @@ struct ReaderWebView: UIViewRepresentable {
     let editNote: (String) -> Void
     let removeHighlight: (String) -> Void
     let highlightError: (String) -> Void
-    let onTestState: (String) -> Void
     let openLink: (URL) -> Void
     let onError: () -> Void
     var passage: PassageAnchor? = nil
+    #if DEBUG && targetEnvironment(simulator)
+    var onTestState: ((String) -> Void)? = nil
+
+    func onTestState(_ action: @escaping (String) -> Void) -> Self {
+        var copy = self
+        copy.onTestState = action
+        return copy
+    }
+    #endif
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -138,7 +146,9 @@ struct ReaderWebView: UIViewRepresentable {
         coordinator.editNote = editNote
         coordinator.removeHighlight = removeHighlight
         coordinator.highlightError = highlightError
+        #if DEBUG && targetEnvironment(simulator)
         coordinator.onTestState = onTestState
+        #endif
         let highlightsChanged = coordinator.highlights != highlights
         coordinator.highlights = highlights
         let (style, styleChanged) = coordinator.applyStyle(
@@ -246,7 +256,9 @@ struct ReaderWebView: UIViewRepresentable {
         var editNote: ((String) -> Void)?
         var removeHighlight: ((String) -> Void)?
         var highlightError: ((String) -> Void)?
+        #if DEBUG && targetEnvironment(simulator)
         var onTestState: ((String) -> Void)?
+        #endif
         weak var highlightMenu: UIEditMenuInteraction?
         var openLink: ((URL) -> Void)?
         var onError: (() -> Void)?
@@ -333,11 +345,15 @@ struct ReaderWebView: UIViewRepresentable {
             openLink = nil
             onError = nil
             if let pencil { view.scrollView.removeGestureRecognizer(pencil) }
+            if let highlightMenu { view.removeInteraction(highlightMenu) }
             passageAction = nil
             editNote = nil
             removeHighlight = nil
             highlightError = nil
+            #if DEBUG && targetEnvironment(simulator)
             onTestState = nil
+            #endif
+            view.stopLoading()
             view.navigationDelegate = nil
             view.uiDelegate = nil
             (view as? SelectionWebView)?.highlightSelection = nil

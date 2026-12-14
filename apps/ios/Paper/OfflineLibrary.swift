@@ -367,29 +367,31 @@ final class OfflineLibrary {
         let (stream, continuation) = AsyncStream<Wake>.makeStream()
         networkWorker = worker
         events = continuation
-        #if DEBUG && targetEnvironment(simulator)
-        let shouldMonitorPath = !PaperAPI.hasSimulatorFixtures
-        #else
-        let shouldMonitorPath = true
-        #endif
         await Task.yield()
         guard !Task.isCancelled, networkWorker == worker else {
             continuation.finish()
             return
         }
-        let watcher = shouldMonitorPath ? NetworkPathWatcher(label: "Paper offline connectivity") { [weak self] available in
-            Task { @MainActor in
-                guard let self, self.networkWorker == worker else { return }
-                let restored = available && !self.pathAvailable
-                self.pathAvailable = available
-                if !available {
-                    self.disconnected()
-                    self.activeWork?.cancel()
-                } else if restored {
-                    continuation.yield(.reconnected)
+        let makeWatcher = {
+            NetworkPathWatcher(label: "Paper offline connectivity") { [weak self] available in
+                Task { @MainActor in
+                    guard let self, self.networkWorker == worker else { return }
+                    let restored = available && !self.pathAvailable
+                    self.pathAvailable = available
+                    if !available {
+                        self.disconnected()
+                        self.activeWork?.cancel()
+                    } else if restored {
+                        continuation.yield(.reconnected)
+                    }
                 }
             }
-        } : nil
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        let watcher: NetworkPathWatcher? = PaperAPI.hasSimulatorFixtures ? nil : makeWatcher()
+        #else
+        let watcher: NetworkPathWatcher? = makeWatcher()
+        #endif
         var timer: Task<Void, Never>?
         var delay = 2.0
         defer {

@@ -12,6 +12,7 @@ final class ReaderBuffer {
     private var bodies: [String: Task<Body, Error>] = [:]
 
     func replace(_ article: Article) {
+        bodies[article.summary.id]?.cancel()
         bodies[article.summary.id] = Task { Body(article: article, downloaded: false) }
     }
 

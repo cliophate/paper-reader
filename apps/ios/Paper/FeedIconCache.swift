@@ -31,6 +31,10 @@ final class FeedIconCache {
         retryAfter.countLimit = 512
     }
 
+    func cachedImage(at url: URL) -> UIImage? {
+        images.object(forKey: url as NSURL)
+    }
+
     func image(at url: URL, online: @escaping @MainActor () -> Bool) async -> UIImage? {
         let key = url as NSURL
         if let image = images.object(forKey: key) { return image }
