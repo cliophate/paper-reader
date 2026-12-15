@@ -24,6 +24,12 @@ enum ReaderLevel: String {
     func visible(hasSelection: Bool) -> NavigationSplitViewVisibility {
         !hasSelection && self == .article ? .doubleColumn : visibility
     }
+
+    /// The level to save after a column change, or nil to keep the saved one.
+    /// In portrait the sidebar overlays the list, so opening it is not a layout to restore.
+    func remembered(portrait: Bool) -> ReaderLevel? {
+        portrait && self == .sidebar ? nil : self
+    }
 }
 
 struct LibraryScreen: View {
@@ -57,6 +63,8 @@ struct LibraryScreen: View {
             }
             .onChange(of: isPortrait, initial: true) { previous, current in
                 portrait = current
+                // Earlier builds could save the portrait sidebar overlay as the reading layout.
+                if portraitLevel == .sidebar { portraitLevel = .article }
                 if previous != current || setInitialColumns { restoreColumns(portrait: current) }
             }
             .onAppear {
@@ -409,8 +417,9 @@ struct LibraryScreen: View {
     }
 
     private func choose(_ level: ReaderLevel) {
-        if portrait { portraitLevel = level }
-        else { landscapeLevel = level }
+        if let saved = level.remembered(portrait: portrait) {
+            if portrait { portraitLevel = saved } else { landscapeLevel = saved }
+        }
         columnVisibility = level.visible(hasSelection: hasSelection)
     }
 

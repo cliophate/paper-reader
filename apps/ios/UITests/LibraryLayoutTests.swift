@@ -109,6 +109,26 @@ final class LibraryLayoutTests: LibraryTestCase {
     }
 
     @MainActor
+    func testPortraitSidebarIsNotSavedAsTheReadingLayout() throws {
+        let app = try launchLibrary(twoFolders: true)
+        openHarbor(in: app)
+        let focus = app.buttons["reader-focus"]
+        XCTAssertTrue(focus.wait(for: \.label, toEqual: "Exit Focus", timeout: 15))
+        focus.tap()
+        XCTAssertTrue(focus.wait(for: \.label, toEqual: "Focus", timeout: 10))
+        showSidebar(in: app)
+        let folder = app.buttons["Design"]
+        XCTAssertTrue(folder.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        folder.tap()
+        XCTAssertTrue(app.staticTexts["story-list-title"].wait(for: \.label, toEqual: "Design", timeout: 10))
+        waitForLibrary(in: app)
+        openHarbor(in: app)
+        // Opening an article restores the saved reading layout, never the sidebar overlay.
+        let settings = app.buttons["library-settings"]
+        XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: false, timeout: 10), "The sidebar reopened with the article")
+    }
+
+    @MainActor
     func testReadFilterKeepsTheReaderOpen() throws {
         let app = try launchLibrary(landscape: true)
         openHarbor(in: app)
