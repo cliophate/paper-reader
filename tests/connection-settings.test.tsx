@@ -19,7 +19,7 @@ beforeEach(() => {
       smtp: { host: '', port: 587, security: 'starttls', user: '', from: '', to: '', passwordConfigured: false, passwordSource: null },
       schedule: { enabled: false, morning: '07:30', evening: '18:30' }, timeZone: 'UTC',
     },
-    ai: { provider: 'codex', enabled: false, codexEnabled: true, discussionEnabled: true, briefingsEnabled: true, headlinesEnabled: true, collectionsEnabled: true },
+    ai: { provider: 'codex', enabled: false, codexEnabled: true, discussionEnabled: true, briefingsEnabled: true, headlinesEnabled: true, collectionsEnabled: true, fallbackToOpenAi: false, briefingUnreadOnly: false },
     openai: { baseUrl: 'https://api.example.test/v1', discussionModel: 'discussion', headlinesModel: 'headlines', groupingModel: 'grouping', shortlistModel: 'shortlist', editorModel: 'editor', tokenConfigured: true, tokenSource: 'environment' },
     saveDestinations: [{ id: 'readeck', name: 'Readeck', baseUrl: 'https://save.example.test', enabled: false, savedSecrets: ['token'] }],
     readwise: { enabled: true, location: 'later', tokenConfigured: true, tokenSource: 'environment' },
@@ -120,6 +120,50 @@ describe('connection settings forms', () => {
     await act(async () => toggle('Clearer headlines').click())
     await submit(ai)
     expect(api.updateConnections).toHaveBeenCalledWith({ ai: { ...settings.ai, enabled: true, headlinesEnabled: false } })
+  })
+
+  it('shows the API settings for Codex only when the fallback is on, and tests and saves them', async () => {
+    settings.ai.enabled = true
+    vi.mocked(api.testAiConnection).mockResolvedValue({ available: true, message: 'API connected.' })
+    await render()
+    const ai = form('AI features')
+    const toggle = (label: string) => [...ai.querySelectorAll('label')].find(item => item.textContent === label)?.querySelector<HTMLInputElement>('input')
+    expect(toggle('Fall back to OpenAI-compatible API when Codex fails')?.checked).toBe(false)
+    expect([...ai.querySelectorAll('legend')].map(item => item.textContent)).not.toContain('OpenAI-compatible API')
+    await act(async () => toggle('Fall back to OpenAI-compatible API when Codex fails')!.click())
+    expect([...ai.querySelectorAll('legend')].map(item => item.textContent)).toContain('OpenAI-compatible API')
+    const key = ai.querySelector<HTMLInputElement>('input[type="password"]')!
+    await enter(key, 'synthetic-fallback-key')
+    const test = [...ai.querySelectorAll('button')].find(button => button.textContent === 'Test connection')!
+    await act(async () => test.click())
+    expect(api.testAiConnection).toHaveBeenCalledWith(expect.objectContaining({ token: 'synthetic-fallback-key' }))
+    await submit(ai)
+    expect(api.updateConnections).toHaveBeenCalledWith({ ai: { ...settings.ai, fallbackToOpenAi: true }, openai: expect.objectContaining({ token: 'synthetic-fallback-key', baseUrl: 'https://api.example.test/v1' }) })
+  })
+
+  it('hides the fallback toggle for other providers and drops the API settings when it is off', async () => {
+    settings.ai.enabled = true
+    await render()
+    const ai = form('AI features'), select = ai.querySelector('select')!
+    await act(async () => { select.value = 'none'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(ai.textContent).not.toContain('Fall back to OpenAI-compatible API')
+    await act(async () => { select.value = 'openai'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(ai.textContent).not.toContain('Fall back to OpenAI-compatible API')
+    expect([...ai.querySelectorAll('legend')].map(item => item.textContent)).toContain('OpenAI-compatible API')
+    await act(async () => { select.value = 'codex'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    await submit(ai)
+    expect(api.updateConnections).toHaveBeenCalledWith({ ai: settings.ai })
+  })
+
+  it('saves the briefing unread-only setting, off by default', async () => {
+    settings.ai.enabled = true
+    await render()
+    const ai = form('AI features')
+    const unread = [...ai.querySelectorAll('label')].find(item => item.textContent === 'Limit briefings to unread articles only')!.querySelector<HTMLInputElement>('input')!
+    expect(unread.checked).toBe(false)
+    await act(async () => unread.click())
+    await submit(ai)
+    expect(api.updateConnections).toHaveBeenCalledWith({ ai: { ...settings.ai, briefingUnreadOnly: true } })
   })
 
   it('reports save failures without clearing unsaved input or reporting success', async () => {

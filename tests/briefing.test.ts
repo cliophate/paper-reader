@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { JSDOM } from 'jsdom'
-import { briefingNeedsFullText, clusterNews, newsImageFitsHeadline, proposedNewsClusters, shouldLimitBriefingToUnread, splitBriefingCandidates, validateSelection } from '../src/server/briefing.js'
+import { briefingNeedsFullText, editionWindowStart, clusterNews, newsImageFitsHeadline, proposedNewsClusters, shouldLimitBriefingToUnread, splitBriefingCandidates, validateSelection } from '../src/server/briefing.js'
 import { renderBriefing } from '../src/server/email.js'
 import type { BriefingSelection, Entry } from '../src/server/types.js'
 import { switchingEntrySource } from '../src/server/repository.js'
@@ -239,15 +239,47 @@ describe('briefing news images', () => {
 describe('briefing read-status test window', () => {
   const expiry = new Date('2026-09-04T00:00:00+02:00')
 
-  it('includes read posts before the test window expires', () => {
+  it('includes read posts before the test window expires, whatever the setting says', () => {
+    expect(shouldLimitBriefingToUnread(new Date('2026-09-03T18:30:00+02:00'), expiry, true)).toBe(false)
     expect(shouldLimitBriefingToUnread(new Date('2026-09-03T18:30:00+02:00'), expiry)).toBe(false)
   })
 
-  it('returns to unread-only at the expiry time', () => {
-    expect(shouldLimitBriefingToUnread(new Date('2026-09-04T00:00:00+02:00'), expiry)).toBe(true)
+  it('hands the choice to the setting at the expiry time', () => {
+    const at = new Date('2026-09-04T00:00:00+02:00')
+    expect(shouldLimitBriefingToUnread(at, expiry, true)).toBe(true)
+    expect(shouldLimitBriefingToUnread(at, expiry, false)).toBe(false)
   })
 
-  it('uses unread-only when no test window is configured', () => {
-    expect(shouldLimitBriefingToUnread(new Date(), null)).toBe(true)
+  it('includes read articles by default and limits to unread only when the setting is on', () => {
+    expect(shouldLimitBriefingToUnread(new Date(), null)).toBe(false)
+    expect(shouldLimitBriefingToUnread(new Date(), null, false)).toBe(false)
+    expect(shouldLimitBriefingToUnread(new Date(), null, true)).toBe(true)
+  })
+})
+
+describe('briefing edition window', () => {
+  const cutoff = new Date('2026-12-18T08:00:00Z')
+  const fallback = new Date('2026-12-17T18:00:00Z')
+  it('starts at the last cutoff when it is recent', () => {
+    const last = new Date('2026-12-17T20:00:00Z')
+    expect(editionWindowStart(last.toISOString(), cutoff, fallback)).toEqual(last)
+  })
+  it('never reaches back more than 36 hours', () => {
+    expect(editionWindowStart('2026-12-10T00:00:00Z', cutoff, fallback)).toEqual(new Date('2026-12-16T20:00:00Z'))
+  })
+  it('uses the default window for a first edition', () => {
+    expect(editionWindowStart(null, cutoff, fallback)).toEqual(fallback)
+  })
+})
+
+describe('briefing title clustering', () => {
+  const article = (id: string, domain: string, title: string) => ({ id, title, url: `https://${domain}/${id}`, feedUrl: `https://${domain}/rss`, timestamp: 1 }) as Entry
+  it('keeps point releases in separate clusters', () => {
+    const clusters = clusterNews([
+      article('a', 'one.test', 'Apple ships iOS 27.3 update with battery changes'), article('b', 'two.test', 'Apple ships iOS 27.3 update with battery changes today'),
+      article('c', 'three.test', 'Apple ships iOS 27.2 update with battery changes'), article('d', 'four.test', 'Apple ships iOS 27.2 update with battery changes today'),
+    ])
+    expect(clusters.map(cluster => [...cluster.entryIds].sort())).toEqual(expect.arrayContaining([['a', 'b'], ['c', 'd']]))
+    expect(clusters).toHaveLength(2)
   })
 })

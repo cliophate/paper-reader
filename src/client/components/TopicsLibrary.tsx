@@ -279,8 +279,8 @@ export function TopicsLibrary({ initialCollection, initialFilter, discussionConf
       const saved = revisions ? await onMarkRead(requested, revisions) : await onMarkRead(requested)
       if (saved && mounted.current && current.current) {
         install({ ...current.current, collections: current.current.collections.map(collection => {
-          const sources = collection.sources.map(source => marked.has(source.id) ? { ...source, read: true } : source)
-          return { ...collection, sources, unreadCount: sources.filter(source => !source.read).length }
+          const sources = collection.sources.map(source => marked.has(source.id) ? { ...source, read: true, isNew: false } : source)
+          return { ...collection, sources, unreadCount: sources.filter(source => !source.read).length, newCount: sources.filter(source => source.isNew).length }
         }) })
       }
       return saved
@@ -328,7 +328,7 @@ export function TopicsLibrary({ initialCollection, initialFilter, discussionConf
     let index = 0
     ordered = visible.map(card => existingIds.has(card.id) ? existing[index++] : card)
   } else if (section !== 'archived' && visible.length) {
-    const lead = [...visible].sort((a, b) => b.newCount - a.newCount || Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id))[0]
+    const lead = [...visible].sort((a, b) => Number(b.newCount > 0 || b.unreadCount > 0) - Number(a.newCount > 0 || a.unreadCount > 0) || b.newCount - a.newCount || Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id))[0]
     ordered = [lead, ...visible.filter(collection => collection !== lead)]
   }
   useLayoutEffect(() => {

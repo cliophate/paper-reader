@@ -318,12 +318,20 @@ domains cover the same story within seven days. Later reporting can join an exis
 collection at any time.
 
 **Active** shows stories that at least two publications covered in the past 72 hours.
-It shows 25 collections first, ranked by recent publications and articles, then by
-unread count and publication time. The lead card goes to the visible collection
-with the most articles added since your last visit. **Quiet** holds stories with
+It shows 25 collections first. Active stories with unread articles come before fully
+read ones, then Paper ranks by recent publications and articles, unread count and
+publication time. The lead card goes to a visible collection with new or unread
+articles, preferring the one with the most added since your last visit. An article
+you have read never counts as new. **Quiet** holds stories with
 less recent coverage. **Unread** shows active and quiet collections that contain
 unread articles. **Small** lists collections with fewer than
 three visible articles or fewer than two publications.
+
+A collection closes when it reaches 40 articles, or when it is at least 14 days old
+and its newest article is more than three days old. A closed collection keeps its
+articles and stays in Quiet or the archive, but takes no new ones. Later reporting can
+start a new collection. Following a collection keeps it open. Paper also keeps
+point releases, such as iOS 27.3 against iOS 27.2, in separate collections.
 
 When the newest article is more than seven days old, the collection moves to the
 archive. Open it from the bottom of Quiet or follow a saved link. Adding an old

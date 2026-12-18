@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### AI
+
+- Codex requests can fall back to the OpenAI-compatible API. Turn it on in Settings
+  or with `PAPER_AI_FALLBACK_OPENAI=true`. After a failure Paper uses the API for
+  15 minutes before trying Codex again. Gemini's OpenAI-compatible endpoint works
+  as a provider.
+- Codex model defaults moved to `gpt-6-luna`, `gpt-6.1-terra` and `gpt-6.2-sol`.
+
+### Pulse
+
+- Collections close at 40 articles, or after 14 days once they go quiet for three days.
+  Followed collections stay open. Point releases and betas get their own collections.
+- An article you have read no longer counts as new, and unread stories rank first.
+  Catch-ups skip background articles more than 14 days older than the newest one.
+
+### Briefings
+
+- Briefings include articles you already read from the edition window. Turn on
+  **Limit briefings to unread articles only** to keep the old behavior.
+- A story reported by two publishers is no longer dropped because you read one article.
+  Up to two high-signal single-source reports can appear as briefs.
+- Each story gets one verification request and at most one rewrite. When the AI
+  provider is down, the email shows headlines and links with a notice.
+
 ### Fixed
 
 - Articles no longer repeat the opening photo or use a body image as a video preview.

@@ -1,5 +1,7 @@
 export interface BriefingSelection {
   intro?: string
+  // Set when AI was unavailable and the edition carries headlines and links only.
+  aiNotice?: string
   news: Array<{
     collectionId?: string
     backgroundEntryIds?: string[]

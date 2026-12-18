@@ -27,8 +27,8 @@ and uses no allowance. Trimming the activity log does not reset the counters.
 Headline cleanup and Pulse grouping each need room for two requests per batch,
 one to propose changes and one to review them. Catch-ups and automatic question
 suggestions need one request each. A scheduled briefing needs two requests for
-the shortlist and editor, plus two checks per news story. When news candidates
-are available, Paper checks for at least four requests before starting. It
+the shortlist and editor, plus one verification per news story. When news candidates
+are available, Paper checks for at least three requests before starting. It
 includes only as many news stories as the remaining checks can cover.
 Retries also count toward the daily limit.
 
@@ -72,13 +72,14 @@ Completions and the feature's output format.
 | Ollama | `http://localhost:11434/v1` | A model installed on that server |
 | LM Studio | `http://localhost:1234/v1` | A loaded model identifier |
 | vLLM | `http://localhost:8000/v1` | The served model name |
+| Gemini API | `https://generativelanguage.googleapis.com/v1beta/openai` | A Gemini model identifier |
 
 Paper has separate fields for discussion, headlines, grouping, briefing shortlist
 and briefing editor. Headline writing and review use the headlines model. Grouping,
 membership review and Pulse summaries use the grouping model. All batch results
 pass through the same feature validation as Codex, including source IDs and evidence checks.
 A new Pulse collection needs three articles from at least two publication domains
-within seven days. The grouping model can reuse quiet and archived collections.
+within seven days. The grouping model can reuse open collections, including quiet ones. Closed collections, and archived ones you do not follow, are not offered to it.
 Paper generates catch-up summaries for active collections with at least three articles.
 
 Pulse collection questions use the discussion model and the same feature toggle
@@ -108,6 +109,23 @@ no tools or agent process. The key never enters the Codex worker, worker payload
 or model subprocess environment. No worker container is needed for this provider.
 Paper does not log provider response bodies, authorization headers or raw network
 errors. Only fixed error messages reach callers.
+
+## Automatic Codex fallback
+
+With Codex selected, turn on **Fall back to OpenAI-compatible API when Codex
+fails** and fill in the API fieldset. If a Codex request fails, Paper retries
+the same request on the API. Paper treats these failures as Codex outages:
+worker errors, authentication or model access errors, timeouts, busy replies,
+spawn errors, invalid replies and unknown failures. Cancelled requests, daily
+background limits and oversized replies do not trigger the fallback.
+
+After a fallback, Paper sends requests straight to the API for 15 minutes and
+then tries Codex again. The cooldown lives in server memory, so a restart or
+saving connection settings clears it. The activity log records the failed Codex
+attempt and the API attempt separately, and each counts toward the daily limits.
+A discussion that has already started streaming text does not switch providers.
+Set `PAPER_AI_FALLBACK_OPENAI=true` to enable the fallback by default. Saved
+settings override it.
 
 ## Local servers and network policy
 
@@ -164,6 +182,7 @@ PAPER_OPENAI_GROUPING_MODEL=gpt-6-luna
 PAPER_OPENAI_SHORTLIST_MODEL=gpt-6-luna
 PAPER_OPENAI_EDITOR_MODEL=gpt-6-luna
 PAPER_TRUSTED_AI_ORIGINS=
+PAPER_AI_FALLBACK_OPENAI=false
 ```
 
 `PAPER_AI_PROVIDER` accepts `none`, `codex` or `openai`. If omitted,
@@ -180,7 +199,7 @@ Linux amd64 and arm64 binaries. The same worker setup works on both architecture
 ## Protocol and limits
 
 Batch requests first send `response_format: json_schema`. A 400 or 422 response
-mentioning `response_format` or `json_schema` triggers one retry with
+mentioning `response_format`, `json_schema`, `additionalProperties` or `schema` triggers one retry with
 `response_format: json_object` and the schema in the prompt. Paper parses the
 JSON and applies the existing feature validators. It does not retry in plain text
 mode. Servers must support at least JSON mode. Truncated replies and refusals

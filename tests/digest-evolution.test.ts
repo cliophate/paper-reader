@@ -79,11 +79,11 @@ describe('continuing digest stories', () => {
     const selection = validateSelection(raw, entries, clusters, 'morning')
     expect(selection.news[0]).toMatchObject({ collectionId: 'collection-one', entryIds: ['new'], backgroundEntryIds: ['old'] })
     expect(selection.worthNoticing).toEqual([])
-    const model = vi.fn().mockResolvedValueOnce({ decisions: [{ id: 'new', relevant: true }, { id: 'old', relevant: true }] }).mockResolvedValueOnce({ supported: true })
+    const model = vi.fn().mockResolvedValueOnce({ decisions: [{ id: 'new', relevant: true }, { id: 'old', relevant: true }], supported: true, reason: '' })
     const previous = [{ headline: 'Earlier release', summary: 'The previous feature set.', deliveredAt: new Date(now - DAY).toISOString() }]
     const checked = await checkBriefingSources(selection, entries, model, new Map([['collection-one', previous]]))
-    expect(model.mock.calls[0][1]).toMatchObject({ bullets })
-    expect(model.mock.calls[1][1]).toMatchObject({ bullets, previousCoverage: previous, newSourceIds: ['new'], backgroundSourceIds: ['old'] })
+    expect(model).toHaveBeenCalledTimes(1)
+    expect(model.mock.calls[0][1]).toMatchObject({ bullets, previousCoverage: previous, newSourceIds: ['new'], backgroundSourceIds: ['old'] })
     expect(selectionEntries(checked).map(item => item.id)).toEqual(['new'])
     const email = renderBriefing({ kind: 'morning', cutoff: new Date(now), selection: checked, entries, confirmUrl: 'https://paper.example/briefings/edition/confirm?token=fixture' })
     expect(email.html).toContain('/pulse?collection=collection-one&amp;filter=new')
@@ -93,7 +93,8 @@ describe('continuing digest stories', () => {
 
   it('omits a story when only its background survives source checking', async () => {
     const selection = validateSelection(raw, entries, clusters, 'morning')
-    const model = vi.fn().mockResolvedValueOnce({ decisions: [{ id: 'new', relevant: false }, { id: 'old', relevant: true }] }).mockResolvedValueOnce({ supported: true })
+    const model = vi.fn().mockResolvedValueOnce({ decisions: [{ id: 'new', relevant: false }, { id: 'old', relevant: true }], supported: true, reason: '' })
     expect((await checkBriefingSources(selection, entries, model)).news).toEqual([])
+    expect(model).toHaveBeenCalledTimes(1)
   })
 })

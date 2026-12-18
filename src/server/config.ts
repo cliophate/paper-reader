@@ -145,19 +145,20 @@ export function loadConfig(secrets?: { internalSecret: string; signingSecret: st
       token: value('KIRBY_PUBLISH_TOKEN'),
     },
     internalSecret: value('PAPER_INTERNAL_SECRET', secrets?.internalSecret) || required('PAPER_INTERNAL_SECRET'),
-    ai: { provider, enabled: provider !== 'none', discussionEnabled: true, briefingsEnabled: true },
+    ai: { provider, enabled: provider !== 'none', discussionEnabled: true, briefingsEnabled: true, fallbackToOpenAi: value('PAPER_AI_FALLBACK_OPENAI', 'false') === 'true' },
     collections: {
       enabled: value('PAPER_COLLECTIONS_ENABLED', 'true') === 'true',
-      model: value('PAPER_COLLECTION_MODEL', value('CODEX_SHORTLIST_MODEL', 'gpt-5.6-luna')),
+      model: value('PAPER_COLLECTION_MODEL', value('CODEX_SHORTLIST_MODEL', 'gpt-6-luna')),
     },
     headlines: {
       enabled: value('PAPER_CLEAR_HEADLINES', 'true') === 'true',
-      writerModel: value('PAPER_HEADLINE_WRITER_MODEL', 'gpt-5.6-terra'),
-      reviewerModel: value('PAPER_HEADLINE_REVIEWER_MODEL', 'gpt-5.6-sol'),
+      writerModel: value('PAPER_HEADLINE_WRITER_MODEL', 'gpt-6.1-terra'),
+      reviewerModel: value('PAPER_HEADLINE_REVIEWER_MODEL', 'gpt-6.2-sol'),
     },
     signingSecret: value('PAPER_SIGNING_SECRET', secrets?.signingSecret) || required('PAPER_SIGNING_SECRET'),
     briefing: {
       includeReadUntil: optionalDate('PAPER_BRIEFING_INCLUDE_READ_UNTIL'),
+      unreadOnly: value('PAPER_BRIEFING_UNREAD_ONLY', 'false') === 'true',
     },
     smtp: smtpConfig(),
     briefingSchedule,
@@ -170,10 +171,10 @@ export function loadConfig(secrets?: { internalSecret: string; signingSecret: st
     codex: {
       enabled: value('CODEX_ENABLED', 'false') === 'true',
       bin: value('CODEX_BIN', '/usr/local/bin/codex'),
-      discussionModel: value('PAPER_DISCUSSION_MODEL', 'gpt-5.6-sol'),
+      discussionModel: value('PAPER_DISCUSSION_MODEL', 'gpt-6.2-sol'),
       configDir: value('CODEX_BRIEFING_CONFIG_DIR', path.resolve('recap')),
-      shortlistModel: value('CODEX_SHORTLIST_MODEL', 'gpt-5.6-luna'),
-      editorModel: value('CODEX_EDITOR_MODEL', 'gpt-5.6-sol'),
+      shortlistModel: value('CODEX_SHORTLIST_MODEL', 'gpt-6-luna'),
+      editorModel: value('CODEX_EDITOR_MODEL', 'gpt-6.2-sol'),
     },
 
   }

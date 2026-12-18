@@ -41,6 +41,11 @@ describe('OpenAI-compatible HTTP provider', () => {
     expect(fixture.requests[1].body.messages[0].content).toContain(JSON.stringify(schema))
   })
 
+  it('falls back to JSON mode when a server rejects additionalProperties in the schema', async () => {
+    expect(await batch('gemini-schema')).toMatchObject({ groups: [] })
+    expect(fixture.requests.map(call => call.body.response_format.type)).toEqual(['json_schema', 'json_object'])
+  })
+
   it('logs individual provider attempts without saving messages, article text or keys', async () => {
     const db = new PaperDatabase(':memory:')
     const log = db.aiActivity

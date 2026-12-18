@@ -11,7 +11,7 @@ export function refreshPulseState(current: PulsePayload, incoming: PulsePayload,
     const updated = collection.sources.map(source => {
       const incomingSource = sources.get(source.id)
       return incomingSource ? { ...source, read: incomingSource.read, stateRevision: incomingSource.stateRevision,
-        isNew: collection.id === openId ? source.isNew : incomingSource.isNew } : source
+        isNew: !incomingSource.read && (collection.id === openId ? source.isNew : incomingSource.isNew) } : source
     })
     return { ...collection, followed: next.followed, sources: updated, unreadCount: updated.filter(source => !source.read).length,
       newCount: updated.filter(source => source.isNew).length, seenThrough: next.seenThrough }

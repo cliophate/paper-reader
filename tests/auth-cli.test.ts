@@ -9,7 +9,7 @@ import { ANNOTATION_IDEMPOTENCY_VERSION, APP_TOKENS_VERSION, DATABASE_VERSION, F
 import { ENCLOSURE_SCHEMA_VERSION } from '../src/server/enclosure-store.js'
 import { READING_PREFERENCES_VERSION } from '../src/server/reading-preference-store'
 import { WEBHOOK_SCHEMA_VERSION } from '../src/server/webhook-store'
-import { STORY_CHOICES_VERSION } from '../src/server/pulse-schema.js'
+import { PULSE_LIFECYCLE_VERSION, STORY_CHOICES_VERSION } from '../src/server/pulse-schema.js'
 import { AI_ACTIVITY_VERSION } from '../src/server/ai-activity.js'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -87,7 +87,7 @@ it.each([13, 14])('upgrades schema %i through retention v14 to login v15 and pre
     `paper.sqlite.before-article-rules-v${RULES_VERSION}`,
     'paper.sqlite.before-briefing-delivery-v20', `paper.sqlite.before-diagnostics-v${DIAGNOSTICS_VERSION}`, `paper.sqlite.before-entry-state-v${ENTRY_STATE_VERSION}`, `paper.sqlite.before-entry-state-writes-v${ENTRY_STATE_WRITES_VERSION}`, 'paper.sqlite.before-feed-icons-v18', `paper.sqlite.before-feed-maintenance-v${FEED_MAINTENANCE_VERSION}`, `paper.sqlite.before-feed-overrides-v${FEED_OVERRIDE_VERSION}`, 'paper.sqlite.before-greader-v16', 'paper.sqlite.before-miniflux-v17',
     `paper.sqlite.before-mobile-sync-v${MOBILE_SYNC_VERSION}`, `paper.sqlite.before-native-sync-v${NATIVE_SYNC_VERSION}`, 'paper.sqlite.before-owner-login-v15',
-    `paper.sqlite.before-podcast-enclosures-v${ENCLOSURE_SCHEMA_VERSION}`, 'paper.sqlite.before-pulse-catch-ups-v19',
+    `paper.sqlite.before-podcast-enclosures-v${ENCLOSURE_SCHEMA_VERSION}`, 'paper.sqlite.before-pulse-catch-ups-v19', `paper.sqlite.before-pulse-lifecycle-v${PULSE_LIFECYCLE_VERSION}`,
     `paper.sqlite.before-push-devices-v${PUSH_DEVICES_VERSION}`,
     `paper.sqlite.before-reading-preferences-v${READING_PREFERENCES_VERSION}`,
     `paper.sqlite.before-readwise-sync-v${READWISE_SYNC_VERSION}`,

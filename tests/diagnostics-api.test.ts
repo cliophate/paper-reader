@@ -7,7 +7,7 @@ import express from 'express'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import fixture from './fixtures/metrickit.json'
 import { PaperDatabase } from '../src/server/db'
-import { READWISE_SYNC_VERSION } from '../src/server/auth-schema'
+import { DATABASE_VERSION, READWISE_SYNC_VERSION } from '../src/server/auth-schema'
 import { DIAGNOSTICS_BODY_LIMIT, DIAGNOSTICS_VERSION } from '../src/server/diagnostics-store'
 import { diagnosticsRouter, diagnosticsSettingsRouter } from '../src/server/diagnostics-routes'
 import { DIAGNOSTICS_DAY_MS as DAY, utcDay } from '../src/server/diagnostics-input'
@@ -195,7 +195,7 @@ it('backs up v40 before migrating it and keeps existing settings', () => {
   `)
   db.close()
   db = new PaperDatabase(databaseFile)
-  expect(db.greaderDatabase.prepare('PRAGMA user_version').get()?.user_version).toBe(DIAGNOSTICS_VERSION)
+  expect(db.greaderDatabase.prepare('PRAGMA user_version').get()?.user_version).toBe(DATABASE_VERSION)
   expect(db.diagnostics.accepting()).toBe(true)
   expect(db.getSyncValue('fixture')).toBe('preserved')
   expect(db.greaderDatabase.prepare('SELECT retry_at FROM readwise_sync WHERE id = 1').get()?.retry_at).toBe(123456)

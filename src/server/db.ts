@@ -40,7 +40,7 @@ import { migrateSearchRows, rebuildSearchRows } from './search-schema.js'
 import { migrateLinkNumbers } from './link-numbers.js'
 import { migrateBackendKinds } from './backend-schema.js'
 import { FeedIconStore, migrateFeedIcons } from './feed-icon-store.js'
-import { migratePulseCatchUps, migrateStoryChoices, STORY_CHOICES_VERSION } from './pulse-schema.js'
+import { migratePulseCatchUps, migratePulseLifecycle, migrateStoryChoices, PULSE_LIFECYCLE_VERSION, STORY_CHOICES_VERSION } from './pulse-schema.js'
 import { WebhookStore, WEBHOOK_SCHEMA_VERSION, migrateWebhooks } from './webhook-store.js'
 import { PushDeviceStore } from './push-devices.js'
 import { BriefingDeliveryStore, migrateBriefingDelivery } from './briefing-delivery-store.js'
@@ -406,6 +406,10 @@ export class PaperDatabase {
         if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < DIAGNOSTICS_VERSION) {
           if (version > 0) this.backupBeforeMigration(DIAGNOSTICS_VERSION, 'diagnostics')
           migrateDiagnostics(this.db)
+        }
+        if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < PULSE_LIFECYCLE_VERSION) {
+          if (version > 0) this.backupBeforeMigration(PULSE_LIFECYCLE_VERSION, 'pulse-lifecycle')
+          migratePulseLifecycle(this.db)
         }
         if (!this.db.prepare(hasNormalizedContent).get()) transaction(this.db, () => {
           this.ensureColumn('entries', 'content_normalized', 'INTEGER NOT NULL DEFAULT 0')
@@ -1361,7 +1365,8 @@ export class PaperDatabase {
 
   pulseRelatedCandidates(entries: Entry[], now: number, limit = 80): Entry[] {
     const stop = new Set(['with', 'from', 'this', 'that', 'have', 'your', 'about', 'after', 'will', 'more', 'what', 'when', 'news', 'says'])
-    const words = [...new Set(entries.flatMap(entry => entry.title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []))].filter(word => !stop.has(word)).slice(0, 180)
+    // Dotted versions such as 27.3 stay whole so a search for them does not match every 27.
+    const words = [...new Set(entries.flatMap(entry => entry.title.toLowerCase().match(/\p{N}+(?:\.\p{N}+)+|[\p{L}\p{N}]{3,}/gu) || []))].filter(word => !stop.has(word)).slice(0, 180)
     if (!words.length) return []
     const query = words.map(word => `"${word}"`).join(' OR ')
     const rows = this.db.prepare(`SELECT ${this.entryColumns} FROM entries_fts JOIN entries ON entries.id = entries_fts.entry_id ${stateJoin}
@@ -1380,7 +1385,7 @@ export class PaperDatabase {
       "MAX(entries.timestamp, entries.first_seen_at) >= ?", visibleEntryClause('entries.id'),
       `NOT EXISTS (SELECT 1 FROM briefing_entries JOIN briefings ON briefings.id = briefing_entries.briefing_id
         WHERE briefing_entries.entry_id = entries.id AND briefings.status IN ('delivered', 'acknowledged'))`]
-    const parameters: Array<string | number> = [cutoff, cutoff, cutoff - 7 * 86_400_000]
+    const parameters: Array<string | number> = [cutoff, cutoff, options.after ? options.after.getTime() : cutoff - 7 * 86_400_000]
     if (options.unreadOnly) clauses.push('entry_state.read = 0')
     if (stream.kind === 'category') {
       clauses.push('EXISTS (SELECT 1 FROM feed_folders WHERE feed_folders.feed_id = entries.feed_id AND feed_folders.folder_id = ?)')
@@ -1417,6 +1422,7 @@ export class PaperDatabase {
     const create = this.db.prepare('INSERT OR IGNORE INTO pulse_collections(id, headline, scope, created_at) VALUES (?, ?, ?, ?)')
     const attach = this.db.prepare(`INSERT OR IGNORE INTO pulse_memberships(collection_id, entry_id, added_at, development)
       SELECT ?, id, ?, ? FROM entries WHERE id = ?
+      AND NOT EXISTS (SELECT 1 FROM pulse_collections WHERE id = ?1 AND closed_at IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM pulse_memberships WHERE entry_id = entries.id)
       AND NOT EXISTS (SELECT 1 FROM muted_entries WHERE entry_id = entries.id)`)
     const eligible = this.db.prepare(`SELECT id, canonical_url, url, feed_url AS feedUrl, timestamp, published_at AS publishedAt FROM entries WHERE id = ?
@@ -1481,8 +1487,19 @@ export class PaperDatabase {
       return { id: String(row.id), linkNumber: this.linkNumber('collection', String(row.id)), headline: String(row.headline), scope: String(row.scope), createdAt: String(row.created_at),
         updatedAt: members[0]?.addedAt || String(row.created_at), revision: members[0]?.sequence || 0,
         seenThrough: Number(row.seen_through),
-        articleCount: members.length, sources: members.map(source => ({ ...source, isNew: source.sequence > Number(row.seen_through) })) }
+        closed: row.closed_at != null, closedAt: row.closed_at == null ? null : String(row.closed_at),
+        // An article the reader already read is never new, even after a visit lags behind.
+        articleCount: members.length, sources: members.map(source => ({ ...source, isNew: !source.read && source.sequence > Number(row.seen_through) })) }
     })
+  }
+
+  closePulseCollections(ids: string[], at: string) {
+    const close = this.db.prepare('UPDATE pulse_collections SET closed_at = ? WHERE id = ? AND closed_at IS NULL')
+    transaction(this.db, () => { for (const id of ids) close.run(at, id) })
+  }
+
+  reopenPulseCollection(id: string) {
+    this.db.prepare('UPDATE pulse_collections SET closed_at = NULL WHERE id = ?').run(id)
   }
 
   storyChoices(now: number): SavedStoryChoice[] {

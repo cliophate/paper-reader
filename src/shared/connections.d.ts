@@ -21,6 +21,8 @@ export interface AiSettings {
   briefingsEnabled: boolean
   headlinesEnabled: boolean
   collectionsEnabled: boolean
+  fallbackToOpenAi: boolean
+  briefingUnreadOnly: boolean
 }
 
 export type SaveDestinationId = 'linkding' | 'wallabag' | 'readeck' | 'raindrop' | 'linkwarden'

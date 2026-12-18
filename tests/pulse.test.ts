@@ -318,7 +318,7 @@ describe('continuing Pulse collections', () => {
     const service = new PulseService(db, model, true, () => now)
     await service.refresh()
     const original = service.list().collections[0]
-    expect(original).toMatchObject({ headline: 'Orion 9', articleCount: 3, publicationCount: 2, unreadCount: 2, newCount: 3 })
+    expect(original).toMatchObject({ headline: 'Orion 9', articleCount: 3, publicationCount: 2, unreadCount: 2, newCount: 2 })
     service.visit(original.id, original.revision)
     const late = article('4', 'Orion 9 offline maps explained', { timestamp: now - DAY, publishedAt: new Date(now - DAY).toISOString() })
     now += 1000
@@ -378,7 +378,7 @@ describe('continuing Pulse collections', () => {
     })
   })
 
-  it('keeps a backfilled collection archived and offers it to the model for follow-up reporting', async () => {
+  it('keeps a followed backfilled collection archived and offers it to the model for follow-up reporting', async () => {
     now -= 31 * DAY
     const old = now
     save(['1', '2', '3'].map(id => article(id)))
@@ -387,6 +387,7 @@ describe('continuing Pulse collections', () => {
     db.upsertEntries([late])
     const model = vi.fn().mockResolvedValue(proposal([late], 'collection-one'))
     const service = new PulseService(db, model, true, () => now)
+    service.setChoice('collection-one', 'follow')
     await service.refresh()
     expect(model.mock.calls[0][1].collections[0].archived).toBe(true)
     expect(service.list().collections[0]).toMatchObject({ articleCount: 4, archived: true, active: false,

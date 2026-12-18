@@ -8,6 +8,7 @@ import express from 'express'
 import { afterEach, expect, it, vi } from 'vitest'
 import { authGate } from '../src/server/auth-routes'
 import { DATABASE_VERSION, NATIVE_SYNC_VERSION, READWISE_SYNC_VERSION } from '../src/server/auth-schema'
+import { DIAGNOSTICS_VERSION } from '../src/server/diagnostics-store'
 import { loadConfig } from '../src/server/config'
 import { ConnectionSettings } from '../src/server/connections'
 import { PaperDatabase } from '../src/server/db'
@@ -410,7 +411,7 @@ it('upgrades v39 through Readwise v40 and diagnostics v41 and preserves highligh
   expect(f.db.diagnostics.accepting()).toBe(true)
   expect(f.db.annotations.list().items[0]).toMatchObject({ id })
   const beforeReadwise = new DatabaseSync(`${f.databasePath}.before-readwise-sync-v${READWISE_SYNC_VERSION}`, { readOnly: true })
-  const beforeDiagnostics = new DatabaseSync(`${f.databasePath}.before-diagnostics-v${DATABASE_VERSION}`, { readOnly: true })
+  const beforeDiagnostics = new DatabaseSync(`${f.databasePath}.before-diagnostics-v${DIAGNOSTICS_VERSION}`, { readOnly: true })
   try {
     expect(beforeReadwise.prepare('PRAGMA user_version').get()?.user_version).toBe(NATIVE_SYNC_VERSION)
     expect(beforeReadwise.prepare("SELECT name FROM sqlite_schema WHERE name = 'readwise_sync'").get()).toBeUndefined()
