@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { DIAGNOSTICS_VERSION } from './diagnostics-store.js'
+import { PULSE_LIFECYCLE_VERSION } from './pulse-schema.js'
 import { transaction } from './transaction.js'
 
 export const FEED_MAINTENANCE_VERSION = 21
@@ -10,7 +10,7 @@ export const PUSH_DEVICES_VERSION = 37
 export const ANNOTATION_IDEMPOTENCY_VERSION = 38
 export const NATIVE_SYNC_VERSION = 39
 export const READWISE_SYNC_VERSION = 40
-export const DATABASE_VERSION = DIAGNOSTICS_VERSION
+export const DATABASE_VERSION = PULSE_LIFECYCLE_VERSION
 
 export function migrateAuth(db: DatabaseSync) {
   transaction(db, () => db.exec(`

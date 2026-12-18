@@ -3,7 +3,7 @@ import { runCodex } from '../src/server/codex.js'
 import { PulseService, storedPulseCollections } from '../src/server/pulse.js'
 import { TopicService } from '../src/server/topics.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BriefingService } from '../src/server/briefing.js'
+import { AI_OUTAGE_NOTICE, BriefingService } from '../src/server/briefing.js'
 import { PaperDatabase } from '../src/server/db.js'
 import { switchingEntrySource } from '../src/server/repository.js'
 import type { EntrySource, EntryOptions } from '../src/server/backend.js'
@@ -171,9 +171,10 @@ describe('briefing cancellation before model work', () => {
     const remoteEntries = (options?: EntryOptions) => articles.filter(item => !options?.after || item.timestamp > options.after.getTime())
     vi.mocked(source.entries).mockImplementation(async (_stream, options) => remoteEntries(options))
     source.entriesPage = async (_stream, options) => ({ items: remoteEntries(options), continuation: '' })
-    service = new BriefingService(config, db, switchingEntrySource(() => false, source, source), undefined, coverage)
+    // The default edition window starts at the last cutoff, so this first-edition check runs in unread-only mode.
+    service = new BriefingService({ ...config, briefing: { unreadOnly: true } } as Config, db, switchingEntrySource(() => false, source, source), undefined, coverage)
     vi.spyOn(fs, 'readFile').mockResolvedValue('Synthetic editorial profile.')
-    vi.mocked(runCodex).mockResolvedValueOnce({ writerIds: [], newsClusterIds: ['ordinary', 'muted', 'followed'], newsGroups: [], socialIds: [] })
+    vi.mocked(runCodex).mockResolvedValueOnce({ writerIds: [], newsClusterIds: ['ordinary', 'muted', 'followed'], newsGroups: [], singleSourceNewsIds: [], socialIds: [] })
       .mockResolvedValueOnce({ news: [], social: [], worthNoticing: ['followed1', 'muted1'].map(entryId => ({ entryId, reason: 'Bridge update', summary: 'The bridge opens tomorrow.' })) })
     const result = await service.generate('morning', true)
     const input = vi.mocked(runCodex).mock.calls[0][3] as { newsClusters: { id: string; followed?: boolean }[] }
@@ -195,7 +196,7 @@ describe('briefing cancellation before model work', () => {
     source.entriesPage = async () => ({ items, continuation: '' })
     db.aiActivity.savePolicy({ ...db.aiActivity.policy(), folders: ['private'] })
     vi.mocked(runCodex).mockImplementation(async (_config, model) => model === 'fixture-shortlist'
-      ? { writerIds: [], newsClusterIds: [], newsGroups: [], socialIds: [] } : { intro: '', news: [], worthNoticing: [], social: [] })
+      ? { writerIds: [], newsClusterIds: [], newsGroups: [], singleSourceNewsIds: [], socialIds: [] } : { intro: '', news: [], worthNoticing: [], social: [] })
     const record = await service.generateScheduled('morning', new AbortController().signal, () => {})
     const notification = db.webhooks.claim(db.webhooks.history()[0].created)
     expect(notification?.event).toBe('briefing_ready')
@@ -216,7 +217,7 @@ describe('briefing cancellation before model work', () => {
     expect(db.aiActivity.view('briefing', 'limited').items).toMatchObject([{ trigger: 'scheduled' }, { trigger: 'scheduled' }])
   })
 
-  it('saves lead prose and short brief lines when the shortlist fails', async () => {
+  it('saves headlines and source links with an outage notice when the shortlist fails', async () => {
     vi.spyOn(fs, 'readFile').mockResolvedValue('Synthetic editorial profile.')
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -230,17 +231,19 @@ describe('briefing cancellation before model work', () => {
       feedTitle: `Synthetic publisher ${index + 1}`, thumbnailUrl: '',
     }) as Entry)
     vi.mocked(source.entries).mockResolvedValue(articles)
-    vi.mocked(runCodex).mockRejectedValueOnce(new Error('Synthetic shortlist failure'))
-      .mockRejectedValueOnce(new Error('Synthetic shortlist failure'))
-      .mockResolvedValueOnce({ decisions: ['0', '1'].map(id => ({ id, relevant: true })) })
-      .mockResolvedValueOnce({ supported: true })
-      .mockResolvedValueOnce({ decisions: ['2', '3'].map(id => ({ id, relevant: true })) })
-      .mockResolvedValueOnce({ supported: true })
-    const { selection } = await service.generate('morning', true)
-    expect(selection.news).toMatchObject([
-      { role: 'lead', summary: 'The library opened 20 new study desks.' },
-      { role: 'brief', summary: '', bullets: ['The path now reaches the ferry dock.', 'The extension adds two kilometres.'] },
-    ])
+    vi.mocked(runCodex).mockRejectedValue(new Error('Synthetic provider outage'))
+    const record = await service.generate('morning', true)
+    // Two shortlist attempts. A dead provider is never asked to verify the fallback items.
+    expect(runCodex).toHaveBeenCalledTimes(2)
+    expect(record.selection.aiNotice).toBe(AI_OUTAGE_NOTICE)
+    expect(record.selection.news).toHaveLength(2)
+    expect(record.selection.news.map(item => item.entryIds.sort())).toEqual([['0', '1'], ['2', '3']])
+    for (const item of record.selection.news) expect(item).toMatchObject({ role: 'brief', summary: '' })
+    expect(record.selection.news.every(item => !item.bullets?.length)).toBe(true)
+    expect(record.html).toContain(AI_OUTAGE_NOTICE)
+    expect(record.text).toContain(AI_OUTAGE_NOTICE)
+    expect(record.html).toContain('https://source0.example/story')
+    expect(record.html).not.toContain('The library opened 20 new study desks.')
   })
 
 })

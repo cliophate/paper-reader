@@ -76,9 +76,10 @@ function AiConnection({ settings, openai, runtime, onSave }: { settings: AiSetti
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState('')
   const provider = ai.provider !== 'none'
+  const apiConfigured = ai.provider === 'openai' || (ai.provider === 'codex' && ai.fallbackToOpenAi)
   const apiSettings = () => ({ ...models, ...(removeToken ? { token: null } : token.trim() ? { token: token.trim() } : {}) })
   async function save() {
-    await onSave({ ai, ...(ai.provider === 'openai' ? { openai: apiSettings() } : {}) })
+    await onSave({ ai, ...(apiConfigured ? { openai: apiSettings() } : {}) })
     setToken(''); setRemoveToken(false)
   }
   async function test() {
@@ -97,6 +98,10 @@ function AiConnection({ settings, openai, runtime, onSave }: { settings: AiSetti
         <option value="none">None</option><option value="codex">Codex worker</option><option value="openai">OpenAI-compatible API</option>
       </select></label>
       {!provider && <p className="connection-help">Select a provider to run AI features.</p>}
+      {ai.provider === 'codex' && <>
+        <Toggle label="Fall back to OpenAI-compatible API when Codex fails" checked={ai.fallbackToOpenAi} onChange={value => { toggle('fallbackToOpenAi')(value); setTestResult('') }} />
+        <p className="connection-help">When a Codex request fails, Paper retries it on the API configured below and uses the API for the next 15 minutes before trying Codex again.</p>
+      </>}
     </fieldset>
     <fieldset disabled={!ai.enabled}>
       <legend>Features</legend>
@@ -104,8 +109,10 @@ function AiConnection({ settings, openai, runtime, onSave }: { settings: AiSetti
       <Toggle label="Clearer headlines" checked={ai.headlinesEnabled} disabled={!provider} onChange={toggle('headlinesEnabled')} />
       <Toggle label="Pulse story grouping" checked={ai.collectionsEnabled} disabled={!provider} onChange={toggle('collectionsEnabled')} />
       <Toggle label="Briefing generation" checked={ai.briefingsEnabled} disabled={!provider} onChange={toggle('briefingsEnabled')} />
+      <Toggle label="Limit briefings to unread articles only" checked={ai.briefingUnreadOnly} disabled={!provider || !ai.briefingsEnabled} onChange={toggle('briefingUnreadOnly')} />
+      <p className="connection-help">Off by default. Briefings then cover everything since the last edition, including articles you already read, and favor unread stories.</p>
     </fieldset>
-    {ai.provider === 'openai' && <fieldset disabled={testing}>
+    {apiConfigured && <fieldset disabled={testing}>
       <legend>OpenAI-compatible API</legend>
       <p className="connection-help">Enter a Chat Completions base URL, including /v1 if your server uses it. Paper sends requests directly from this server. No AI worker or CLI is needed. Choose models your provider supports.</p>
       <label className="connection-field">Base URL<input type="url" value={models.baseUrl} onChange={event => { setModels(previous => ({ ...previous, baseUrl: event.target.value })); setTestResult('') }} autoComplete="off" /></label>

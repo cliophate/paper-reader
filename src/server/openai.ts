@@ -119,7 +119,7 @@ export async function openaiBatch(config: Options, model: string, instruction: s
     ] }
     const response_format = strict ? { type: 'json_schema', json_schema: { name: 'paper_result', strict: true, schema } } : { type: 'json_object' }
     const response = await request(config, { ...body, response_format }, signal, admit)
-    if (strict && [400, 422].includes(response.status) && /response_format|json_schema/i.test(response.text)) throw new UnsupportedOption()
+    if (strict && [400, 422].includes(response.status) && /response_format|json_schema|additionalProperties|schema/i.test(response.text)) throw new UnsupportedOption()
     if (response.status !== 200) throw statusError(response.status)
     const payload = JSON.parse(response.text)
     reportTokens(payload?.usage, report)

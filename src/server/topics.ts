@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { sourceDomain } from './pulse-rules.js'
+import { sourceDomain, tokenizeWithVersions } from './pulse-rules.js'
 import { abortable } from './abort.js'
 import { decodeHtmlText, plainText } from './text.js'
 import type { EntrySource } from './repository.js'
@@ -96,27 +96,45 @@ export class TopicService {
     }
   }
 
-  async clustersForEntries(entries: Entry[], signal?: AbortSignal): Promise<Topic[]> {
+  // The multi-publisher test uses the whole window, so reading one article of a two-publisher
+  // story does not drop the other. In unread-only mode, read siblings return as background.
+  async clustersForEntries(entries: Entry[], signal?: AbortSignal, options: { excludedFeeds?: ReadonlySet<string>; unreadOnly?: boolean } = {}): Promise<Topic[]> {
     signal?.throwIfAborted()
     if (!entries.length) return []
     await this.ensureFresh(signal)
+    const excluded = options.excludedFeeds?.size ? options.excludedFeeds : undefined
+    const allowed = <T extends { feedId: string }>(sources: T[]) => excluded ? sources.filter(source => !excluded.has(source.feedId)) : sources
     const ids = new Set(entries.map(entry => entry.id))
     const first = Math.min(...entries.map(entry => entry.timestamp))
     const last = Math.max(...entries.map(entry => entry.timestamp))
     const continuing: Topic[] = (this.collections?.() || []).flatMap(collection => {
-      const sources = collection.sources.filter(source => ids.has(source.id)).sort((a, b) => b.timestamp - a.timestamp)
+      // A closed story stays out of continuing threads. Its recent articles can still form fresh clusters.
+      if (collection.closed) return []
+      const members = allowed(collection.sources)
+      const sources = members.filter(source => ids.has(source.id)).sort((a, b) => b.timestamp - a.timestamp)
       const publicationCount = new Set(sources.map(source => source.domain)).size
       if (collection.articleCount < 3 || !sources.length) return []
-      return [{ id: collection.id, collectionId: collection.id, kind: 'coverage', headline: collection.headline, summary: collection.scope,
-        backgroundSources: collection.sources.filter(source => !ids.has(source.id)).slice(0, 4),
+      // Saved descriptions can quote an excluded source, so name the story after an eligible article.
+      return [{ id: collection.id, collectionId: collection.id, kind: 'coverage', headline: excluded ? sources[0].title : collection.headline,
+        summary: excluded ? '' : collection.scope,
+        backgroundSources: members.filter(source => !ids.has(source.id)).slice(0, 4),
         sources, publicationCount, articleCount: sources.length, firstPublishedAt: sources.at(-1)!.publishedAt,
         lastPublishedAt: sources[0].publishedAt, imageUrl: sources.find(source => source.thumbnailUrl)?.thumbnailUrl || '' }]
     })
     const assigned = new Set(continuing.flatMap(collection => collection.sources.map(source => source.id)))
     const events = this.applyFeedback(this.db.coverageTopics({
-      after: new Date(first), before: new Date(last + 1), eligibleIds: ids,
-    })).map(topic => topicWithSources(topic, topic.sources.filter(source => !assigned.has(source.id))))
-      .filter(topic => topic.publicationCount >= (topic.kind === 'coverage' ? COVERAGE_MIN_PUBLICATIONS : 2))
+      after: new Date(first - DEFAULT_WINDOW_HOURS * 3_600_000), before: new Date(last + 1),
+    })).flatMap(topic => {
+      const siblings = allowed(topic.sources).filter(source => !assigned.has(source.id))
+      const eligible = siblings.filter(source => ids.has(source.id))
+      if (!eligible.length) return []
+      const publicationCount = new Set(siblings.map(source => source.domain).filter(Boolean)).size
+      if (publicationCount < (topic.kind === 'coverage' ? COVERAGE_MIN_PUBLICATIONS : 2)) return []
+      const trimmed = topicWithSources(topic, eligible)
+      const background = options.unreadOnly ? siblings.filter(source => !ids.has(source.id)).slice(0, 4) : []
+      return [{ ...trimmed, publicationCount, headline: excluded ? trimmed.sources[0].title : trimmed.headline,
+        summary: excluded ? '' : trimmed.summary, ...(background.length ? { backgroundSources: background } : {}) }]
+    })
     return [...continuing, ...events]
   }
 
@@ -419,10 +437,8 @@ function outboundLinks(entry: Entry): Set<string> {
 }
 
 function titleTokens(title: string): Set<string> {
-  return new Set(decodeHtmlText(title)
-    .normalize('NFKD')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .split(/\s+/)
+  // A dotted version such as 27.3 stays one token, so it never matches 27 or 27.2.
+  return new Set(tokenizeWithVersions(decodeHtmlText(title).normalize('NFKD'))
     .map(token => /[A-Z]/.test(token) && !/^[A-Z][a-z]+$/.test(token) ? token.toLowerCase() : stem(token.toLowerCase()))
     .filter(token => (/^\d/.test(token) || token.length > 2) && !STOP_WORDS.has(token)))
 }

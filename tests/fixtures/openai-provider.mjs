@@ -28,6 +28,10 @@ export async function startOpenaiFixture(beforeReply) {
     if (body.model.startsWith('fallback') && body.response_format?.type === 'json_schema') {
       json({ error: { message: 'response_format json_schema is not supported' } }, 400); return
     }
+    // Gemini's OpenAI-compatible endpoint rejects strict schemas with a message that never names response_format.
+    if (body.model === 'gemini-schema' && body.response_format?.type === 'json_schema') {
+      json({ error: { message: 'Invalid JSON payload received. Unknown name "additionalProperties" at response_format.json_schema.schema' } }, 400); return
+    }
     if (body.model === 'fallback-invalid') { result({ groups: 'invalid' }); return }
     if (body.model === 'truncated') { json({ choices: [{ message: { content: '{}' }, finish_reason: 'length' }] }); return }
     if (body.model === 'refused') { json({ choices: [{ message: { content: '{}', refusal: 'synthetic-secret' }, finish_reason: 'stop' }] }); return }

@@ -33,7 +33,8 @@ describe('Pulse visit and update interface', () => {
     const refreshed = refreshPulseState(payload([one, two]), incoming, 'one')
     expect(refreshed.collections.map(item => item.id)).toEqual(['one', 'two'])
     expect(refreshed.collections[1].articleCount).toBe(1)
-    expect(refreshed.collections[0]).toMatchObject({ unreadCount: 0, newCount: 1 })
+    // A read article is never new, even in the open collection.
+    expect(refreshed.collections[0]).toMatchObject({ unreadCount: 0, newCount: 0 })
     expect(refreshed.collections[0].sources[0].stateRevision).toBe(3)
     expect(acknowledgePulseVisit(incoming.collections[0], 2)).toMatchObject({ newCount: 1, unreadCount: 2 })
   })

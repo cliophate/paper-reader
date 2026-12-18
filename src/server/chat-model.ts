@@ -14,7 +14,7 @@ export type ChatModel = (input: unknown, signal: AbortSignal, onText: (text: str
 
 // A dedicated app-server process provides real text deltas.
 // Each request starts an ephemeral, tool-disabled thread.
-export function createChatModel(bin: string, model = 'gpt-5.6-sol'): ChatModel {
+export function createChatModel(bin: string, model = 'gpt-6.2-sol'): ChatModel {
   return async (input, signal, onText, report) => {
     if (process.env.PAPER_AI_WORKER_SOCKET?.trim()) return workerChat(model, input, signal, onText, report)
     requireLocalAi()
@@ -22,7 +22,7 @@ export function createChatModel(bin: string, model = 'gpt-5.6-sol'): ChatModel {
   }
 }
 
-export function createLocalChatModel(bin: string, model = 'gpt-5.6-sol'): ChatModel {
+export function createLocalChatModel(bin: string, model = 'gpt-6.2-sol'): ChatModel {
   return async (input, signal, onText, report) => {
     if (signal.aborted) throw new AiError('cancelled')
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'paper-discussion-'))

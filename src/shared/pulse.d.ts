@@ -33,6 +33,8 @@ export type SavedStoryChoice = { id: string; headline: string; choice: StoryChoi
 
 export interface PulseCollection {
   followed?: boolean
+  closed?: boolean
+  closedAt?: string | null
   linkNumber?: number
   id: string
   headline: string

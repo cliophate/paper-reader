@@ -30,7 +30,7 @@ export function renderBriefing(input: RenderInput): { subject: string; html: str
     const context = new Set((topic.backgroundEntryIds || []).filter(id => !cited.has(id)))
     const entriesFor = (ids: Set<string>) => [...ids].map(id => input.entries.get(id)).filter((entry): entry is Entry => Boolean(entry))
     const bullets = topic.role === 'lead' ? [] : topic.bullets || []
-    const lead = topic.role === 'lead' || (index === 0 && !bullets.length)
+    const lead = topic.role === 'lead' || (index === 0 && !bullets.length && Boolean(emailText(topic.summary)))
     const collectionUrl = topic.collectionId ? new URL(`/pulse?collection=${encodeURIComponent(topic.collectionId)}&filter=new`, input.confirmUrl).href : ''
     return {
       topic, lead, bullets, collectionUrl,
@@ -50,7 +50,7 @@ export function renderBriefing(input: RenderInput): { subject: string; html: str
         ${lead ? imageHtml : ''}
         <h2 class="${lead ? 'paper-lead-title' : 'paper-brief-title'}" style="font-size:${lead ? '32px' : '23px'};line-height:${lead ? '1.08' : '1.2'};letter-spacing:-0.025em;margin:0 0 12px;color:#2d2d2d">${escapeHtml(emailText(topic.headline))}</h2>
         ${lead ? '' : imageHtml}
-        ${bullets.length ? bulletTable(bullets) : `<p style="font-size:${lead ? '18px' : '16px'};line-height:1.58;margin:0 0 18px;color:#2d2d2d">${escapeHtml(emailText(topic.summary))}</p>`}
+        ${bullets.length ? bulletTable(bullets) : emailText(topic.summary) ? `<p style="font-size:${lead ? '18px' : '16px'};line-height:1.58;margin:0 0 18px;color:#2d2d2d">${escapeHtml(emailText(topic.summary))}</p>` : ''}
         <p style="font-size:13px;color:#616161;margin:0 0 10px">${sources.length ? `<a href="#${sourceId}" style="color:#9e4709">${sourceLabel}</a>` : sourceLabel}</p>
         ${sources.length ? `<div id="${sourceId}" style="border-left:2px solid #e1dcd7;padding-left:15px">${sources.map(sourceLink).join('')}</div>` : ''}
         ${backgroundLabel ? `<p style="font-size:13px;color:#616161;margin:12px 0 10px">${background.length ? `<a href="#${sourceId}-background" style="color:#9e4709">${backgroundLabel}</a>` : backgroundLabel}</p>` : ''}
@@ -113,6 +113,7 @@ export function renderBriefing(input: RenderInput): { subject: string; html: str
         <p style="font-size:14px;color:#616161;margin:0">${escapeHtml(date)}</p>
       </div>
       ${empty ? '<p style="font-size:18px;line-height:1.6;color:#616161">Nothing cleared the bar for this briefing.</p>' : ''}
+      ${input.selection.aiNotice ? `<p role="note" style="font-size:14px;line-height:1.5;color:#2d2d2d;background:#fff4e8;border:1px solid #fe852e;border-radius:9px;padding:12px 14px;margin:-8px 0 30px">${escapeHtml(emailText(input.selection.aiNotice))}</p>` : ''}
       ${input.selection.intro ? `<p class="paper-intro" style="font-size:19px;line-height:1.6;color:#2d2d2d;margin:-8px 0 38px">${escapeHtml(emailText(input.selection.intro))}</p>` : ''}
       ${newsHtml ? `<p style="font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;border-bottom:1px solid #e1dcd7;padding-bottom:10px;margin:0 0 26px">The briefing</p>${newsHtml}` : ''}
       ${writersHtml ? `<p style="font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;border-bottom:1px solid #e1dcd7;padding-bottom:10px;margin:38px 0 24px">Worth noticing</p>${writersHtml}` : ''}
@@ -126,9 +127,10 @@ export function renderBriefing(input: RenderInput): { subject: string; html: str
 </body></html>`
 
   const textParts = [`Paper ${input.kind} briefing`, date]
+  if (input.selection.aiNotice) textParts.push('', emailText(input.selection.aiNotice))
   if (input.selection.intro) textParts.push('', emailText(input.selection.intro))
   for (const { topic, bullets, collectionUrl, sources, background, sourceLabel, backgroundLabel } of news) {
-    textParts.push('', emailText(topic.headline), ...(bullets.length ? bullets.map(emailText) : [emailText(topic.summary)]), sourceLabel)
+    textParts.push('', emailText(topic.headline), ...(bullets.length ? bullets.map(emailText) : emailText(topic.summary) ? [emailText(topic.summary)] : []), sourceLabel)
     for (const entry of sources) textParts.push(`${emailText(entry.title)} | ${entry.url}`)
     if (backgroundLabel) textParts.push(backgroundLabel)
     for (const entry of background) textParts.push(`Background: ${emailText(entry.title)} | ${entry.url}`)

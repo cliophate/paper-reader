@@ -6,6 +6,7 @@ import type { ConnectionsSettings, ConnectionsUpdate, DestinationUpdate, SaveDes
 import type { BriefingSchedule, SmtpUpdate } from '../shared/briefing-delivery.js'
 import { DestinationClient, destinationIds, isDestination, secretFields } from './save-destinations.js'
 import { isIP } from 'node:net'
+import { resetAiFallbackState } from './ai-provider.js'
 
 const address = String.raw`[a-z0-9.!#$%&'*+/=?^_\`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*`
 const mailbox = new RegExp(`^${address}$`, 'i')
@@ -14,7 +15,7 @@ const namedMailbox = new RegExp(`^[^<>@"\\\\]{1,100}\\s<${address}>$`, 'i')
 
 export class SettingsValidationError extends Error {}
 
-const aiKeys = ['enabled', 'codexEnabled', 'discussionEnabled', 'briefingsEnabled', 'headlinesEnabled', 'collectionsEnabled'] as const
+const aiKeys = ['enabled', 'codexEnabled', 'discussionEnabled', 'briefingsEnabled', 'headlinesEnabled', 'collectionsEnabled', 'fallbackToOpenAi', 'briefingUnreadOnly'] as const
 const openaiKeys = ['baseUrl', 'token', 'discussionModel', 'headlinesModel', 'groupingModel', 'shortlistModel', 'editorModel'] as const
 const maxSettingsBytes = 256 * 1024
 const locations = new Set(['new', 'later', 'archive', 'feed'])
@@ -151,6 +152,8 @@ export class ConnectionSettings {
         briefingsEnabled: config.ai.briefingsEnabled,
         headlinesEnabled: config.headlines.enabled,
         collectionsEnabled: config.collections.enabled,
+        fallbackToOpenAi: config.ai.fallbackToOpenAi,
+        briefingUnreadOnly: config.briefing.unreadOnly,
       },
       openai: { ...Object.fromEntries(openaiKeys.filter(key => key !== 'token').map(key => [key, config.openai[key]])) as Omit<ConnectionsSettings['openai'], 'tokenConfigured' | 'tokenSource'>, tokenConfigured: false, tokenSource: null },
       openaiToken: config.openai.token,
@@ -297,6 +300,7 @@ export class ConnectionSettings {
     writePrivateSettings(this.filename, contents)
     for (const id of destinationIds) if (patch[id]) this.destinationClients.delete(id)
     this.saved = next
+    resetAiFallbackState()
     this.apply()
     return this.view()
   }
@@ -312,6 +316,8 @@ export class ConnectionSettings {
       if (key !== 'token') this.config.openai[key] = view.openai[key]
     }
     this.config.openai.token = this.token('openai')
+    this.config.ai.fallbackToOpenAi = view.ai.fallbackToOpenAi
+    this.config.briefing.unreadOnly = view.ai.briefingUnreadOnly
     this.config.ai.discussionEnabled = view.ai.discussionEnabled
     this.config.ai.briefingsEnabled = view.ai.briefingsEnabled
     this.config.headlines.enabled = view.ai.headlinesEnabled

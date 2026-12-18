@@ -393,8 +393,20 @@ generation alive or a completed briefing is available. If using the authenticate
 proxy, automation must satisfy proxy authentication as well or use a restricted internal network route.
 
 Briefing confirmation links use PUBLIC_URL. Use your actual HTTPS reader URL
-and configure TZ for email dates. PAPER_BRIEFING_INCLUDE_READ_UNTIL normally
-stays blank, which keeps briefings limited to unread candidates.
+and configure TZ for email dates. A briefing covers articles that arrived since
+the last delivered edition, up to 36 hours back, including ones you already read.
+It still skips articles from earlier editions and favors stories you have not read.
+Turn on **Limit briefings to unread articles only** in Settings, or set
+`PAPER_BRIEFING_UNREAD_ONLY=true`, to restrict the pool to unread articles.
+PAPER_BRIEFING_INCLUDE_READ_UNTIL normally stays blank. A date there includes read
+articles until that time, whatever the unread-only setting says.
+
+The editor may add up to two single-source news reports, written as briefs that
+name the outlet. Paper checks each story against its sources in one request. If
+that check removes sources or rejects a claim, Paper rewrites the story once from
+the remaining sources and checks it again, then drops it if it still fails. When
+the AI provider is down, the edition shows headlines and source links only, with a
+notice at the top, instead of an empty news section.
 
 The internal generation endpoint counts as scheduled AI work. When scheduling
 the briefing CLI, pass `--scheduled` to apply the same daily limits and feed

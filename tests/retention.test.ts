@@ -85,7 +85,7 @@ it('protects every saved category but removes derived metadata with the article'
   const ids = seed(10)
   sql.prepare('UPDATE entry_state SET starred = 1 WHERE entry_id = ?').run(ids[0])
   sql.prepare('INSERT INTO discussions VALUES (?, ?)').run(ids[1], '{}')
-  sql.exec("INSERT INTO pulse_collections VALUES ('pulse', 'Saved', 'all', '2026-01-01')")
+  sql.exec("INSERT INTO pulse_collections(id, headline, scope, created_at) VALUES ('pulse', 'Saved', 'all', '2026-01-01')")
   sql.prepare("INSERT INTO pulse_memberships(collection_id, entry_id, added_at) VALUES ('pulse', ?, '2026-01-01')").run(ids[2])
   sql.prepare('INSERT INTO reading_progress VALUES (?, 0.5, ?)').run(ids[3], new Date(now).toISOString())
   sql.exec("INSERT INTO briefings VALUES ('brief', 'morning', '', '', '', '', '', 'saved', '', '{}', '', NULL, NULL)")
