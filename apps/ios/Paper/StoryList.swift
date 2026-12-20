@@ -760,6 +760,22 @@ final class StoryListModel {
         await load(api: api, offline: offline, filter: filter, replacing: true, onExpired: onExpired)
     }
 
+    func setEntries(_ items: [Entry]) {
+        loading = false
+        replacing = false
+        continuation = ""
+        entries = Self.preservingSelection(selection, from: entries, in: items)
+    }
+
+    func applyOfflineChanges(_ changes: [OfflineEntryChange]) {
+        guard !changes.isEmpty else { return }
+        var refreshed = entries
+        for change in changes where refreshed.indices.contains(change.index) {
+            change.apply(to: &refreshed[change.index])
+        }
+        entries = refreshed
+    }
+
     func dismissIssue() { issue = nil }
 
     func reset(to filter: StoryFilter, api: any OfflineTransport, offline: OfflineLibrary,
@@ -1169,7 +1185,8 @@ struct StoryRowDisplay: Equatable, Sendable {
     let icon: URL?
     let selected: Bool
 
-    init(entry: Entry, dates: StoryListModel.RowDates, icon: URL?, selected: Bool, showThumbnails: Bool) {
+    init(entry: Entry, dates: StoryListModel.RowDates, icon: URL?, selected: Bool, showThumbnails: Bool,
+         progressPercent: Int? = nil) {
         id = entry.id
         headline = entry.headline
         feedTitle = entry.feedTitle
@@ -1177,17 +1194,18 @@ struct StoryRowDisplay: Equatable, Sendable {
         excerpt = entry.excerpt
         read = entry.read
         starred = entry.starred
-        details = dates.details
+        details = progressPercent.map { "\($0)% · \(dates.details)" } ?? dates.details
         thumbnailURL = showThumbnails ? dates.imageURL : nil
         let state = entry.read ? "Read" : "Unread"
-        let summary = "\(entry.headline), \(entry.feedTitle), \(state), \(dates.relativeAge)"
+        var summary = "\(entry.headline), \(entry.feedTitle), \(state), \(dates.relativeAge)"
+        if let progressPercent { summary += ", \(progressPercent)% read" }
         accessibilitySummary = entry.starred ? "\(summary), Starred" : summary
         self.icon = icon
         self.selected = selected
     }
 }
 
-private struct StoryRow: View, Equatable {
+struct StoryRow: View, Equatable {
     @Environment(OfflineLibrary.self) private var offline
     @State private var thumbnail: (url: URL, image: UIImage)? = nil
     private struct ThumbnailRequest: Equatable {

@@ -115,8 +115,37 @@ private struct PaperRoot: View {
                     }
                     .listRowBackground(theme.panel)
                     DiagnosticsSettings().listRowBackground(theme.panel)
-                    Toggle("Pencil highlights text", isOn: $pencilHighlights)
+                    if let library {
+                        Section {
+                            Toggle("Mark read automatically", isOn: Binding(
+                                get: { library.readingSettings.autoMarkRead },
+                                set: { automatic in
+                                    let value = automatic ? MarkReadMode.automatic.rawValue : MarkReadMode.manual.rawValue
+                                    Task {
+                                        await library.readingSettings.set(.markRead, to: value, api: library.api) {
+                                            if self.library === library {
+                                                signOut(message: PaperError.expiredSignIn.localizedDescription)
+                                            }
+                                        }
+                                    }
+                                }
+                            ))
+                            .accessibilityIdentifier("settings-auto-mark-read")
+                            Toggle("Pencil highlights text", isOn: $pencilHighlights)
+                        } header: {
+                            Text("Reading")
+                        } footer: {
+                            if let issue = library.readingSettings.issue {
+                                Text(issue).foregroundStyle(theme.signal)
+                            } else {
+                                Text("Mark read automatically syncs across your devices.")
+                            }
+                        }
                         .listRowBackground(theme.panel)
+                    } else {
+                        Toggle("Pencil highlights text", isOn: $pencilHighlights)
+                            .listRowBackground(theme.panel)
+                    }
                     if let issue {
                         Text(issue)
                             .foregroundStyle(theme.signal)
@@ -235,6 +264,7 @@ private struct PaperRoot: View {
         defaults.removeObject(forKey: "readerLandscapeLevel")
         defaults.removeObject(forKey: "readerTextSize")
         defaults.removeObject(forKey: "offlineArticleCap")
+        defaults.removeObject(forKey: ReadingSettings.cachedMarkReadKey)
         if startTestSession {
             defaults.set(ReadFilter.all.rawValue, forKey: "storyReadFilter")
         } else {
@@ -448,6 +478,12 @@ final class LibraryModel {
     var navigation: NavigationSnapshot? { offline.navigation ?? onlineNavigation }
     private var onlineNavigation: NavigationSnapshot?
     private(set) var navigationError: String?
+    private(set) var unreadBriefings = 0
+
+    func setUnreadBriefings(_ count: Int) {
+        let value = max(0, count)
+        if unreadBriefings != value { unreadBriefings = value }
+    }
     private struct IconCacheKey: Equatable {
         let offline: Int
         let online: Int
@@ -509,6 +545,17 @@ final class LibraryModel {
                 return
             } catch {
                 if refreshID == id { navigationError = error.localizedDescription }
+            }
+            guard !Task.isCancelled, refreshID == id else { return }
+            if offline.canRequestServer {
+                do {
+                    let count = try await api.unreadBriefingsCount()
+                    try Task.checkCancellation()
+                    if refreshID == id { setUnreadBriefings(count) }
+                } catch PaperError.expiredSignIn {
+                    if !Task.isCancelled, self.api.token == api.token { onExpired() }
+                    return
+                } catch {}
             }
             guard !Task.isCancelled, refreshID == id else { return }
             await offline.refresh(api: api, expedite: true, onExpired: onExpired)

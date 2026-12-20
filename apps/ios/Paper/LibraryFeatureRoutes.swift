@@ -4,6 +4,7 @@ enum Destination: Hashable {
     case stream(Stream)
     case briefings
     case highlights
+    case recent
 }
 
 @Observable @MainActor
@@ -19,11 +20,13 @@ final class LibraryFeatureRoutes {
     enum Reader {
         case article(LinkedArticle)
         case briefing(BriefingSummary)
+        case recent(Entry)
 
         var id: String {
             switch self {
             case .article(let target): target.id.uuidString
             case .briefing(let summary): summary.id
+            case .recent(let entry): entry.id
             }
         }
 
@@ -31,6 +34,7 @@ final class LibraryFeatureRoutes {
             switch self {
             case .article(let article): article.briefing?.id
             case .briefing(let summary): summary.id
+            case .recent: nil
             }
         }
 
@@ -43,15 +47,28 @@ final class LibraryFeatureRoutes {
     var destination: Destination? {
         didSet { if oldValue != destination { reader = nil } }
     }
-    var reader: Reader?
+    var reader: Reader? {
+        didSet {
+            if case .recent = reader { return }
+            if recent.stories.selection != nil { recent.stories.selection = nil }
+        }
+    }
     let briefings = BriefingLibraryModel()
+    let recent = RecentLibraryModel()
 
     @ViewBuilder
-    func list(model: LibraryModel, onExpired: @escaping @MainActor () -> Void) -> some View {
-        if destination == .briefings {
+    func list(model: LibraryModel, onExpired: @escaping @MainActor () -> Void,
+              onUpdate: @escaping @MainActor () async -> Void) -> some View {
+        switch destination {
+        case .briefings:
             BriefingLibrary(model: model, library: briefings, selected: reader?.briefingID,
                             open: { self.reader = .briefing($0) }, onExpired: onExpired)
-        } else {
+        case .recent:
+            RecentLibrary(model: model, library: recent, open: { entry in
+                self.recent.stories.selection = entry.id
+                self.reader = .recent(entry)
+            }, onExpired: onExpired, onUpdate: onUpdate)
+        case .highlights, .stream, nil:
             HighlightLibrary(model: model, selected: reader?.highlightID, open: { entryID, highlight, anchor in
                 self.reader = .article(LinkedArticle(link: .entry(entryID), highlight: highlight, passage: anchor))
             }, onExpired: onExpired)
@@ -82,10 +99,26 @@ final class LibraryFeatureRoutes {
                 self.reader = .article(LinkedArticle(link: link, briefing: summary))
             }, onExpired: onExpired, onUpdate: onUpdate)
             .id(summary.id)
+        case .recent(let fallback):
+            ArticleReader(
+                presentation: presentation, entry: recent.stories.selected ?? fallback,
+                api: model.api, offline: model.offline, stories: recent.stories,
+                filter: StoryFilter(stream: .all, query: "", readFilter: .all),
+                settings: model.readingSettings, highlights: model.highlights,
+                focused: focused, toggleFocus: toggleFocus, onExpired: onExpired, onUpdate: onUpdate
+            )
+            .onChange(of: recent.stories.selection) { _, id in
+                if id != nil, let current = recent.stories.selected, case .recent = self.reader {
+                    self.reader = .recent(current)
+                }
+            }
         case nil:
-            if destination == .briefings {
+            switch destination {
+            case .briefings:
                 ContentUnavailableView("Select a briefing", systemImage: "newspaper")
-            } else {
+            case .recent:
+                ContentUnavailableView("Select an article", systemImage: "clock")
+            default:
                 ContentUnavailableView("Select a highlight", systemImage: "highlighter")
             }
         }
@@ -103,6 +136,14 @@ struct LibraryFeatureNavigation: ViewModifier {
             .onChange(of: routes.reader?.id) {
                 if routes.destination != nil { onReader() }
             }
+            .alert("Article update failed", isPresented: Binding(
+                get: { routes.recent.stories.actionIssue != nil },
+                set: { if !$0 { routes.recent.stories.actionIssue = nil } }
+            )) {
+                Button("OK") { routes.recent.stories.actionIssue = nil }
+            } message: {
+                Text(routes.recent.stories.actionIssue ?? "")
+            }
     }
 }
 
@@ -111,6 +152,7 @@ struct PortraitFeatureLibrary<Detail: View>: View {
     let routes: LibraryFeatureRoutes
     let model: LibraryModel
     let onExpired: @MainActor () -> Void
+    let onUpdate: @MainActor () async -> Void
     @ViewBuilder let detail: () -> Detail
 
     var body: some View {
@@ -119,7 +161,7 @@ struct PortraitFeatureLibrary<Detail: View>: View {
             set: { if !$0 { routes.reader = nil } }
         )
         NavigationStack {
-            routes.list(model: model, onExpired: onExpired)
+            routes.list(model: model, onExpired: onExpired, onUpdate: onUpdate)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Sources", systemImage: "sidebar.left") { routes.destination = nil }

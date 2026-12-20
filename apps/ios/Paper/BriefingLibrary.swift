@@ -7,6 +7,10 @@ final class BriefingLibraryModel {
     @ObservationIgnored private var request = UUID()
     @ObservationIgnored private var updatesDuringRefresh: [String: BriefingSummary]?
 
+    var unreadCount: Int? {
+        summaries?.count(where: { $0.acknowledgedAt == nil })
+    }
+
     func refresh(model: LibraryModel, onExpired: @MainActor () -> Void) async {
         let current = UUID()
         request = current
@@ -16,6 +20,9 @@ final class BriefingLibraryModel {
             let cached: [BriefingSummary]? = await model.offline.libraryFeature("briefing-library")
             guard !Task.isCancelled, request == current else { return }
             summaries = cached
+            if let cached, model.unreadBriefings == 0 {
+                model.setUnreadBriefings(cached.count(where: { $0.acknowledgedAt == nil }))
+            }
         }
         do {
             guard model.offline.canRequestServer else { throw PaperError.unreachable }
@@ -25,6 +32,7 @@ final class BriefingLibraryModel {
             let items = BriefingSummary.newestFirst(response.map { updatesDuringRefresh?[$0.id] ?? $0 })
             summaries = items
             issue = nil
+            model.setUnreadBriefings(items.count(where: { $0.acknowledgedAt == nil }))
             model.offline.reachedServer()
             await model.offline.saveBriefingSummaries(items)
         } catch PaperError.expiredSignIn {
@@ -262,6 +270,7 @@ struct BriefingReader: View {
     @State private var link: BrowserLink?
     @State private var confirmingRead = false
     @State private var markingRead = false
+    @State private var savingFeedback = false
     @State private var retry = 0
     @State private var request = UUID()
 
@@ -328,10 +337,14 @@ struct BriefingReader: View {
                 emptySlot
                 ReaderAppearanceButton(isPresented: $presentation.showingAppearance, settings: model.readingSettings,
                                        api: model.api, onExpired: onExpired)
-                // Previous, Next and Share.
+                // Reserve Previous and Next, and put Feedback in the final slot.
                 emptySlot
                 emptySlot
-                emptySlot
+                if let detail {
+                    feedbackMenu(for: detail)
+                } else {
+                    emptySlot
+                }
             }
             .buttonStyle(ColumnButtonStyle())
             .foregroundStyle(theme.muted)
@@ -355,6 +368,44 @@ struct BriefingReader: View {
 
     private var emptySlot: some View {
         Color.clear.frame(height: 44).accessibilityHidden(true)
+    }
+
+    private func feedbackMenu(for detail: BriefingDetail) -> some View {
+        let selected = detail.summary.feedback
+        let symbol: String = switch selected {
+        case .useful: "hand.thumbsup.fill"
+        case .tooBroad, .missed: "hand.thumbsdown.fill"
+        case nil: "hand.thumbsup"
+        }
+        let tint = selected != nil ? theme.signal : theme.muted
+        return Menu {
+            Section("Briefing feedback") {
+                ForEach(BriefingFeedback.allCases) { choice in
+                    Button {
+                        Task { await submitFeedback(choice) }
+                    } label: {
+                        if selected == choice {
+                            Label(choice.title, systemImage: "checkmark")
+                        } else {
+                            Text(choice.title)
+                        }
+                    }
+                    .disabled(savingFeedback || !model.offline.isOnline)
+                }
+            }
+            .labelStyle(.automatic)
+        } label: {
+            Image(systemName: symbol)
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .tint(tint)
+        .opacity(!model.offline.isOnline || savingFeedback ? 0.4 : 1)
+        .disabled(!model.offline.isOnline || savingFeedback)
+        .accessibilityLabel(selected.map { "Briefing feedback, \($0.title)" } ?? "Briefing feedback")
+        .accessibilityIdentifier("briefing-feedback")
     }
 
     private func applyDetail(_ value: BriefingDetail?) {
@@ -384,19 +435,47 @@ struct BriefingReader: View {
             guard model.offline.canRequestServer else { throw PaperError.unreachable }
             let loaded = try await model.api.briefing(summary.id)
             try Task.checkCancellation()
-            guard request == current, !markingRead else { return }
+            guard request == current, !markingRead, !savingFeedback else { return }
             applyDetail(loaded)
             await model.offline.saveBriefing(loaded)
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch {
-            guard !Task.isCancelled, request == current, !markingRead else { return }
+            guard !Task.isCancelled, request == current, !markingRead, !savingFeedback else { return }
             issue = detail == nil ? error.localizedDescription : "Couldn't refresh this briefing. Showing the saved copy."
+        }
+    }
+
+    private func submitFeedback(_ feedback: BriefingFeedback) async {
+        guard !savingFeedback, model.offline.isOnline, let current = detail,
+              current.summary.feedback != feedback else { return }
+        request = UUID()
+        savingFeedback = true
+        defer { savingFeedback = false }
+        do {
+            try await model.api.sendBriefingFeedback(summary.id, feedback: feedback)
+            guard !Task.isCancelled else { return }
+            model.offline.reachedServer()
+            var updated = detail ?? current
+            updated.summary.feedback = feedback
+            detail = updated
+            issue = nil
+            await library.update(updated.summary, offline: model.offline)
+            await model.offline.saveBriefing(updated)
+        } catch PaperError.expiredSignIn {
+            if !Task.isCancelled { onExpired() }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            if case PaperError.unreachable = error { model.offline.disconnected() }
+            issue = error.localizedDescription
         }
     }
 
     private func markRead() async {
         guard !markingRead else { return }
+        let wasUnread = (detail?.summary ?? summary).acknowledgedAt == nil
         request = UUID()
         markingRead = true
         defer { markingRead = false }
@@ -405,6 +484,11 @@ struct BriefingReader: View {
             applyDetail(marked)
             issue = nil
             await library.update(marked.summary, offline: model.offline)
+            if let count = library.unreadCount {
+                model.setUnreadBriefings(count)
+            } else if wasUnread, marked.summary.acknowledgedAt != nil {
+                model.setUnreadBriefings(model.unreadBriefings - 1)
+            }
             await model.offline.saveBriefing(marked)
             await onUpdate()
         } catch PaperError.expiredSignIn {
