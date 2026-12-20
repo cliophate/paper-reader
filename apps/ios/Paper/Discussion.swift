@@ -3,6 +3,20 @@ import Foundation
 struct ReaderServices: Decodable, Equatable, Sendable {
     var kirbyConfigured: Bool?
     var discussionConfigured: Bool?
+    var readwiseConfigured: Bool?
+    var saveDestinations: [SaveDestination]?
+    var manualWebhooks: [ManualWebhookTarget]?
+
+    var allSaveDestinations: [ReaderSaveDestination] {
+        (readwiseConfigured == true ? [.readwise] : []) + (saveDestinations ?? []).map { .destination($0) }
+    }
+
+    func hasManualWebhook(for feedId: String, folderIds: Set<String>) -> Bool {
+        (manualWebhooks ?? []).contains { target in
+            (target.feedId.isEmpty || target.feedId == feedId) &&
+            (target.folderId.isEmpty || folderIds.contains(target.folderId))
+        }
+    }
 
     var selectionActions: [PassageAction] { [.highlight, .note] + actions }
 
