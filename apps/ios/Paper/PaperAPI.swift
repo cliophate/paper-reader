@@ -702,8 +702,10 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     }
 
     @concurrent
-    func post<Body: Encodable & Sendable, Response: Decodable & Sendable>(_ path: String, body: Body) async throws -> Response {
-        let (data, _) = try await request(path, method: "POST", body: JSONEncoder().encode(body))
+    func post<Body: Encodable & Sendable, Response: Decodable & Sendable>(
+        _ path: String, body: Body, timeout: TimeInterval = 25
+    ) async throws -> Response {
+        let (data, _) = try await request(path, method: "POST", body: JSONEncoder().encode(body), timeout: timeout)
         return try decode(data)
     }
 
@@ -715,9 +717,9 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     @concurrent
     func request(
         _ path: String, query: [URLQueryItem] = [], etag: String? = nil,
-        method: String = "GET", body: Data? = nil, accepting: Int? = nil
+        method: String = "GET", body: Data? = nil, accepting: Int? = nil, timeout: TimeInterval = 25
     ) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: try server.endpoint(path, query: query), timeoutInterval: 25)
+        var request = URLRequest(url: try server.endpoint(path, query: query), timeoutInterval: timeout)
         request.httpMethod = method
         #if DEBUG && targetEnvironment(simulator)
         if let fixtures = Self.simulatorFixtures, let url = request.url {

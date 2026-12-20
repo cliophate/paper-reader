@@ -832,6 +832,12 @@ class LibraryTestCase: XCTestCase {
             fixtures["/api/annotations:synthetic-entry-12"] = highlights
             fixtures["/api/briefings"] = try fixture("briefing-list")
             fixtures["/api/briefings/synthetic-morning"] = try fixture("briefing-morning")
+            fixtures["/api/pulse"] = try fixture("pulse")
+            fixtures["POST /api/pulse/visit"] = #"{"ok":true}"#
+            fixtures["POST /api/pulse/choice"] = #"{"ok":true}"#
+            fixtures["POST /api/pulse/briefing-settings"] = #"{"ok":true}"#
+            fixtures["POST /api/pulse/feedback"] = #"{"id":"fb-1","action":"not_same","clusterId":"collection-harbor-chart","entryId":"synthetic-entry-12","targetClusterId":"","createdAt":"2026-09-11T06:00:00.000Z"}"#
+            fixtures["DELETE /api/pulse/feedback/fb-1"] = #"{"ok":true}"#
         }
         if emptyUnread {
             fixtures["/api/navigation"] = try fixture("navigation")

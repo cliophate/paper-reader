@@ -126,3 +126,57 @@ enum PaperArticleLink: Hashable {
         self = .number(number)
     }
 }
+
+struct PaperPulseLink: Hashable, Sendable {
+    let collectionID: String?
+    let linkNumber: Int64?
+    let filter: PulseArticleFilter?
+
+    init(collectionID: String, filter: PulseArticleFilter? = nil) {
+        self.collectionID = collectionID
+        self.linkNumber = nil
+        self.filter = filter
+    }
+
+    init(linkNumber: Int64, filter: PulseArticleFilter? = nil) {
+        self.collectionID = nil
+        self.linkNumber = linkNumber
+        self.filter = filter
+    }
+
+    init?(_ url: URL, server: PaperServer) {
+        guard let link = url.readerLink,
+              let scheme = link.scheme?.lowercased(), scheme == server.url.scheme?.lowercased(),
+              link.host?.lowercased() == server.url.host?.lowercased() else { return nil }
+        let defaultPort = scheme == "http" ? 80 : 443
+        guard (link.port ?? defaultPort) == (server.url.port ?? defaultPort) else { return nil }
+        let queryItems = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let filterValue = queryItems.first(where: { $0.name == "filter" })?.value?.lowercased()
+        let parsedFilter = filterValue.flatMap(PulseArticleFilter.init(rawValue:))
+
+        let parts = link.path.split(separator: "/")
+        if parts == ["pulse"],
+           let collection = queryItems.first(where: { $0.name == "collection" })?.value, !collection.isEmpty {
+            self.collectionID = collection
+            self.linkNumber = nil
+            self.filter = parsedFilter
+            return
+        }
+        if parts.isEmpty,
+           queryItems.first(where: { $0.name == "view" })?.value == "pulse",
+           let collection = queryItems.first(where: { $0.name == "collection" })?.value, !collection.isEmpty {
+            self.collectionID = collection
+            self.linkNumber = nil
+            self.filter = parsedFilter
+            return
+        }
+        if parts.count == 2, parts[0] == "collection",
+           let number = Int64(parts[1]), number > 0 {
+            self.collectionID = nil
+            self.linkNumber = number
+            self.filter = parsedFilter
+            return
+        }
+        return nil
+    }
+}
