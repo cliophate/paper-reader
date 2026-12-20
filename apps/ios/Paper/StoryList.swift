@@ -767,13 +767,25 @@ final class StoryListModel {
         entries = Self.preservingSelection(selection, from: entries, in: items)
     }
 
-    func applyOfflineChanges(_ changes: [OfflineEntryChange]) {
-        guard !changes.isEmpty else { return }
+    func applyOfflineSnapshot(_ projected: [Entry], positions: [String: Double]) {
+        guard !entries.isEmpty else { return }
+        let byID = Dictionary(projected.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var refreshed = entries
-        for change in changes where refreshed.indices.contains(change.index) {
-            change.apply(to: &refreshed[change.index])
+        var changed = false
+        for index in refreshed.indices {
+            let id = refreshed[index].id
+            if let match = byID[id] {
+                if refreshed[index].read != match.read { refreshed[index].read = match.read; changed = true }
+                if refreshed[index].starred != match.starred { refreshed[index].starred = match.starred; changed = true }
+                if refreshed[index].stateRevision != match.stateRevision { refreshed[index].stateRevision = match.stateRevision; changed = true }
+                if refreshed[index].modifiedAtMs != match.modifiedAtMs { refreshed[index].modifiedAtMs = match.modifiedAtMs; changed = true }
+            }
+            if let position = positions[id], refreshed[index].readingPosition != position {
+                refreshed[index].readingPosition = position
+                changed = true
+            }
         }
-        entries = refreshed
+        if changed { entries = refreshed }
     }
 
     func dismissIssue() { issue = nil }

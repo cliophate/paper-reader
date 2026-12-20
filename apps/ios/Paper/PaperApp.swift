@@ -130,6 +130,7 @@ private struct PaperRoot: View {
                                     }
                                 }
                             ))
+                            .disabled(!library.offline.isOnline)
                             .accessibilityIdentifier("settings-auto-mark-read")
                             Toggle("Pencil highlights text", isOn: $pencilHighlights)
                         } header: {
@@ -137,6 +138,8 @@ private struct PaperRoot: View {
                         } footer: {
                             if let issue = library.readingSettings.issue {
                                 Text(issue).foregroundStyle(theme.signal)
+                            } else if !library.offline.isOnline {
+                                Text("Connect to change shared reading settings.")
                             } else {
                                 Text("Mark read automatically syncs across your devices.")
                             }
@@ -265,6 +268,9 @@ private struct PaperRoot: View {
         defaults.removeObject(forKey: "readerTextSize")
         defaults.removeObject(forKey: "offlineArticleCap")
         defaults.removeObject(forKey: ReadingSettings.cachedMarkReadKey)
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("\(ReadingSettings.cachedMarkReadKey):") {
+            defaults.removeObject(forKey: key)
+        }
         if startTestSession {
             defaults.set(ReadFilter.all.rawValue, forKey: "storyReadFilter")
         } else {
@@ -472,7 +478,7 @@ private struct PaperRoot: View {
 @Observable @MainActor
 final class LibraryModel {
     var api: PaperAPI
-    let readingSettings = ReadingSettings()
+    let readingSettings: ReadingSettings
     let highlights: HighlightStore
     let offline: OfflineLibrary
     var navigation: NavigationSnapshot? { offline.navigation ?? onlineNavigation }
@@ -517,6 +523,7 @@ final class LibraryModel {
 
     init(api: PaperAPI) {
         self.api = api
+        readingSettings = ReadingSettings(server: api.server.url)
         offline = OfflineLibrary(api: api)
         highlights = HighlightStore(server: api.server, offline: offline)
     }
@@ -526,6 +533,10 @@ final class LibraryModel {
             let id = UUID()
             let api = self.api
             refreshID = id
+            let briefingsTask: Task<Int?, Error>? = offline.canRequestServer ? Task {
+                try await api.unreadBriefingsCount()
+            } : nil
+            defer { briefingsTask?.cancel() }
             do {
                 let navigation = try await offline.refreshNavigation(api: api)
                 try Task.checkCancellation()
@@ -547,11 +558,11 @@ final class LibraryModel {
                 if refreshID == id { navigationError = error.localizedDescription }
             }
             guard !Task.isCancelled, refreshID == id else { return }
-            if offline.canRequestServer {
+            if let briefingsTask {
                 do {
-                    let count = try await api.unreadBriefingsCount()
-                    try Task.checkCancellation()
-                    if refreshID == id { setUnreadBriefings(count) }
+                    if let count = try await briefingsTask.value, refreshID == id {
+                        setUnreadBriefings(count)
+                    }
                 } catch PaperError.expiredSignIn {
                     if !Task.isCancelled, self.api.token == api.token { onExpired() }
                     return

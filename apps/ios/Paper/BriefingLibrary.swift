@@ -7,8 +7,11 @@ final class BriefingLibraryModel {
     @ObservationIgnored private var request = UUID()
     @ObservationIgnored private var updatesDuringRefresh: [String: BriefingSummary]?
 
-    var unreadCount: Int? {
-        summaries?.count(where: { $0.acknowledgedAt == nil })
+    private static let serverPageCap = 50
+
+    var completeUnreadCount: Int? {
+        guard let summaries, summaries.count < Self.serverPageCap else { return nil }
+        return summaries.count(where: { $0.acknowledgedAt == nil })
     }
 
     func refresh(model: LibraryModel, onExpired: @MainActor () -> Void) async {
@@ -32,7 +35,9 @@ final class BriefingLibraryModel {
             let items = BriefingSummary.newestFirst(response.map { updatesDuringRefresh?[$0.id] ?? $0 })
             summaries = items
             issue = nil
-            model.setUnreadBriefings(items.count(where: { $0.acknowledgedAt == nil }))
+            if let count = completeUnreadCount {
+                model.setUnreadBriefings(count)
+            }
             model.offline.reachedServer()
             await model.offline.saveBriefingSummaries(items)
         } catch PaperError.expiredSignIn {
@@ -328,7 +333,7 @@ struct BriefingReader: View {
                            systemImage: detail.summary.isRead ? "circle" : "circle.fill") {
                         confirmingRead = true
                     }
-                    .disabled(detail.summary.isRead || !model.offline.isOnline || markingRead)
+                    .disabled(detail.summary.isRead || !model.offline.isOnline || markingRead || savingFeedback)
                 } else {
                     emptySlot
                 }
@@ -390,7 +395,7 @@ struct BriefingReader: View {
                             Text(choice.title)
                         }
                     }
-                    .disabled(savingFeedback || !model.offline.isOnline)
+                    .disabled(savingFeedback || markingRead || !model.offline.isOnline)
                 }
             }
             .labelStyle(.automatic)
@@ -402,8 +407,8 @@ struct BriefingReader: View {
         }
         .frame(maxWidth: .infinity, minHeight: 44)
         .tint(tint)
-        .opacity(!model.offline.isOnline || savingFeedback ? 0.4 : 1)
-        .disabled(!model.offline.isOnline || savingFeedback)
+        .opacity(!model.offline.isOnline || savingFeedback || markingRead ? 0.4 : 1)
+        .disabled(!model.offline.isOnline || savingFeedback || markingRead)
         .accessibilityLabel(selected.map { "Briefing feedback, \($0.title)" } ?? "Briefing feedback")
         .accessibilityIdentifier("briefing-feedback")
     }
@@ -447,7 +452,7 @@ struct BriefingReader: View {
     }
 
     private func submitFeedback(_ feedback: BriefingFeedback) async {
-        guard !savingFeedback, model.offline.isOnline, let current = detail,
+        guard !savingFeedback, !markingRead, model.offline.isOnline, let current = detail,
               current.summary.feedback != feedback else { return }
         request = UUID()
         savingFeedback = true
@@ -474,7 +479,7 @@ struct BriefingReader: View {
     }
 
     private func markRead() async {
-        guard !markingRead else { return }
+        guard !markingRead, !savingFeedback else { return }
         let wasUnread = (detail?.summary ?? summary).acknowledgedAt == nil
         request = UUID()
         markingRead = true
@@ -484,7 +489,7 @@ struct BriefingReader: View {
             applyDetail(marked)
             issue = nil
             await library.update(marked.summary, offline: model.offline)
-            if let count = library.unreadCount {
+            if let count = library.completeUnreadCount {
                 model.setUnreadBriefings(count)
             } else if wasUnread, marked.summary.acknowledgedAt != nil {
                 model.setUnreadBriefings(model.unreadBriefings - 1)

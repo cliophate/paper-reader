@@ -254,5 +254,26 @@ final class ReadingPolishTests: XCTestCase {
         model.setEntries([second])
         XCTAssertEqual(model.entries.map(\.id), ["first", "second"])
         XCTAssertEqual(model.selected?.id, "first")
+
+        // Offline snapshot must apply by ID even when rows are reordered.
+        var reorderedSecond = second
+        reorderedSecond.starred = true
+        model.applyOfflineSnapshot([reorderedSecond, first], positions: ["second": 0.85])
+        XCTAssertEqual(model.entries.first { $0.id == "first" }?.starred, false)
+        XCTAssertEqual(model.entries.first { $0.id == "second" }?.starred, true)
+        XCTAssertEqual(model.entries.first { $0.id == "second" }?.readingPosition, 0.85)
+    }
+
+    func testReadingPositionsPrefersPendingOverServerSnapshot() {
+        var entry = Entry(id: "e1", feedId: "f1", feedTitle: "Notes", feedUrl: "https://notes.example.org",
+                          title: "Chart", displayTitle: nil, excerpt: "", timestamp: 1, read: false, starred: false,
+                          readingMinutes: 4)
+        entry.readingPosition = 0.25
+        entry.lastReadAt = "2026-09-11T10:00:00.000Z"
+
+        var positions = ReadingPositions()
+        XCTAssertEqual(positions.position(for: entry), 0.25)
+        positions.save(0.75, for: "e1", base: "2026-09-11T10:00:00.000Z")
+        XCTAssertEqual(positions.position(for: entry), 0.75)
     }
 }

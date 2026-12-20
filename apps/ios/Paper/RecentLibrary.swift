@@ -12,7 +12,7 @@ final class RecentLibraryModel {
         let current = UUID()
         request = current
         if !loaded, let cached: [Entry] = await model.offline.libraryFeature("recent-reading") {
-            let projected = await model.offline.projected(cached)
+            let projected = await Self.project(cached, offline: model.offline)
             guard !Task.isCancelled, request == current else { return }
             stories.setEntries(projected)
             loaded = true
@@ -20,7 +20,7 @@ final class RecentLibraryModel {
         do {
             guard model.offline.canRequestServer else { throw PaperError.unreachable }
             let response = try await model.api.recentReading()
-            let projected = await model.offline.projected(response)
+            let projected = await Self.project(response, offline: model.offline)
             try Task.checkCancellation()
             guard request == current else { return }
             stories.setEntries(projected)
@@ -40,11 +40,24 @@ final class RecentLibraryModel {
         }
     }
 
+    private static func project(_ items: [Entry], offline: OfflineLibrary) async -> [Entry] {
+        var projected = await offline.projected(items)
+        let positions = await offline.readingPositions(for: projected)
+        for index in projected.indices {
+            if let position = positions[projected[index].id] {
+                projected[index].readingPosition = position
+            }
+        }
+        return projected
+    }
+
     func syncOfflineState(_ offline: OfflineLibrary) async {
-        guard !stories.entries.isEmpty else { return }
-        let changes = await offline.entryChanges(stories.entries)
+        let snapshot = stories.entries
+        guard !snapshot.isEmpty else { return }
+        let projected = await offline.projected(snapshot)
+        let positions = await offline.readingPositions(for: snapshot)
         guard !Task.isCancelled else { return }
-        stories.applyOfflineChanges(changes)
+        stories.applyOfflineSnapshot(projected, positions: positions)
     }
 }
 
@@ -93,7 +106,7 @@ struct RecentLibrary: View {
         .task(id: scenePhase == .active ? online : nil) {
             if scenePhase == .active { await library.refresh(model: model, onExpired: onExpired) }
         }
-        .task(id: model.offline.version) {
+        .task(id: OfflineSyncKey(version: model.offline.version, progress: model.offline.progressVersion)) {
             await library.syncOfflineState(model.offline)
         }
         .task(id: timeZone) {
@@ -207,6 +220,11 @@ struct RecentLibrary: View {
         Diagnostics.changed(operation)
         if swipe { completedSwipe += 1 }
         if model.offline.supported != true { await onUpdate() }
+    }
+
+    private struct OfflineSyncKey: Equatable {
+        let version: Int
+        let progress: Int
     }
 
     nonisolated static func progressPercent(for entry: Entry) -> Int? {

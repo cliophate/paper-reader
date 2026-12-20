@@ -407,6 +407,11 @@ struct ArticleReader: View {
                     issue = error.localizedDescription
                 }
             }
+            .onChange(of: stories.selected?.read) { wasRead, isRead in
+                if wasRead == true, isRead == false, stories.selected?.id == entry.id {
+                    autoReadHandled = entry.id
+                }
+            }
             .task(id: autoReadCheck) {
                 guard let check = autoReadCheck else { return }
                 autoReadHandled = check.id
@@ -426,6 +431,7 @@ struct ArticleReader: View {
         guard article?.summary.id == entry.id,
               autoReadHandled != entry.id,
               stories.selected?.id == entry.id,
+              !stories.updating.contains(entry.id),
               settings.isMarkReadReady || !offline.isOnline else { return nil }
         return AutoReadCheck(id: entry.id, unread: stories.selected?.read == false,
                              automatic: settings.autoMarkRead)

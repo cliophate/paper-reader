@@ -84,6 +84,7 @@ final class OfflineLibrary {
     private(set) var hasLocalLists = false
     private(set) var navigation: NavigationSnapshot?
     private(set) var version = 0
+    private(set) var progressVersion = 0
     private(set) var usage = OfflineUsage()
     private(set) var pendingCount = 0
     private(set) var notice: String?
@@ -281,9 +282,14 @@ final class OfflineLibrary {
         (try? await store.readingPosition(entry, article: article)) ?? entry.readingPosition ?? article.readingPosition ?? 0
     }
 
+    func readingPositions(for entries: [Entry]) async -> [String: Double] {
+        (try? await store.readingPositions(for: entries)) ?? [:]
+    }
+
     func savePosition(_ value: Double, for id: String) async {
         do {
             try await store.savePosition(value, for: id)
+            progressVersion += 1
             events?.yield(.progress)
         } catch {
             issue = error.localizedDescription
