@@ -195,7 +195,7 @@ final class LibraryFeatureRoutes {
                 availableLabels: model.navigation?.labels ?? []
             )
             .onChange(of: recent.stories.selection) { _, id in
-                if id != nil, let current = recent.stories.selected, case .recent = self.reader {
+                if id != nil, let current = self.recent.stories.selected, case .recent = self.reader {
                     self.reader = .recent(current)
                 }
             }

@@ -549,7 +549,7 @@ struct PulseLibrary: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(PulseSection.allCases) { item in
+                    ForEach(PulseSection.allCases, id: \.self) { item in
                         let active = library.section == item
                         Button {
                             library.section = item

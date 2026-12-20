@@ -294,9 +294,10 @@ actor OfflineStore {
 
     func updateLabels(_ labels: [Article.Label], for entryID: String) throws -> Bool {
         try database.transaction {
-            guard let row = try database.query(
+            let rows = try database.query(
                 "SELECT summary, body FROM entries WHERE id = ?", [.text(entryID)]
-            ) { ($0.optionalData(0), $0.optionalData(1)) }.first else { return false }
+            ) { ($0.optionalData(0), $0.optionalData(1)) }
+            guard let row = rows.first else { return false }
             let ids = labels.compactMap(\.id)
             let encodedIDs = try encoder.encode(ids)
             var nextSummary = row.0
