@@ -183,7 +183,7 @@ struct EntryPage: Decodable {
     var previousContinuation: String? = nil
 }
 
-struct Entry: Codable, Identifiable, Equatable {
+struct Entry: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let feedId: String
     let feedTitle: String
@@ -219,8 +219,8 @@ struct Entry: Codable, Identifiable, Equatable {
     var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
 }
 
-struct Article: Codable {
-    struct Label: Codable, Equatable {
+struct Article: Codable, Sendable {
+    struct Label: Codable, Equatable, Sendable {
         let title: String
         var id: Int? = nil
     }
@@ -574,6 +574,12 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
             // A retry can follow a delete whose response was lost.
             return
         }
+    }
+
+    @concurrent
+    func recentReading() async throws -> [Entry] {
+        let (data, _) = try await request("/api/reading")
+        return try decode(data)
     }
 
     func saveReading(_ items: [ReadingEdit]) async throws -> [ReadingReceipt] {

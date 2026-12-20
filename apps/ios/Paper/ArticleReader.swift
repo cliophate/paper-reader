@@ -94,6 +94,7 @@ struct ArticleReader: View {
     @State private var issue: String?
     @State private var retry = 0
     @State private var link: BrowserLink?
+    @State private var autoReadHandled: String?
 
     let entry: Entry
     let api: PaperAPI
@@ -355,6 +356,7 @@ struct ArticleReader: View {
                 #endif
                 pull = .idle
                 progress.fraction = 0
+                autoReadHandled = nil
             }
             .onDisappear { buffer.retain([]) }
             .task(id: automaticTarget) {
@@ -394,9 +396,6 @@ struct ArticleReader: View {
                     position = saved
                     if passage?.body == .feed { showingFeed = loaded.feedBody != nil }
                     article = loaded
-                    if stories.selected?.id == entry.id, stories.selected?.read == false {
-                        change(.read, automatic: true)
-                    }
                 } catch PaperError.expiredSignIn {
                     if !Task.isCancelled { onExpired() }
                 } catch is CancellationError {
@@ -408,6 +407,34 @@ struct ArticleReader: View {
                     issue = error.localizedDescription
                 }
             }
+            .onChange(of: stories.selected?.read) { wasRead, isRead in
+                if wasRead == true, isRead == false, stories.selected?.id == entry.id {
+                    autoReadHandled = entry.id
+                }
+            }
+            .task(id: autoReadCheck) {
+                guard let check = autoReadCheck else { return }
+                autoReadHandled = check.id
+                if check.unread && check.automatic {
+                    change(.read, automatic: true)
+                }
+            }
+    }
+
+    private struct AutoReadCheck: Equatable {
+        let id: String
+        let unread: Bool
+        let automatic: Bool
+    }
+
+    private var autoReadCheck: AutoReadCheck? {
+        guard article?.summary.id == entry.id,
+              autoReadHandled != entry.id,
+              stories.selected?.id == entry.id,
+              !stories.updating.contains(entry.id),
+              settings.isMarkReadReady || !offline.isOnline else { return nil }
+        return AutoReadCheck(id: entry.id, unread: stories.selected?.read == false,
+                             automatic: settings.autoMarkRead)
     }
 
     private struct AutomaticTarget: Equatable {
@@ -727,6 +754,7 @@ struct ArticleReader: View {
 
     private func change(_ operation: ArticleOperation, automatic: Bool = false) {
         guard let entry = stories.selected, entry.id == self.entry.id else { return }
+        if !automatic, operation == .unread { autoReadHandled = entry.id }
         Task {
             guard await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired)
             else { return }

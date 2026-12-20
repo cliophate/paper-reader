@@ -5,6 +5,7 @@ enum Destination: Hashable {
     case briefings
     case pulse
     case highlights
+    case recent
 }
 
 @Observable @MainActor
@@ -22,12 +23,14 @@ final class LibraryFeatureRoutes {
         case article(LinkedArticle)
         case briefing(BriefingSummary)
         case pulse(String)
+        case recent(Entry)
 
         var id: String {
             switch self {
             case .article(let target): target.id.uuidString
             case .briefing(let summary): summary.id
             case .pulse(let collectionID): "pulse:\(collectionID)"
+            case .recent(let entry): entry.id
             }
         }
 
@@ -35,7 +38,7 @@ final class LibraryFeatureRoutes {
             switch self {
             case .article(let article): article.briefing?.id
             case .briefing(let summary): summary.id
-            case .pulse: nil
+            case .pulse, .recent: nil
             }
         }
 
@@ -43,7 +46,7 @@ final class LibraryFeatureRoutes {
             switch self {
             case .article(let article): article.pulseCollectionID
             case .pulse(let collectionID): collectionID
-            case .briefing: nil
+            case .briefing, .recent: nil
             }
         }
 
@@ -56,9 +59,15 @@ final class LibraryFeatureRoutes {
     var destination: Destination? {
         didSet { if oldValue != destination { reader = nil } }
     }
-    var reader: Reader?
+    var reader: Reader? {
+        didSet {
+            if case .recent = reader { return }
+            if recent.stories.selection != nil { recent.stories.selection = nil }
+        }
+    }
     let briefings = BriefingLibraryModel()
     let pulse = PulseLibraryModel()
+    let recent = RecentLibraryModel()
 
     func openPulse(_ link: PaperPulseLink) {
         pulse.pendingLink = link
@@ -92,7 +101,12 @@ final class LibraryFeatureRoutes {
                 onExpired: onExpired,
                 onUpdate: onUpdate
             )
-        default:
+        case .recent:
+            RecentLibrary(model: model, library: recent, open: { entry in
+                self.recent.stories.selection = entry.id
+                self.reader = .recent(entry)
+            }, onExpired: onExpired, onUpdate: onUpdate)
+        case .highlights, .stream, nil:
             HighlightLibrary(model: model, selected: reader?.highlightID, open: { entryID, highlight, anchor in
                 self.reader = .article(LinkedArticle(link: .entry(entryID), highlight: highlight, passage: anchor))
             }, onExpired: onExpired)
@@ -169,12 +183,27 @@ final class LibraryFeatureRoutes {
                 onUpdate: onUpdate
             )
             .id(collectionID)
+        case .recent(let fallback):
+            ArticleReader(
+                presentation: presentation, entry: recent.stories.selected ?? fallback,
+                api: model.api, offline: model.offline, stories: recent.stories,
+                filter: StoryFilter(stream: .all, query: "", readFilter: .all),
+                settings: model.readingSettings, highlights: model.highlights,
+                focused: focused, toggleFocus: toggleFocus, onExpired: onExpired, onUpdate: onUpdate
+            )
+            .onChange(of: recent.stories.selection) { _, id in
+                if id != nil, let current = recent.stories.selected, case .recent = self.reader {
+                    self.reader = .recent(current)
+                }
+            }
         case nil:
             switch destination {
             case .briefings:
                 ContentUnavailableView("Select a briefing", systemImage: "newspaper")
             case .pulse:
                 ContentUnavailableView("Select a collection", systemImage: "waveform.path.ecg")
+            case .recent:
+                ContentUnavailableView("Select an article", systemImage: "clock")
             default:
                 ContentUnavailableView("Select a highlight", systemImage: "highlighter")
             }
@@ -202,6 +231,14 @@ struct LibraryFeatureNavigation: ViewModifier {
             }
             .onChange(of: routes.reader?.pulseCollectionID) { _, next in
                 Task { await routes.pulse.beginVisit(collectionID: next, model: model, onExpired: onExpired) }
+            }
+            .alert("Article update failed", isPresented: Binding(
+                get: { routes.recent.stories.actionIssue != nil },
+                set: { if !$0 { routes.recent.stories.actionIssue = nil } }
+            )) {
+                Button("OK") { routes.recent.stories.actionIssue = nil }
+            } message: {
+                Text(routes.recent.stories.actionIssue ?? "")
             }
     }
 }

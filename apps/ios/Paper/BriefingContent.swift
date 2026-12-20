@@ -6,6 +6,22 @@ enum BriefingKind: String, Codable, CaseIterable, Sendable {
     var title: String { rawValue.capitalized }
 }
 
+enum BriefingFeedback: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
+    case useful
+    case tooBroad = "too_broad"
+    case missed
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .useful: "Useful"
+        case .tooBroad: "Too broad"
+        case .missed: "Missed"
+        }
+    }
+}
+
 struct BriefingSummary: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let kind: BriefingKind
@@ -15,6 +31,7 @@ struct BriefingSummary: Codable, Identifiable, Equatable, Sendable {
     let entryCount: Int
     let unreadCount: Int
     let missingCount: Int
+    var feedback: BriefingFeedback? = nil
 
     private static let subjectPrefixes = [
         "Paper morning briefing | ",
@@ -91,7 +108,7 @@ struct BriefingDetail: Codable, Sendable {
         let text: String
     }
 
-    let summary: BriefingSummary
+    var summary: BriefingSummary
     let selection: Selection
     let sources: [Source]
 

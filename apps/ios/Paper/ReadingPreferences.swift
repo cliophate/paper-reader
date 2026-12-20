@@ -73,22 +73,27 @@ enum ReaderColumn: String, CaseIterable, Identifiable {
     }
 }
 
+enum MarkReadMode: String, CaseIterable, Sendable {
+    case automatic, manual
+}
+
 struct ReadingPreferences: Decodable {
     enum Key: Hashable {
-        case font, lineHeight, columnWidth, fullText(String)
+        case font, lineHeight, columnWidth, markRead, fullText(String)
 
         var rawValue: String {
             switch self {
             case .font: "font"
             case .lineHeight: "lineHeight"
             case .columnWidth: "columnWidth"
+            case .markRead: "markRead"
             case .fullText(let feedID): "fullText:\(feedID)"
             }
         }
 
         var legacy: String {
             switch self {
-            case .font, .fullText: rawValue
+            case .font, .markRead, .fullText: rawValue
             case .lineHeight: "spacing"
             case .columnWidth: "width"
             }
@@ -114,6 +119,8 @@ struct ReadingPreferences: Decodable {
     func value(_ key: Key) -> String {
         let stored = setting(key)?.value
         switch key {
+        case .markRead:
+            return stored.flatMap(MarkReadMode.init(rawValue:))?.rawValue ?? MarkReadMode.automatic.rawValue
         case .fullText: return stored.flatMap(FullTextMode.init(rawValue:))?.rawValue ?? FullTextMode.auto.rawValue
         case .font:
             return stored.flatMap(ReaderFont.init(rawValue:))?.rawValue ?? ReaderFont.literata.rawValue
@@ -170,16 +177,29 @@ struct ReadingPreferenceConflict: LocalizedError {
 @Observable @MainActor
 final class ReadingSettings {
     private static let maxFullTextAttempts = 200
+    nonisolated static let cachedMarkReadKey = "readingPreferencesMarkRead"
     private var snapshot = ReadingPreferences()
     private var pending: [ReadingPreferences.Key: String] = [:]
     @ObservationIgnored private var bases: [ReadingPreferences.Key: String] = [:]
     private(set) var loaded = false
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let markReadKey: String
+    private var cachedMarkRead: MarkReadMode
+    private(set) var loadAttempted = false
     @ObservationIgnored private var fullTextAttempts: Set<String> = []
     @ObservationIgnored private var fullTextAttemptOrder: [String] = []
     @ObservationIgnored private var syncing = false
     @ObservationIgnored private var sequence = 0
     private let writer = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     private(set) var issue: String?
+
+    init(server: URL? = nil, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let key = server.map { "\(Self.cachedMarkReadKey):\($0.absoluteString)" } ?? Self.cachedMarkReadKey
+        markReadKey = key
+        cachedMarkRead = defaults.string(forKey: key)
+            .flatMap(MarkReadMode.init(rawValue:)) ?? .automatic
+    }
 
     private static let device: String = {
         let key = "readingPreferencesDevice"
@@ -192,6 +212,12 @@ final class ReadingSettings {
     var font: ReaderFont { ReaderFont(rawValue: value(.font)) ?? .literata }
     var lineSpacing: Int { Int(value(.lineHeight).replacingOccurrences(of: ".", with: "")) ?? 17 }
     var column: ReaderColumn { ReaderColumn(rawValue: value(.columnWidth)) ?? .large }
+    var autoMarkRead: Bool { value(.markRead) != MarkReadMode.manual.rawValue }
+    var isMarkReadReady: Bool { loaded || loadAttempted || pending[.markRead] != nil }
+
+    func shouldAutoMarkRead(offline: Bool) -> Bool {
+        (isMarkReadReady || offline) && autoMarkRead
+    }
 
     func fullTextMode(for feedID: String) -> FullTextMode {
         FullTextMode(rawValue: value(.fullText(feedID))) ?? .auto
@@ -212,7 +238,15 @@ final class ReadingSettings {
     }
 
     private func value(_ key: ReadingPreferences.Key) -> String {
-        pending[key] ?? snapshot.value(key)
+        if let pending = pending[key] { return pending }
+        if key == .markRead, !loaded { return cachedMarkRead.rawValue }
+        return snapshot.value(key)
+    }
+
+    private func cacheMarkRead() {
+        let mode = MarkReadMode(rawValue: snapshot.value(.markRead)) ?? .automatic
+        cachedMarkRead = mode
+        defaults.set(mode.rawValue, forKey: markReadKey)
     }
 
     func set(_ key: ReadingPreferences.Key, to value: String, api: PaperAPI, onExpired: @MainActor () -> Void) async {
@@ -235,6 +269,7 @@ final class ReadingSettings {
                     let initial = !loaded
                     snapshot = try await api.readingPreferences()
                     loaded = true
+                    cacheMarkRead()
                     if initial {
                         for key in pending.keys { bases[key] = snapshot.setting(key)?.token ?? "none" }
                     }
@@ -264,6 +299,7 @@ final class ReadingSettings {
                             }
                         }
                         snapshot = result
+                        cacheMarkRead()
                     } catch let conflict as ReadingPreferenceConflict {
                         let current: ReadingPreferences
                         if let supplied = conflict.snapshot { current = supplied }
@@ -280,6 +316,7 @@ final class ReadingSettings {
                             bases.removeAll()
                         }
                         snapshot = current
+                        cacheMarkRead()
                         issue = conflict.message
                     }
                 }
@@ -288,6 +325,7 @@ final class ReadingSettings {
             } catch is CancellationError {
                 return
             } catch {
+                loadAttempted = true
                 if !pending.isEmpty { issue = "Couldn't save reader settings. \(error.localizedDescription)" }
             }
         }

@@ -1035,6 +1035,17 @@ actor OfflineStore {
         return value
     }
 
+    func readingPositions(for entries: [Entry]) throws -> [String: Double] {
+        let positions = try readingPositions()
+        var result: [String: Double] = [:]
+        for entry in entries {
+            if let value = positions.position(for: entry) {
+                result[entry.id] = value
+            }
+        }
+        return result
+    }
+
     func savePosition(_ position: Double, for id: String) throws {
         var positions = try readingPositions()
         positions.save(position, for: id, base: readingBases[id])

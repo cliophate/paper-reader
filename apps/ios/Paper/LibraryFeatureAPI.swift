@@ -52,13 +52,38 @@ extension PaperAPI {
         return detail
     }
 
-    func canGenerateBriefings() async throws -> Bool {
-        struct Status: Decodable {
-            let briefingConfigured: Bool?
-        }
+    struct BriefingStatus: Decodable, Equatable, Sendable {
+        let briefingConfigured: Bool?
+        let unreadBriefings: Int?
+
+        var canGenerate: Bool { briefingConfigured == true }
+        var unreadCount: Int { max(0, unreadBriefings ?? 0) }
+    }
+
+    @concurrent
+    func briefingStatus() async throws -> BriefingStatus {
         let (data, _) = try await request("/api/status")
-        let status: Status = try decode(data)
-        return status.briefingConfigured == true
+        return try decode(data)
+    }
+
+    func canGenerateBriefings() async throws -> Bool {
+        try await briefingStatus().canGenerate
+    }
+
+    func unreadBriefingsCount() async throws -> Int {
+        try await briefingStatus().unreadCount
+    }
+
+    func sendBriefingFeedback(_ id: String, feedback: BriefingFeedback) async throws {
+        struct Body: Encodable, Sendable {
+            let feedback: BriefingFeedback
+        }
+        struct Result: Decodable, Sendable {
+            let ok: Bool
+            let feedback: BriefingFeedback
+        }
+        let result: Result = try await post(briefingPath(id) + "/feedback", body: Body(feedback: feedback))
+        guard result.ok, result.feedback == feedback else { throw PaperError.invalidResponse }
     }
 
     func briefingGeneration() async throws -> BriefingJob {

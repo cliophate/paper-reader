@@ -66,6 +66,19 @@ struct ReadingPositions: Codable {
         return recent[entry.id]?.position ?? entry.readingPosition ?? article.readingPosition ?? 0
     }
 
+    func position(for entry: Entry) -> Double? {
+        let serverDate = entry.lastReadAt ?? ""
+        let saved = recent[entry.id]
+        let latestDate = max(serverDate, saved?.updatedAt ?? "")
+        if let edit = pending[entry.id], (edit.base ?? "") >= latestDate {
+            return edit.position
+        }
+        if let saved, saved.updatedAt >= serverDate {
+            return saved.position
+        }
+        return entry.readingPosition
+    }
+
     func base(for id: String) -> String? {
         recent[id]?.updatedAt ?? pending[id]?.base
     }

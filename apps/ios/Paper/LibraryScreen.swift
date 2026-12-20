@@ -576,9 +576,10 @@ private struct LibrarySidebar: View {
                         Image(systemName: readFilter == .starred ? "star" : "tray")
                     }
                     .accessibilityIdentifier("library-stream")
-                    featureLink("Briefings", symbol: "newspaper", to: .briefings)
+                    featureLink("Briefings", symbol: "newspaper", to: .briefings, count: model.unreadBriefings)
                     featureLink("Pulse", symbol: "waveform.path.ecg", to: .pulse)
                     featureLink("Highlights", symbol: "highlighter", to: .highlights)
+                    featureLink("Recent", symbol: "clock", to: .recent)
                     if let navigation {
                         savedViews(navigation)
                         sources(navigation)
@@ -823,7 +824,8 @@ private struct LibrarySidebar: View {
         return "\(count)\(capped ? "+" : "") \(unit)"
     }
 
-    private func featureLink(_ title: String, symbol: String, to destination: Destination) -> some View {
+    private func featureLink(_ title: String, symbol: String, to destination: Destination,
+                             count: Int? = nil) -> some View {
         let selected = self.destination == destination
         return NavigationLink(value: destination) {
             HStack(spacing: 8) {
@@ -834,9 +836,16 @@ private struct LibrarySidebar: View {
                 Text(title)
                     .font(.inter(14, selected ? .semibold : .regular))
                     .foregroundStyle(theme.ink)
+                Spacer(minLength: 4)
+                SidebarCount(count: count, capped: false)
             }
+            .foregroundStyle(theme.faint)
             .background(StoryCellFocus())
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue(count.flatMap { $0 > 0 ? "\($0) unread" : nil } ?? "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("sidebar-\(title.lowercased())")
         .focusEffectDisabled()
         .listRowInsets(.init(top: 0, leading: 12, bottom: 0, trailing: 12))
