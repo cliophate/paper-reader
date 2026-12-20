@@ -533,46 +533,48 @@ final class LibraryModel {
             let id = UUID()
             let api = self.api
             refreshID = id
-            await withTaskGroup(of: Void.self) { group in
-                if offline.canRequestServer {
-                    group.addTask { @MainActor in
-                        do {
-                            let count = try await api.unreadBriefingsCount()
-                            try Task.checkCancellation()
-                            if self.refreshID == id { self.setUnreadBriefings(count) }
-                        } catch PaperError.expiredSignIn {
-                            if !Task.isCancelled, self.api.token == api.token { onExpired() }
-                        } catch {}
-                    }
-                }
-                group.addTask { @MainActor in
-                    do {
-                        let navigation = try await self.offline.refreshNavigation(api: api)
-                        try Task.checkCancellation()
-                        guard self.refreshID == id else { return }
-                        if let navigation, self.onlineNavigation != navigation {
-                            self.onlineNavigation = navigation
-                            self.onlineNavigationRevision += 1
-                        }
-                        self.navigationError = nil
-                    } catch PaperError.expiredSignIn {
-                        if !Task.isCancelled, self.api.token == api.token { onExpired() }
-                        return
-                    } catch PaperError.unreachable {
-                        self.offline.disconnected()
-                        if self.navigation == nil, self.refreshID == id {
-                            self.navigationError = PaperError.unreachable.localizedDescription
-                        }
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        if self.refreshID == id { self.navigationError = error.localizedDescription }
-                    }
-                    guard !Task.isCancelled, self.refreshID == id else { return }
-                    await self.offline.refresh(api: api, expedite: true, onExpired: onExpired)
-                }
-            }
+            async let badge: Void = refreshUnreadBriefings(id: id, api: api, onExpired: onExpired)
+            async let library: Void = refreshNavigationAndOffline(id: id, api: api, onExpired: onExpired)
+            _ = await (badge, library)
         }
+    }
+
+    private func refreshUnreadBriefings(id: UUID, api: PaperAPI, onExpired: @escaping @MainActor () -> Void) async {
+        guard offline.canRequestServer else { return }
+        do {
+            let count = try await api.unreadBriefingsCount()
+            try Task.checkCancellation()
+            if refreshID == id { setUnreadBriefings(count) }
+        } catch PaperError.expiredSignIn {
+            if !Task.isCancelled, self.api.token == api.token { onExpired() }
+        } catch {}
+    }
+
+    private func refreshNavigationAndOffline(id: UUID, api: PaperAPI, onExpired: @escaping @MainActor () -> Void) async {
+        do {
+            let navigation = try await offline.refreshNavigation(api: api)
+            try Task.checkCancellation()
+            guard refreshID == id else { return }
+            if let navigation, onlineNavigation != navigation {
+                onlineNavigation = navigation
+                onlineNavigationRevision += 1
+            }
+            navigationError = nil
+        } catch PaperError.expiredSignIn {
+            if !Task.isCancelled, self.api.token == api.token { onExpired() }
+            return
+        } catch PaperError.unreachable {
+            offline.disconnected()
+            if navigation == nil, refreshID == id {
+                navigationError = PaperError.unreachable.localizedDescription
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            if refreshID == id { navigationError = error.localizedDescription }
+        }
+        guard !Task.isCancelled, refreshID == id else { return }
+        await offline.refresh(api: api, expedite: true, onExpired: onExpired)
     }
 }
 
