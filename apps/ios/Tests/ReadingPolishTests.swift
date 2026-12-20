@@ -110,14 +110,14 @@ final class ReadingPolishTests: XCTestCase {
           "revision": 4,
           "generation": 1,
           "values": {
-            "markRead": {"value": "manual", "revision": 4, "token": "fedcba9876543210fedcba9876543210"}
+            "markRead": {"value": "manual", "revision": 4, "token": "mark-read-token"}
           }
         }
         """.utf8)
         let manualPrefs = try JSONDecoder().decode(ReadingPreferences.self, from: manualJSON)
         XCTAssertEqual(manualPrefs.value(.markRead), "manual")
         let token = try XCTUnwrap(manualPrefs.setting(.markRead)?.token)
-        XCTAssertEqual(token, "fedcba9876543210fedcba9876543210")
+        XCTAssertEqual(token, "mark-read-token")
 
         let write = ReadingPreferenceWrite(
             snapshot: manualPrefs,
@@ -139,7 +139,7 @@ final class ReadingPolishTests: XCTestCase {
           "revision": 5,
           "generation": 1,
           "values": {
-            "markRead": {"value": "never", "revision": 5, "token": "11111111111111111111111111111111"}
+            "markRead": {"value": "never", "revision": 5, "token": "mark-read-unknown"}
           }
         }
         """.utf8)
