@@ -305,7 +305,7 @@ actor OfflineStore {
                 nextSummary = try encoder.encode(entry)
             }
             var nextBody = row.1
-            var nextBodyBytes: Int64? = row.1.map { Int64($0.count) }
+            var nextBodyBytes: Int64 = row.1.map { Int64($0.count) } ?? 0
             if let bodyData = row.1, var article = try? decoder.decode(Article.self, from: bodyData) {
                 article.labels = labels
                 article.summary.labels = labels
@@ -317,9 +317,9 @@ actor OfflineStore {
                 UPDATE entries SET label_ids = ?, summary = ?, body = ?, body_bytes = ? WHERE id = ?
                 """, [
                     .data(encodedIDs),
-                    nextSummary.map(OfflineDatabase.Value.data) ?? .null,
-                    nextBody.map(OfflineDatabase.Value.data) ?? .null,
-                    nextBodyBytes.map(OfflineDatabase.Value.int) ?? .null,
+                    nextSummary.map(OfflineDatabase.Value.data) ?? .int(nil),
+                    nextBody.map(OfflineDatabase.Value.data) ?? .int(nil),
+                    .int(nextBodyBytes),
                     .text(entryID),
                 ])
             return true
@@ -689,6 +689,22 @@ actor OfflineStore {
         }
     }
 
+    func readStates(for ids: [String]) throws -> [String: Bool] {
+        guard !ids.isEmpty else { return [:] }
+        let database = try self.database
+        let source = try entrySource()
+        var states: [String: Bool] = [:]
+        let values = ids.map(OfflineDatabase.Value.text)
+        try forEachChunk(values) { chunk in
+            let rows = try database.query("""
+                SELECT id, \(source.read) FROM \(source.table)
+                WHERE id IN (\(Self.placeholders(chunk.count)))
+                """, chunk) { ($0.text(0), $0.int(1) != 0) }
+            for (id, read) in rows { states[id] = read }
+        }
+        return states
+    }
+
     func activeFeedIDs() throws -> Set<String> {
         let saved = try navigation()
         let feeds = (saved?.folders.flatMap(\.feeds) ?? []) + (saved?.uncategorized ?? [])
@@ -752,7 +768,19 @@ actor OfflineStore {
         var article = try decoder.decode(Article.self, from: body)
         guard let labelIDs else { return article }
         let ids = Set(try decoder.decode([Int].self, from: labelIDs))
-        article.labels = ids.isEmpty ? [] : try labels().filter { ids.contains($0.id) }.map { Article.Label(title: $0.title, id: $0.id) }
+        if ids.isEmpty {
+            article.labels = []
+        } else {
+            let catalog = try labels().filter { ids.contains($0.id) }
+            var resolved = catalog.map { Article.Label(title: $0.title, id: $0.id) }
+            let resolvedIDs = Set(catalog.map(\.id))
+            for cached in article.labels {
+                if let id = cached.id, ids.contains(id), !resolvedIDs.contains(id) {
+                    resolved.append(cached)
+                }
+            }
+            article.labels = resolved
+        }
         article.summary.labels = article.labels
         return article
     }
@@ -1063,10 +1091,13 @@ actor OfflineStore {
     }
 
     func readingPosition(_ entry: Entry, article: Entry) throws -> Double {
-        var positions = try readingPositions()
+        let before = try readingPositions()
+        var positions = before
         let value = positions.open(entry, article: article)
         readingBases[entry.id] = positions.base(for: entry.id)
-        try set("reading", positions)
+        if positions != before {
+            try set("reading", positions)
+        }
         return value
     }
 

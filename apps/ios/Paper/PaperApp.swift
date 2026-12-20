@@ -533,43 +533,45 @@ final class LibraryModel {
             let id = UUID()
             let api = self.api
             refreshID = id
-            let briefingsTask: Task<Int?, Error>? = offline.canRequestServer ? Task {
-                try await api.unreadBriefingsCount()
-            } : nil
-            defer { briefingsTask?.cancel() }
-            do {
-                let navigation = try await offline.refreshNavigation(api: api)
-                try Task.checkCancellation()
-                guard refreshID == id else { return }
-                if let navigation, onlineNavigation != navigation {
-                    onlineNavigation = navigation
-                    onlineNavigationRevision += 1
-                }
-                navigationError = nil
-            } catch PaperError.expiredSignIn {
-                if !Task.isCancelled, self.api.token == api.token { onExpired() }
-                return
-            } catch PaperError.unreachable {
-                offline.disconnected()
-                if navigation == nil, refreshID == id { navigationError = PaperError.unreachable.localizedDescription }
-            } catch is CancellationError {
-                return
-            } catch {
-                if refreshID == id { navigationError = error.localizedDescription }
-            }
-            guard !Task.isCancelled, refreshID == id else { return }
-            if let briefingsTask {
-                do {
-                    if let count = try await briefingsTask.value, refreshID == id {
-                        setUnreadBriefings(count)
+            await withTaskGroup(of: Void.self) { group in
+                if offline.canRequestServer {
+                    group.addTask { @MainActor in
+                        do {
+                            let count = try await api.unreadBriefingsCount()
+                            try Task.checkCancellation()
+                            if self.refreshID == id { self.setUnreadBriefings(count) }
+                        } catch PaperError.expiredSignIn {
+                            if !Task.isCancelled, self.api.token == api.token { onExpired() }
+                        } catch {}
                     }
-                } catch PaperError.expiredSignIn {
-                    if !Task.isCancelled, self.api.token == api.token { onExpired() }
-                    return
-                } catch {}
+                }
+                group.addTask { @MainActor in
+                    do {
+                        let navigation = try await self.offline.refreshNavigation(api: api)
+                        try Task.checkCancellation()
+                        guard self.refreshID == id else { return }
+                        if let navigation, self.onlineNavigation != navigation {
+                            self.onlineNavigation = navigation
+                            self.onlineNavigationRevision += 1
+                        }
+                        self.navigationError = nil
+                    } catch PaperError.expiredSignIn {
+                        if !Task.isCancelled, self.api.token == api.token { onExpired() }
+                        return
+                    } catch PaperError.unreachable {
+                        self.offline.disconnected()
+                        if self.navigation == nil, self.refreshID == id {
+                            self.navigationError = PaperError.unreachable.localizedDescription
+                        }
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        if self.refreshID == id { self.navigationError = error.localizedDescription }
+                    }
+                    guard !Task.isCancelled, self.refreshID == id else { return }
+                    await self.offline.refresh(api: api, expedite: true, onExpired: onExpired)
+                }
             }
-            guard !Task.isCancelled, refreshID == id else { return }
-            await offline.refresh(api: api, expedite: true, onExpired: onExpired)
         }
     }
 }

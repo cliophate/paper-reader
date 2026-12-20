@@ -32,7 +32,7 @@ struct ReadingReceipt: Decodable {
     let updatedAt: String?
 }
 
-struct ReadingPositions: Codable {
+struct ReadingPositions: Codable, Equatable {
     private var recent: [String: ReadingPosition] = [:]
     private(set) var pending: [String: ReadingEdit] = [:]
     // Timestamps can tie during rapid navigation. Preserve edit order across launches.

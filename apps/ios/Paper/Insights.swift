@@ -24,6 +24,8 @@ actor Insights {
     private var transport: (any DiagnosticsTransport)?
     private var worker: Task<Void, Never>?
     private var wakeup: Task<Void, Never>?
+    private var pendingSave: Task<Void, Never>?
+    private var dirty = false
     private let interval: TimeInterval = 4 * 60 * 60
     private var stateFile: URL { directory.appendingPathComponent("usage.plist") }
 
@@ -61,6 +63,9 @@ actor Insights {
         worker = nil
         wakeup?.cancel()
         wakeup = nil
+        pendingSave?.cancel()
+        pendingSave = nil
+        dirty = false
     }
 
     func connect(_ server: (any DiagnosticsTransport)?) {
@@ -89,8 +94,23 @@ actor Insights {
             state.days[oldest] = nil
             state.pending.remove(oldest)
         }
-        save()
+        scheduleSave()
         schedule()
+    }
+
+    private func scheduleSave() {
+        dirty = true
+        guard pendingSave == nil else { return }
+        pendingSave = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            await self?.commitPendingSave()
+        }
+    }
+
+    private func commitPendingSave() {
+        pendingSave = nil
+        guard dirty else { return }
+        save()
     }
 
     func receive(_ data: Data, kind: MetricKind, at date: Date = .now) {
@@ -100,6 +120,9 @@ actor Insights {
     }
 
     private func save() {
+        pendingSave?.cancel()
+        pendingSave = nil
+        dirty = false
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let encoder = PropertyListEncoder()
@@ -136,6 +159,7 @@ actor Insights {
 
     // The scene's short background task waits for any in-flight snapshot before sending newer changes.
     func flush() async {
+        if dirty { save() }
         await worker?.value
         guard !Task.isCancelled else { return }
         schedule(background: true)

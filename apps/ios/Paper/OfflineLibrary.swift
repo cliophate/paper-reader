@@ -242,6 +242,11 @@ final class OfflineLibrary {
         return (try? await store.entryChanges(entries)) ?? []
     }
 
+    func readStates(for ids: [String]) async -> [String: Bool] {
+        guard supported == true, !ids.isEmpty else { return [:] }
+        return (try? await store.readStates(for: ids)) ?? [:]
+    }
+
     func article(_ id: String) async throws -> Article? { try await store.article(id) }
 
     func highlightFeedTitles(for ids: [String], navigation: NavigationSnapshot?) async -> [String: String] {
@@ -396,7 +401,7 @@ final class OfflineLibrary {
             NetworkPathWatcher(label: "Paper offline connectivity") { [weak self] available in
                 Task { @MainActor in
                     guard let self, self.networkWorker == worker else { return }
-                    let restored = available && !self.pathAvailable
+                    let restored = available && (!self.pathAvailable || !self.isOnline)
                     self.pathAvailable = available
                     if !available {
                         self.disconnected()

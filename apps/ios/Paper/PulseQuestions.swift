@@ -204,9 +204,6 @@ struct PulseQuestions: View {
 
     private func replyView(_ reply: Reply) -> some View {
         let showingSources = expandedSources.contains(reply.id)
-        let citedSources = reply.answer.entryIds.compactMap { id in
-            collection.sources.first { $0.id == id }
-        }
         return VStack(alignment: .leading, spacing: 8) {
             Text(reply.isMore ? "More on \"\(reply.question)\"" : reply.question)
                 .font(.inter(14, .semibold, relativeTo: .subheadline))
@@ -241,6 +238,9 @@ struct PulseQuestions: View {
             }
 
             if showingSources {
+                let citedSources = reply.answer.entryIds.compactMap { id in
+                    collection.sources.first { $0.id == id }
+                }
                 if citedSources.isEmpty {
                     Text("No articles were cited.")
                         .font(.inter(12, relativeTo: .caption))

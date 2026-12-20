@@ -293,8 +293,9 @@ struct PulseDetail: View {
                     .foregroundStyle(theme.muted)
                     .padding(.vertical, 12)
             } else {
+                let lastID = sources.last?.id
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
+                    ForEach(sources) { source in
                         PulseSourceRow(
                             source: source,
                             online: online,
@@ -312,7 +313,7 @@ struct PulseDetail: View {
                             },
                             onOpenOriginal: { url in browserLink = BrowserLink(url: url) }
                         )
-                        if index < sources.count - 1 {
+                        if source.id != lastID {
                             theme.line.frame(height: 1)
                         }
                     }

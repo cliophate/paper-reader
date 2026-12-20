@@ -186,8 +186,8 @@ struct LibraryScreen: View {
         let sync = lists.task(id: scenePhase) {
             if scenePhase == .active { await refresh() }
         }
-        .task(id: scenePhase) {
-            if scenePhase == .active { await model.offline.syncWhileActive(api: model.api, onExpired: onExpired) }
+        .task(id: scenePhase != .background) {
+            if scenePhase != .background { await model.offline.syncWhileActive(api: model.api, onExpired: onExpired) }
         }
         .task(id: scenePhase) {
             if scenePhase == .active {
@@ -196,8 +196,8 @@ struct LibraryScreen: View {
                 await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired)
             }
         }
-        .task(id: scenePhase) {
-            if scenePhase == .active {
+        .task(id: scenePhase != .background) {
+            if scenePhase != .background {
                 await model.highlights.syncWhileActive(api: model.api, onExpired: onExpired)
             }
         }

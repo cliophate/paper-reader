@@ -35,7 +35,8 @@ final class PulseLibraryModel {
         }
     }
     private(set) var partitioned = PulseRules.partition([])
-    private(set) var loading = false
+    private var activeRefreshes = 0
+    var loading: Bool { activeRefreshes > 0 }
     private(set) var showingCached = false
     private(set) var issue: String?
     var actionIssue: String?
@@ -84,8 +85,8 @@ final class PulseLibraryModel {
     func refresh(model: LibraryModel, onExpired: @MainActor () -> Void) async {
         let current = UUID()
         requestID = current
-        loading = true
-        defer { if requestID == current { loading = false } }
+        activeRefreshes += 1
+        defer { activeRefreshes = max(0, activeRefreshes - 1) }
 
         if payload == nil {
             let cached: PulsePayload? = await model.offline.libraryFeature("pulse-library")
@@ -105,14 +106,19 @@ final class PulseLibraryModel {
             let services = await servicesRequest
             try Task.checkCancellation()
             guard requestID == current else { return }
-            payload = loaded
+            let sourceIDs = Array(Set(loaded.collections.flatMap { $0.sources.map(\.id) }))
+            let offlineStates = await model.offline.readStates(for: sourceIDs)
+            try Task.checkCancellation()
+            guard requestID == current else { return }
+            let projected = loaded.applyingReadStates(offlineStates) ?? loaded
+            payload = projected
             showingCached = false
             issue = nil
             if let services {
                 discussionConfigured = services.discussionConfigured == true
             }
             model.offline.reachedServer()
-            await model.offline.savePulse(loaded)
+            await model.offline.savePulse(projected)
         } catch PaperError.expiredSignIn {
             if !Task.isCancelled { onExpired() }
         } catch is CancellationError {
@@ -127,6 +133,15 @@ final class PulseLibraryModel {
                 issue = "Couldn't refresh Pulse. Showing saved collections."
             }
         }
+    }
+
+    func syncOfflineReadState(_ offline: OfflineLibrary) async {
+        guard let current = payload else { return }
+        let ids = Array(Set(current.collections.flatMap { $0.sources.map(\.id) }))
+        let states = await offline.readStates(for: ids)
+        guard !Task.isCancelled, let latest = payload, let updated = latest.applyingReadStates(states) else { return }
+        payload = updated
+        await offline.savePulse(updated)
     }
 
     func beginVisit(collectionID: String?, model: LibraryModel, onExpired: @MainActor () -> Void) async {
@@ -388,6 +403,10 @@ struct PulseLibrary: View {
         partitioned.pinned(in: library.section)
     }
 
+    private var hasVisibleUnread: Bool {
+        (pinned + visibleSlice.visible).contains { $0.unreadCount > 0 }
+    }
+
     private var visibleUnreadSummary: (ids: [String], collectionCount: Int) {
         let displayed = pinned + visibleSlice.visible
         let unreadCollections = displayed.filter { $0.unreadCount > 0 }
@@ -433,7 +452,7 @@ struct PulseLibrary: View {
                     confirmingMarkAll = true
                 }
                 .frame(width: 44, height: 44)
-                .disabled(!online || library.markingRead || visibleUnreadSummary.ids.isEmpty)
+                .disabled(!online || library.markingRead || !hasVisibleUnread)
                 .accessibilityIdentifier("pulse-mark-visible-read")
 
                 Spacer(minLength: 0)
@@ -451,8 +470,12 @@ struct PulseLibrary: View {
         .background(theme.panel.ignoresSafeArea())
         .navigationTitle(titleVisible ? "" : "Pulse")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog(markAllConfirmationTitle, isPresented: $confirmingMarkAll, titleVisibility: .visible) {
-            let ids = visibleUnreadSummary.ids
+        .confirmationDialog(
+            confirmingMarkAll ? markAllConfirmationTitle : "",
+            isPresented: $confirmingMarkAll,
+            titleVisibility: .visible
+        ) {
+            let ids = confirmingMarkAll ? visibleUnreadSummary.ids : []
             Button("Mark as read") {
                 Task {
                     await library.markRead(ids: ids, model: model, onExpired: onExpired, onUpdate: onUpdate)
@@ -487,6 +510,9 @@ struct PulseLibrary: View {
             guard scenePhase == .active else { return }
             await library.refresh(model: model, onExpired: onExpired)
             library.applyPendingLink(open: open, onMissing: onMissingLinkedCollection)
+        }
+        .task(id: model.offline.version) {
+            await library.syncOfflineReadState(model.offline)
         }
         .onChange(of: library.pendingLink) {
             if library.payload != nil {

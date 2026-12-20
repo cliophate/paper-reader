@@ -499,8 +499,12 @@ struct ArticleReader: View {
         defer { if extraction == request { extraction = nil } }
         guard let source = article, source.summary.id == request.id, !Task.isCancelled else { return }
         do {
-            let full = try await Diagnostics.fullFetch { try await api.fullArticle(source, refresh: request.refresh) }
+            var full = try await Diagnostics.fullFetch { try await api.fullArticle(source, refresh: request.refresh) }
             guard !Task.isCancelled, extraction == request, stories.selection == request.id else { return }
+            if let current = article, current.summary.id == request.id {
+                full.labels = current.labels
+                full.summary.labels = current.summary.labels
+            }
             buffer.replace(full)
             article = full
             showingFeed = false

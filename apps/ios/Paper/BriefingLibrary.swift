@@ -242,7 +242,8 @@ struct BriefingLibrary: View {
                 generationIssue = nil
                 failures = 0
                 delay = 2
-                if latest.status == .completed, previous?.status == .running || previous?.jobId != latest.jobId {
+                if latest.status == .completed,
+                   previous?.status == .running || (previous != nil && previous?.jobId != latest.jobId) {
                     await library.refresh(model: model, onExpired: onExpired)
                 }
                 guard latest.status == .running else { return }

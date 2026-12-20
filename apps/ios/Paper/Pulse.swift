@@ -20,7 +20,8 @@ struct PulseSource: Codable, Identifiable, Equatable, Sendable {
     let addedAt: String
 
     var date: Date? {
-        paperLibraryDate(publishedAt) ?? (timestamp > 0 ? Date(timeIntervalSince1970: Double(timestamp) / 1000) : nil)
+        if timestamp > 0 { return Date(timeIntervalSince1970: Double(timestamp) / 1000) }
+        return paperLibraryDate(publishedAt)
     }
 
     var originalURL: URL? {
@@ -258,6 +259,32 @@ struct PulsePayload: Codable, Equatable, Sendable {
         guard !ids.isEmpty else { return self }
         var copy = self
         copy.collections = collections.map { $0.markingRead(ids) }
+        return copy
+    }
+
+    func applyingReadStates(_ states: [String: Bool]) -> PulsePayload? {
+        guard !states.isEmpty else { return nil }
+        var changed = false
+        let updated = collections.map { collection -> PulseCollection in
+            var copy = collection
+            var collectionChanged = false
+            for index in copy.sources.indices {
+                let id = copy.sources[index].id
+                if let read = states[id], copy.sources[index].read != read {
+                    copy.sources[index].read = read
+                    if read { copy.sources[index].isNew = false }
+                    collectionChanged = true
+                }
+            }
+            guard collectionChanged else { return collection }
+            changed = true
+            copy.unreadCount = copy.sources.count(where: { !$0.read })
+            copy.newCount = copy.sources.count(where: \.isNew)
+            return copy
+        }
+        guard changed else { return nil }
+        var copy = self
+        copy.collections = updated
         return copy
     }
 }
