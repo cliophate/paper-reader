@@ -171,6 +171,7 @@ struct ReaderWebView: UIViewRepresentable {
         } else {
             if footerChanged { coordinator.updateFooter(in: view) }
             if styleChanged { coordinator.updateStyle(in: view) }
+            coordinator.updateLabels(in: view)
             if !coordinator.updateBody(in: view), highlightsChanged { coordinator.paintHighlights(in: view) }
         }
         if selected { coordinator.nextID = next?.id }
@@ -291,6 +292,7 @@ struct ReaderWebView: UIViewRepresentable {
         private var renderedStyle: ReaderTemplate.Style?
         private var renderedNext: String?
         private var renderedLabel = "Up next"
+        private var renderedLabels: [String] = []
         var requestedArticle: Article?
         var pendingPassage: PassageAnchor?
         private var renderedArticle: Article?
@@ -400,6 +402,7 @@ struct ReaderWebView: UIViewRepresentable {
             renderedStyle = style
             renderedNext = next
             renderedLabel = nextLabel
+            renderedLabels = requestedArticle?.labels.map(\.title) ?? []
             self.next = next
             renderedArticle = requestedArticle
             let url = URL(string: "\(ReaderTemplate.origin)/\(UUID().uuidString)")!
@@ -442,6 +445,7 @@ struct ReaderWebView: UIViewRepresentable {
             finished = true
             visit?.begin()
             updateStyle(in: view)
+            updateLabels(in: view)
             if requestedArticle != nil, !updateBody(in: view) { paintHighlights(in: view) }
             updateFooter(in: view)
             if pendingPassage == nil { uncover() }
@@ -487,6 +491,32 @@ struct ReaderWebView: UIViewRepresentable {
                 self.paintHighlights(in: view)
             }
             return true
+        }
+
+        func updateLabels(in view: WKWebView) {
+            let titles = requestedArticle?.labels.map(\.title) ?? []
+            guard finished, let url = documentURL, renderedLabels != titles else { return }
+            renderedLabels = titles
+            view.callAsyncJavaScript(
+                """
+                if (location.href === page) {
+                    const list = document.querySelector("main > header > ul.labels");
+                    if (list) {
+                        const anchor = list.querySelector("li:has(button)");
+                        for (const item of Array.from(list.children)) {
+                            if (item !== anchor) item.remove();
+                        }
+                        for (const title of titles) {
+                            const li = document.createElement("li");
+                            li.textContent = title;
+                            list.insertBefore(li, anchor);
+                        }
+                    }
+                }
+                """,
+                arguments: ["page": url.absoluteString, "titles": titles],
+                in: nil, in: Self.world, completionHandler: nil
+            )
         }
 
         func updateFooter(in view: WKWebView) {

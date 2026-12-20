@@ -533,14 +533,7 @@ private struct LibrarySidebar: View {
     @State private var collapsedFolderIDs: Set<String> = []
     @State private var labelEditor: LabelEdit?
     @State private var pendingDelete: SyncLabel?
-    @State private var labelTitle = ""
-    @State private var labelError: String?
-    @State private var labelBusy = false
-
-    private enum LabelEdit: Identifiable {
-        case create, rename(SyncLabel)
-        var id: String { switch self { case .create: "create"; case let .rename(label): "rename-\(label.id)" } }
-    }
+    @State private var deleteError: String?
 
     let model: LibraryModel
     let stories: StoryListModel
@@ -599,19 +592,22 @@ private struct LibrarySidebar: View {
                                     }
                                     .contextMenu {
                                         if model.offline.isOnline {
-                                            Button("Rename label…") {
-                                                labelTitle = label.title; labelEditor = .rename(label)
+                                            Button("Rename label…", systemImage: "pencil") {
+                                                labelEditor = .rename(label)
                                             }
-                                            Button("Delete label…", role: .destructive) { pendingDelete = label }
+                                            Button("Delete label…", systemImage: "trash", role: .destructive) {
+                                                pendingDelete = label
+                                            }
                                         }
                                     }
                                 }
                             } header: {
                                 HStack {
-                                    Text("Labels")
+                                    sectionTitle("Labels")
                                     Spacer()
                                     Button { labelEditor = .create } label: { Image(systemName: "plus") }
                                         .buttonStyle(.plain)
+                                        .foregroundStyle(theme.muted)
                                         .accessibilityLabel("Create label")
                                         .disabled(!model.offline.isOnline)
                                 }
@@ -639,24 +635,24 @@ private struct LibrarySidebar: View {
             }
             .background(theme.panel.ignoresSafeArea())
             .sheet(item: $labelEditor) { edit in
-                NavigationStack {
-                    Form {
-                        TextField("Label name", text: $labelTitle)
-                            .onChange(of: labelTitle) { _, value in if value.count > 120 { labelTitle = String(value.prefix(120)) } }
-                        if let labelError { Text(labelError).foregroundStyle(.red) }
-                    }
-                    .navigationTitle(editTitle(edit))
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { labelEditor = nil } }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Save") { Task { await saveLabel(edit) } }
-                                .disabled(labelBusy || labelTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
+                LabelEditorSheet(edit: edit, api: model.api, onSaved: refresh, onExpired: onExpired)
+            }
+            .confirmationDialog(
+                deleteMessage,
+                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                titleVisibility: .visible,
+                presenting: pendingDelete
+            ) { label in
+                Button("Delete label", role: .destructive) {
+                    Task { await deleteLabel(label) }
                 }
             }
-            .confirmationDialog(deleteMessage, isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
-                Button("Delete label", role: .destructive) { Task { await deleteLabel() } }
+            .alert("Could not delete label", isPresented: Binding(
+                get: { deleteError != nil }, set: { if !$0 { deleteError = nil } }
+            )) {
+                Button("OK") { deleteError = nil }
+            } message: {
+                Text(deleteError ?? "")
             }
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: collapsedFolders, initial: true) { _, raw in
@@ -674,34 +670,13 @@ private struct LibrarySidebar: View {
 
     private var deleteMessage: String { pendingDelete.map { "Delete \"\($0.title)\" from all articles?" } ?? "Delete label?" }
 
-    private func editTitle(_ edit: LabelEdit) -> String {
-        if case .create = edit { return "New label" }
-        return "Rename label"
-    }
-
-    private func saveLabel(_ edit: LabelEdit) async {
-        let title = labelTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
-        labelBusy = true; labelError = nil
-        do {
-            if case let .rename(label) = edit { _ = try await model.api.renameLabel(id: label.id, title: title) }
-            else { _ = try await model.api.createLabel(title: title) }
-            labelEditor = nil
-            await refresh()
-        } catch PaperError.expiredSignIn { onExpired() }
-        catch { labelError = error.localizedDescription }
-        labelBusy = false
-    }
-
-    private func deleteLabel() async {
-        guard let label = pendingDelete else { return }
+    private func deleteLabel(_ label: SyncLabel) async {
         do {
             try await model.api.deleteLabel(id: label.id)
             if destination == .stream(.label(label.id)) { destination = .stream(.all) }
-            pendingDelete = nil
             await refresh()
         } catch PaperError.expiredSignIn { onExpired() }
-        catch { labelError = error.localizedDescription }
+        catch { deleteError = error.localizedDescription }
     }
 
     private func loadStars(_ request: StarRequest?) async {

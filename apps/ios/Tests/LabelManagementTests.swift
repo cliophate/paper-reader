@@ -2,10 +2,14 @@ import XCTest
 @testable import Paper
 
 final class LabelManagementTests: XCTestCase {
-    func testEntryIDsAreEncodedAsOnePathSegment() {
+    func testEntryIDsAreEncodedAsOnePathSegment() throws {
         XCTAssertEqual(LabelManagement.entryPathSegment("a/b:c d?e#f"), "a%2Fb%3Ac%20d%3Fe%23f")
         XCTAssertEqual(LabelManagement.entryPathSegment("plain-id"), "plain-id")
         XCTAssertEqual(LabelManagement.entryPathSegment("x%2Fy"), "x%252Fy")
+        let server = try PaperServer("https://paper.example.org")
+        let encoded = LabelManagement.entryPathSegment("tag:google.com,2005:reader/item/0001")
+        let url = try server.endpoint("/api/entries/\(encoded)/labels")
+        XCTAssertEqual(url.absoluteString, "https://paper.example.org/api/entries/tag%3Agoogle.com%2C2005%3Areader%2Fitem%2F0001/labels")
     }
 
     func testSyncLabelAndWrappedLabelsDecode() throws {

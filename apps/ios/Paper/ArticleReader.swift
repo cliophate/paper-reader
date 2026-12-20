@@ -345,6 +345,7 @@ struct ArticleReader: View {
                 editor = nil
                 export = nil
                 discussion = nil
+                showingLabels = false
                 kirbyRequest = nil
                 kirbyStatus = nil
                 kirbyURL = nil
@@ -526,12 +527,15 @@ struct ArticleReader: View {
         .accessibilityIdentifier("reader-more")
     }
 
-    private func updateArticleLabels(_ labels: [Article.Label]) {
-        guard let current = article else { return }
+    private func updateArticleLabels(_ targetEntryId: String, _ labels: [Article.Label]) {
+        guard let current = article, current.summary.id == targetEntryId else { return }
         let updated = LabelManagement.applying(labels, to: current)
         article = updated
         buffer.replace(updated)
-        Task { await offline.recordOpened(updated); await onUpdate() }
+        Task {
+            await offline.updateLabels(labels, for: targetEntryId)
+            await onUpdate()
+        }
     }
 
     private var exportHighlightsButton: some View {

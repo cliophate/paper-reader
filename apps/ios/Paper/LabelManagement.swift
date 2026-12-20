@@ -2,15 +2,20 @@ import Foundation
 import SwiftUI
 
 enum LabelManagement {
+    private static let unreserved = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
+
     static func entryPathSegment(_ id: String) -> String {
-        var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "/?#%")
-        return id.addingPercentEncoding(withAllowedCharacters: allowed) ?? id
+        id.addingPercentEncoding(withAllowedCharacters: unreserved) ?? id
     }
 
     static func available(_ labels: [SyncLabel], assigned: [Article.Label]) -> [SyncLabel] {
         let ids = Set(assigned.compactMap(\.id))
-        return labels.filter { !ids.contains($0.id) }
+        let unindexedTitles = Set(assigned.filter { $0.id == nil }.map { $0.title.lowercased() })
+        return labels.filter { label in
+            !ids.contains(label.id) && !unindexedTitles.contains(label.title.lowercased())
+        }
     }
 
     static func applying(_ labels: [Article.Label], to article: Article) -> Article {
@@ -18,6 +23,32 @@ enum LabelManagement {
         result.labels = labels
         result.summary.labels = labels
         return result
+    }
+}
+
+enum LabelEdit: Identifiable {
+    case create
+    case rename(SyncLabel)
+
+    var id: String {
+        switch self {
+        case .create: "create"
+        case let .rename(label): "rename-\(label.id)"
+        }
+    }
+
+    var navigationTitle: String {
+        switch self {
+        case .create: "New label"
+        case .rename: "Rename label"
+        }
+    }
+
+    var initialTitle: String {
+        switch self {
+        case .create: ""
+        case let .rename(label): label.title
+        }
     }
 }
 
@@ -65,59 +96,166 @@ extension PaperAPI {
     }
 }
 
+struct LabelEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.paperTheme) private var theme
+    @State private var title: String
+    @State private var error: String?
+    @State private var busy = false
+
+    let edit: LabelEdit
+    let api: PaperAPI
+    let onSaved: @MainActor () async -> Void
+    let onExpired: @MainActor () -> Void
+
+    init(edit: LabelEdit, api: PaperAPI, onSaved: @escaping @MainActor () async -> Void,
+         onExpired: @escaping @MainActor () -> Void) {
+        self.edit = edit
+        self.api = api
+        self.onSaved = onSaved
+        self.onExpired = onExpired
+        _title = State(initialValue: edit.initialTitle)
+    }
+
+    private var trimmed: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Label name", text: $title)
+                    .onChange(of: title) { _, value in
+                        if value.count > 120 { title = String(value.prefix(120)) }
+                    }
+                    .disabled(busy)
+                if let error {
+                    Text(error).foregroundStyle(theme.signal)
+                }
+            }
+            .navigationTitle(edit.navigationTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }
+                        .disabled(busy || trimmed.isEmpty)
+                }
+            }
+            .interactiveDismissDisabled(busy)
+        }
+    }
+
+    private func save() {
+        let value = trimmed
+        guard !busy, !value.isEmpty else { return }
+        busy = true
+        error = nil
+        Task {
+            do {
+                switch edit {
+                case .create: _ = try await api.createLabel(title: value)
+                case let .rename(label): _ = try await api.renameLabel(id: label.id, title: value)
+                }
+                await onSaved()
+                dismiss()
+            } catch PaperError.expiredSignIn {
+                busy = false
+                dismiss()
+                onExpired()
+            } catch {
+                self.error = error.localizedDescription
+                busy = false
+            }
+        }
+    }
+}
+
 struct ArticleLabelsSheet: View {
     let entryId: String
     let assigned: [Article.Label]
     let availableLabels: [SyncLabel]
     let api: PaperAPI
-    let onChanged: @MainActor ([Article.Label]) -> Void
+    let onChanged: @MainActor (String, [Article.Label]) -> Void
     let onExpired: @MainActor () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.paperTheme) private var theme
     @State private var title = ""
     @State private var error: String?
     @State private var busy = false
+
+    private var available: [SyncLabel] { LabelManagement.available(availableLabels, assigned: assigned) }
+    private var trimmed: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
             List {
                 if !assigned.isEmpty {
                     Section("On this article") {
-                        ForEach(assigned, id: \.id) { label in
+                        ForEach(Array(assigned.enumerated()), id: \.offset) { _, label in
                             HStack {
                                 Label(label.title, systemImage: "tag")
                                 Spacer()
-                                Button("Remove", role: .destructive) { change { try await api.detachLabel(entryId: entryId, labelId: label.id ?? 0) } }
-                                    .disabled(busy || label.id == nil)
+                                if let id = label.id {
+                                    Button("Remove", role: .destructive) {
+                                        change { try await api.detachLabel(entryId: entryId, labelId: id) }
+                                    }
+                                    .disabled(busy)
+                                }
                             }
                         }
                     }
                 }
-                Section("Available labels") {
-                    ForEach(LabelManagement.available(availableLabels, assigned: assigned)) { label in
-                        Button(label.title) { change { try await api.attachLabel(entryId: entryId, labelId: label.id) } }
+                if !available.isEmpty {
+                    Section("Available labels") {
+                        ForEach(available) { label in
+                            Button(label.title) {
+                                change { try await api.attachLabel(entryId: entryId, labelId: label.id) }
+                            }
                             .disabled(busy)
+                        }
                     }
                 }
                 Section("New label") {
-                    TextField("Label name", text: $title).onChange(of: title) { _, value in if value.count > 120 { title = String(value.prefix(120)) } }
-                    Button("Add") { let value = title.trimmingCharacters(in: .whitespacesAndNewlines); change { try await api.attachNewLabel(entryId: entryId, title: value) }; title = "" }
-                        .disabled(busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    TextField("Label name", text: $title)
+                        .onChange(of: title) { _, value in
+                            if value.count > 120 { title = String(value.prefix(120)) }
+                        }
+                        .disabled(busy)
+                    Button("Add") {
+                        let value = trimmed
+                        guard !value.isEmpty else { return }
+                        change(clearTitleOnSuccess: true) {
+                            try await api.attachNewLabel(entryId: entryId, title: value)
+                        }
+                    }
+                    .disabled(busy || trimmed.isEmpty)
                 }
-                if let error { Text(error).foregroundStyle(.red) }
+                if let error { Text(error).foregroundStyle(theme.signal) }
                 if busy { ProgressView() }
             }
             .navigationTitle("Article labels")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 
-    private func change(_ action: () async throws -> [Article.Label]) {
+    private func change(clearTitleOnSuccess: Bool = false, _ action: @escaping @MainActor () async throws -> [Article.Label]) {
         guard !busy else { return }
-        busy = true; error = nil
+        let targetEntryId = entryId
+        busy = true
+        error = nil
         Task {
-            do { onChanged(try await action()) }
-            catch PaperError.expiredSignIn { onExpired() }
-            catch { self.error = error.localizedDescription }
+            do {
+                let updated = try await action()
+                if clearTitleOnSuccess { title = "" }
+                onChanged(targetEntryId, updated)
+            } catch PaperError.expiredSignIn {
+                dismiss()
+                onExpired()
+            } catch {
+                self.error = error.localizedDescription
+            }
             busy = false
         }
     }

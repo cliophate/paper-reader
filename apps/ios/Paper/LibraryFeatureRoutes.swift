@@ -169,7 +169,8 @@ private struct LinkedArticleReader: View {
                     filter: StoryFilter(stream: .all, query: "", readFilter: .all),
                     settings: model.readingSettings, highlights: model.highlights,
                     focused: focused, toggleFocus: toggleFocus, onExpired: onExpired, onUpdate: onUpdate,
-                    initialArticle: article, passage: target.passage
+                    initialArticle: article, passage: target.passage,
+                    availableLabels: model.navigation?.labels ?? []
                 )
             } else if let issue {
                 ContentUnavailableView {
