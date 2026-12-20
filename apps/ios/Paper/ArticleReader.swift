@@ -98,6 +98,7 @@ struct ArticleReader: View {
     @State private var retry = 0
     @State private var link: BrowserLink?
     @State private var autoReadHandled: String?
+    @State private var showingLabels = false
 
     let entry: Entry
     let api: PaperAPI
@@ -113,6 +114,7 @@ struct ArticleReader: View {
     var feedFolders: [Folder] = []
     var initialArticle: Article? = nil
     var passage: PassageAnchor? = nil
+    var availableLabels: [SyncLabel] = []
 
     var nextFolder: FolderPage? = nil
     var openFolder: ((FolderPage) -> Void)? = nil
@@ -165,6 +167,10 @@ struct ArticleReader: View {
             ReportArticleSheet(target: target, api: api, onExpired: onExpired, onSaved: {
                 if target.article.summary.id == entry.id { actionStatus = "Report submitted" }
             })
+        }
+        .sheet(isPresented: $showingLabels) {
+            ArticleLabelsSheet(entryId: entry.id, assigned: article?.labels ?? [], availableLabels: availableLabels,
+                               api: api, onChanged: updateArticleLabels, onExpired: onExpired)
         }
         .task(id: offline.isOnline && scenePhase == .active) {
             guard offline.isOnline, scenePhase == .active else { services = ReaderServices(); return }
@@ -362,6 +368,7 @@ struct ArticleReader: View {
                 actionRequest = nil
                 actionStatus = nil
                 reportTarget = nil
+                showingLabels = false
                 kirbyRequest = nil
                 kirbyStatus = nil
                 kirbyURL = nil
@@ -558,6 +565,8 @@ struct ArticleReader: View {
         Menu("More", systemImage: "ellipsis") {
             safariButton
             exportHighlightsButton
+            Button("Labels…", systemImage: "tag") { showingLabels = true }
+                .disabled(!offline.isOnline || article?.summary.id != entry.id)
             if offline.isOnline, let article = displayedArticle, article.summary.id == entry.id {
                 if article.originalURL != nil {
                     let destinations = services.allSaveDestinations
@@ -635,6 +644,17 @@ struct ArticleReader: View {
             } catch {
                 if actionRequest == request { actionStatus = "Could not send to webhook. " + error.localizedDescription }
             }
+        }
+    }
+
+    private func updateArticleLabels(_ targetEntryId: String, _ labels: [Article.Label]) {
+        guard let current = article, current.summary.id == targetEntryId else { return }
+        let updated = LabelManagement.applying(labels, to: current)
+        article = updated
+        buffer.replace(updated)
+        Task {
+            await offline.updateLabels(labels, for: targetEntryId)
+            await onUpdate()
         }
     }
 

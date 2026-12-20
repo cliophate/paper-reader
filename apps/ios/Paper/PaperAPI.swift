@@ -36,7 +36,9 @@ struct PaperServer {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw PaperError.invalidServer
         }
-        parts.path = path
+        // Callers that interpolate opaque IDs pass percent-encoded path segments.
+        // Preserve those escapes so an encoded slash cannot become a separator.
+        parts.percentEncodedPath = path
         parts.queryItems = query.isEmpty ? nil : query
         parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = parts.url else { throw PaperError.invalidServer }

@@ -184,12 +184,15 @@ final class LibraryFeatureRoutes {
             )
             .id(collectionID)
         case .recent(let fallback):
+            let current = recent.stories.selected ?? fallback
             ArticleReader(
-                presentation: presentation, entry: recent.stories.selected ?? fallback,
+                presentation: presentation, entry: current,
                 api: model.api, offline: model.offline, stories: recent.stories,
                 filter: StoryFilter(stream: .all, query: "", readFilter: .all),
                 settings: model.readingSettings, highlights: model.highlights,
-                focused: focused, toggleFocus: toggleFocus, onExpired: onExpired, onUpdate: onUpdate
+                focused: focused, toggleFocus: toggleFocus, onExpired: onExpired, onUpdate: onUpdate,
+                feedFolders: model.navigation?.folders(for: current.feedId) ?? [],
+                availableLabels: model.navigation?.labels ?? []
             )
             .onChange(of: recent.stories.selection) { _, id in
                 if id != nil, let current = recent.stories.selected, case .recent = self.reader {
@@ -308,7 +311,8 @@ private struct LinkedArticleReader: View {
                     settings: model.readingSettings, highlights: model.highlights,
                     focused: focused, toggleFocus: toggleFocus, onExpired: onExpired, onUpdate: onUpdate,
                     feedFolders: model.navigation?.folders(for: (stories.selected ?? article.summary).feedId) ?? [],
-                    initialArticle: article, passage: target.passage
+                    initialArticle: article, passage: target.passage,
+                    availableLabels: model.navigation?.labels ?? []
                 )
             } else if let issue {
                 ContentUnavailableView {

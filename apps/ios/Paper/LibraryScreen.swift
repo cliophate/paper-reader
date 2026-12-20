@@ -374,6 +374,7 @@ struct LibraryScreen: View {
                     focused: columnVisibility == .detailOnly, toggleFocus: toggleFocus,
                     onExpired: onExpired, onUpdate: refresh,
                     feedFolders: model.navigation?.folders(for: entry.feedId) ?? [],
+                    availableLabels: model.navigation?.labels ?? [],
                     nextFolder: nextFolder?.request == request ? nextFolder : nil,
                     openFolder: { page in
                         guard stories.selection == page.request.current, stories.isCurrent(page.request.filter),
@@ -533,6 +534,9 @@ private struct LibrarySidebar: View {
     // Collapsed folders survive hiding the sidebar and relaunching the app.
     @AppStorage("collapsedFolders") private var collapsedFolders = ""
     @State private var collapsedFolderIDs: Set<String> = []
+    @State private var labelEditor: LabelEdit?
+    @State private var pendingDelete: SyncLabel?
+    @State private var deleteError: String?
 
     let model: LibraryModel
     let stories: StoryListModel
@@ -584,15 +588,33 @@ private struct LibrarySidebar: View {
                     if let navigation {
                         savedViews(navigation)
                         sources(navigation)
-                        if let labels = navigation.labels, !labels.isEmpty {
+                        if let labels = navigation.labels, model.offline.isOnline || !labels.isEmpty {
                             Section(isExpanded: $state.labelsExpanded) {
                                 ForEach(labels) { label in
                                     sidebarLink(label.title, to: .label(label.id), count: labelCount(label)) {
                                         Image(systemName: "tag")
                                     }
+                                    .contextMenu {
+                                        if model.offline.isOnline {
+                                            Button("Rename label…", systemImage: "pencil") {
+                                                labelEditor = .rename(label)
+                                            }
+                                            Button("Delete label…", systemImage: "trash", role: .destructive) {
+                                                pendingDelete = label
+                                            }
+                                        }
+                                    }
                                 }
                             } header: {
-                                sectionTitle("Labels")
+                                HStack {
+                                    sectionTitle("Labels")
+                                    Spacer()
+                                    Button { labelEditor = .create } label: { Image(systemName: "plus") }
+                                        .buttonStyle(.plain)
+                                        .foregroundStyle(theme.muted)
+                                        .accessibilityLabel("Create label")
+                                        .disabled(!model.offline.isOnline)
+                                }
                             }
                         }
                     } else if model.navigationError == nil {
@@ -616,6 +638,26 @@ private struct LibrarySidebar: View {
                 SidebarToolbar(offline: model.offline, showSettings: showSettings, refresh: refreshLibrary)
             }
             .background(theme.panel.ignoresSafeArea())
+            .sheet(item: $labelEditor) { edit in
+                LabelEditorSheet(edit: edit, api: model.api, onSaved: refresh, onExpired: onExpired)
+            }
+            .confirmationDialog(
+                deleteMessage,
+                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                titleVisibility: .visible,
+                presenting: pendingDelete
+            ) { label in
+                Button("Delete label", role: .destructive) {
+                    Task { await deleteLabel(label) }
+                }
+            }
+            .alert("Could not delete label", isPresented: Binding(
+                get: { deleteError != nil }, set: { if !$0 { deleteError = nil } }
+            )) {
+                Button("OK") { deleteError = nil }
+            } message: {
+                Text(deleteError ?? "")
+            }
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: collapsedFolders, initial: true) { _, raw in
                 let parsed = Set(raw.split(separator: "\n").map(String.init))
@@ -628,6 +670,17 @@ private struct LibrarySidebar: View {
                 await loadViewCounts(viewRequest)
             }
         }
+    }
+
+    private var deleteMessage: String { pendingDelete.map { "Delete \"\($0.title)\" from all articles?" } ?? "Delete label?" }
+
+    private func deleteLabel(_ label: SyncLabel) async {
+        do {
+            try await model.api.deleteLabel(id: label.id)
+            if destination == .stream(.label(label.id)) { destination = .stream(.all) }
+            await refresh()
+        } catch PaperError.expiredSignIn { onExpired() }
+        catch { deleteError = error.localizedDescription }
     }
 
     private func loadStars(_ request: StarRequest?) async {

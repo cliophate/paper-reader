@@ -310,6 +310,15 @@ final class OfflineLibrary {
         catch { issue = error.localizedDescription }
     }
 
+    func updateLabels(_ labels: [Article.Label], for entryID: String) async {
+        guard supported == true, !paused else { return }
+        do {
+            if try await store.updateLabels(labels, for: entryID) { try await publish() }
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
     func recordOpened(_ article: Article) async {
         guard supported == true, !paused else { return }
         do {

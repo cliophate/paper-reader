@@ -292,6 +292,40 @@ actor OfflineStore {
         try set("full-text-learning", learning)
     }
 
+    func updateLabels(_ labels: [Article.Label], for entryID: String) throws -> Bool {
+        try database.transaction {
+            guard let row = try database.query(
+                "SELECT summary, body FROM entries WHERE id = ?", [.text(entryID)]
+            ) { ($0.optionalData(0), $0.optionalData(1)) }.first else { return false }
+            let ids = labels.compactMap(\.id)
+            let encodedIDs = try encoder.encode(ids)
+            var nextSummary = row.0
+            if let summaryData = row.0, var entry = try? decoder.decode(Entry.self, from: summaryData) {
+                entry.labels = labels
+                nextSummary = try encoder.encode(entry)
+            }
+            var nextBody = row.1
+            var nextBodyBytes: Int64? = row.1.map { Int64($0.count) }
+            if let bodyData = row.1, var article = try? decoder.decode(Article.self, from: bodyData) {
+                article.labels = labels
+                article.summary.labels = labels
+                let encoded = try encoder.encode(article)
+                nextBody = encoded
+                nextBodyBytes = Int64(encoded.count)
+            }
+            try database.run("""
+                UPDATE entries SET label_ids = ?, summary = ?, body = ?, body_bytes = ? WHERE id = ?
+                """, [
+                    .data(encodedIDs),
+                    nextSummary.map(OfflineDatabase.Value.data) ?? .null,
+                    nextBody.map(OfflineDatabase.Value.data) ?? .null,
+                    nextBodyBytes.map(OfflineDatabase.Value.int) ?? .null,
+                    .text(entryID),
+                ])
+            return true
+        }
+    }
+
     func cacheOpened(_ article: Article) throws -> Bool {
         // Auto-read may have moved this story into the recent read window.
         // saveArticle only updates existing rows and enforces both caps.
@@ -718,7 +752,8 @@ actor OfflineStore {
         var article = try decoder.decode(Article.self, from: body)
         guard let labelIDs else { return article }
         let ids = Set(try decoder.decode([Int].self, from: labelIDs))
-        article.labels = ids.isEmpty ? [] : try labels().filter { ids.contains($0.id) }.map { Article.Label(title: $0.title) }
+        article.labels = ids.isEmpty ? [] : try labels().filter { ids.contains($0.id) }.map { Article.Label(title: $0.title, id: $0.id) }
+        article.summary.labels = article.labels
         return article
     }
 
