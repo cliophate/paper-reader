@@ -8,7 +8,10 @@ struct ReaderServices: Decodable, Equatable, Sendable {
     var manualWebhooks: [ManualWebhookTarget]?
 
     var allSaveDestinations: [ReaderSaveDestination] {
-        (readwiseConfigured == true ? [.readwise] : []) + (saveDestinations ?? []).map { .destination($0) }
+        var items: [ReaderSaveDestination] = []
+        if readwiseConfigured == true { items.append(.readwise) }
+        for destination in saveDestinations ?? [] { items.append(.destination(destination)) }
+        return items
     }
 
     func hasManualWebhook(for feedId: String, folderIds: Set<String>) -> Bool {

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 struct SaveDestination: Decodable, Equatable, Sendable {
     let id: String
@@ -32,7 +33,30 @@ enum ReaderSaveDestination: Equatable, Identifiable, Sendable {
 enum ArticleReportIssue: String, CaseIterable, Identifiable, Encodable, Sendable {
     case content, media, metadata, social, other
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
+    var title: String {
+        switch self {
+        case .content: "Missing or broken content"
+        case .media: "Image or video problem"
+        case .metadata: "Title, author, or feed metadata"
+        case .social: "Social post rendering"
+        case .other: "Something else"
+        }
+    }
+
+    static func defaultIssue(for kind: String?) -> Self {
+        (kind == nil || kind == "article") ? .content : .social
+    }
+}
+
+struct ReportTarget: Identifiable {
+    let id = UUID()
+    let article: Article
+}
+
+extension NavigationSnapshot {
+    func folders(for feedId: String) -> [Folder] {
+        folders.filter { $0.feeds.contains { $0.id == feedId } }
+    }
 }
 
 struct ArticleReportClient: Encodable, Sendable {
@@ -99,52 +123,90 @@ extension PaperAPI {
 
 struct ReportArticleSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var issue: ArticleReportIssue = .content
+    @Environment(\.paperTheme) private var theme
+    @State private var issue: ArticleReportIssue
     @State private var note = ""
     @State private var error: String?
     @State private var busy = false
-    let article: Article
+    let target: ReportTarget
     let api: PaperAPI
     let onExpired: @MainActor () -> Void
     let onSaved: @MainActor () -> Void
-    let onSubmitting: @MainActor () -> Void
-    let onFailure: @MainActor (String) -> Void
+
+    init(target: ReportTarget, api: PaperAPI, onExpired: @escaping @MainActor () -> Void,
+         onSaved: @escaping @MainActor () -> Void) {
+        self.target = target
+        self.api = api
+        self.onExpired = onExpired
+        self.onSaved = onSaved
+        _issue = State(initialValue: ArticleReportIssue.defaultIssue(for: target.article.summary.kind))
+    }
 
     var body: some View {
-        GeometryReader { geometry in
-            NavigationStack {
-                Form {
-                    Picker("Issue", selection: $issue) {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(target.article.summary.headline)
+                        .font(.inter(15, .semibold))
+                        .foregroundStyle(theme.ink)
+                    Picker("What is wrong?", selection: $issue) {
                         ForEach(ArticleReportIssue.allCases) { issue in Text(issue.title).tag(issue) }
                     }
-                    Section("Note (optional)") {
-                        TextEditor(text: $note).frame(minHeight: 120)
-                    }
-                    if let error { Text(error).foregroundStyle(.red) }
                 }
-                .navigationTitle("Report an issue")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Submit") {
-                            busy = true
-                            error = nil
-                            onSubmitting()
-                            let client = ArticleReportClient(location: "ipad", viewport: "\(Int(geometry.size.width))x\(Int(geometry.size.height))", userAgent: "Paper for iPad", theme: colorScheme == .dark ? "dark" : "light", fullText: article.fullText)
-                            Task {
-                                do {
-                                    try await api.reportArticle(entryId: article.summary.id, issue: issue, note: note.trimmingCharacters(in: .whitespacesAndNewlines), client: client)
-                                    onSaved()
-                                    dismiss()
-                                } catch PaperError.expiredSignIn { onExpired(); busy = false }
-                                catch { self.error = error.localizedDescription; onFailure(error.localizedDescription); busy = false }
-                            }
-                        }.disabled(busy)
-                    }
+                Section("Note") {
+                    TextEditor(text: $note).frame(minHeight: 120)
                 }
-                .interactiveDismissDisabled(busy)
+                if let error { Text(error).foregroundStyle(theme.signal) }
             }
+            .navigationTitle("Report a problem")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Submit") {
+                        guard !busy else { return }
+                        busy = true
+                        error = nil
+                        let client = ArticleReportClient(
+                            location: "ipad",
+                            viewport: Self.viewportLabel(),
+                            userAgent: "Paper for iPad",
+                            theme: theme.isBlack ? "black" : theme.isDark ? "dark" : "light",
+                            fullText: target.article.fullText
+                        )
+                        let entryId = target.article.summary.id
+                        let selectedIssue = issue
+                        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task {
+                            do {
+                                try await api.reportArticle(entryId: entryId, issue: selectedIssue, note: trimmed, client: client)
+                                onSaved()
+                                dismiss()
+                            } catch PaperError.expiredSignIn {
+                                busy = false
+                                dismiss()
+                                onExpired()
+                            } catch {
+                                self.error = error.localizedDescription
+                                busy = false
+                            }
+                        }
+                    }.disabled(busy)
+                }
+            }
+            .interactiveDismissDisabled(busy)
         }
+    }
+
+    @MainActor
+    private static func viewportLabel() -> String {
+        let size = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .screen.bounds.size
+        guard let size else { return "" }
+        return "\(Int(size.width))x\(Int(size.height))"
     }
 }

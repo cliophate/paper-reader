@@ -371,7 +371,7 @@ struct LibraryScreen: View {
                     settings: model.readingSettings, highlights: model.highlights,
                     focused: columnVisibility == .detailOnly, toggleFocus: toggleFocus,
                     onExpired: onExpired, onUpdate: refresh,
-                    folderIds: Set((model.navigation?.folders ?? []).filter { $0.feeds.contains { $0.id == entry.feedId } }.map(\.id)),
+                    feedFolders: model.navigation?.folders(for: entry.feedId) ?? [],
                     nextFolder: nextFolder?.request == request ? nextFolder : nil,
                     openFolder: { page in
                         guard stories.selection == page.request.current, stories.isCurrent(page.request.filter),
