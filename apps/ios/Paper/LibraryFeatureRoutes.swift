@@ -307,6 +307,7 @@ private struct LinkedArticleReader: View {
                     filter: StoryFilter(stream: .all, query: "", readFilter: .all),
                     settings: model.readingSettings, highlights: model.highlights,
                     focused: focused, toggleFocus: toggleFocus, onExpired: onExpired, onUpdate: onUpdate,
+                    feedFolders: model.navigation?.folders(for: (stories.selected ?? article.summary).feedId) ?? [],
                     initialArticle: article, passage: target.passage
                 )
             } else if let issue {
