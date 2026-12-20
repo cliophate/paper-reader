@@ -269,6 +269,7 @@ struct BriefingReader: View {
     let model: LibraryModel
     let library: BriefingLibraryModel
     let openArticle: (PaperArticleLink) -> Void
+    let openPulse: (PaperPulseLink) -> Void
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
 
@@ -365,6 +366,8 @@ struct BriefingReader: View {
     private func openLink(_ url: URL) {
         if let article = PaperArticleLink(url, server: model.api.server) {
             openArticle(article)
+        } else if let pulse = PaperPulseLink(url, server: model.api.server) {
+            openPulse(pulse)
         } else {
             link = BrowserLink(url: url)
         }

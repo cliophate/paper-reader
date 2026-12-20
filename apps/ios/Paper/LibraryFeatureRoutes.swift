@@ -3,6 +3,7 @@ import SwiftUI
 enum Destination: Hashable {
     case stream(Stream)
     case briefings
+    case pulse
     case highlights
 }
 
@@ -14,16 +15,19 @@ final class LibraryFeatureRoutes {
         var highlight: Int? = nil
         var passage: PassageAnchor? = nil
         var briefing: BriefingSummary? = nil
+        var pulseCollectionID: String? = nil
     }
 
     enum Reader {
         case article(LinkedArticle)
         case briefing(BriefingSummary)
+        case pulse(String)
 
         var id: String {
             switch self {
             case .article(let target): target.id.uuidString
             case .briefing(let summary): summary.id
+            case .pulse(let collectionID): "pulse:\(collectionID)"
             }
         }
 
@@ -31,6 +35,15 @@ final class LibraryFeatureRoutes {
             switch self {
             case .article(let article): article.briefing?.id
             case .briefing(let summary): summary.id
+            case .pulse: nil
+            }
+        }
+
+        var pulseCollectionID: String? {
+            switch self {
+            case .article(let article): article.pulseCollectionID
+            case .pulse(let collectionID): collectionID
+            case .briefing: nil
             }
         }
 
@@ -45,13 +58,41 @@ final class LibraryFeatureRoutes {
     }
     var reader: Reader?
     let briefings = BriefingLibraryModel()
+    let pulse = PulseLibraryModel()
+
+    func openPulse(_ link: PaperPulseLink) {
+        pulse.pendingLink = link
+        if let filter = link.filter {
+            pulse.articleFilter = filter
+        }
+        destination = .pulse
+        if pulse.resolveLink(link) != nil {
+            pulse.applyPendingLink(open: { self.reader = .pulse($0) })
+        } else if let id = link.collectionID {
+            reader = .pulse(id)
+        }
+    }
 
     @ViewBuilder
-    func list(model: LibraryModel, onExpired: @escaping @MainActor () -> Void) -> some View {
-        if destination == .briefings {
+    func list(model: LibraryModel, onExpired: @escaping @MainActor () -> Void,
+              onUpdate: @escaping @MainActor () async -> Void) -> some View {
+        switch destination {
+        case .briefings:
             BriefingLibrary(model: model, library: briefings, selected: reader?.briefingID,
                             open: { self.reader = .briefing($0) }, onExpired: onExpired)
-        } else {
+        case .pulse:
+            PulseLibrary(
+                model: model,
+                library: pulse,
+                selected: reader?.pulseCollectionID,
+                open: { self.reader = .pulse($0) },
+                onMissingLinkedCollection: {
+                    if case .pulse = self.reader { self.reader = nil }
+                },
+                onExpired: onExpired,
+                onUpdate: onUpdate
+            )
+        default:
             HighlightLibrary(model: model, selected: reader?.highlightID, open: { entryID, highlight, anchor in
                 self.reader = .article(LinkedArticle(link: .entry(entryID), highlight: highlight, passage: anchor))
             }, onExpired: onExpired)
@@ -65,27 +106,76 @@ final class LibraryFeatureRoutes {
                 onUpdate: @escaping @MainActor () async -> Void) -> some View {
         switch reader {
         case .article(let article):
-            LinkedArticleReader(target: article, model: model, presentation: presentation,
-                                focused: focused, toggleFocus: toggleFocus, onExpired: onExpired, onUpdate: onUpdate)
-                .id(article.id)
-                .toolbar {
-                    if let briefing = article.briefing {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Back to briefing", systemImage: "chevron.left") {
-                                self.reader = .briefing(briefing)
-                            }
+            LinkedArticleReader(
+                target: article,
+                model: model,
+                presentation: presentation,
+                focused: focused,
+                toggleFocus: toggleFocus,
+                onExpired: onExpired,
+                onUpdate: {
+                    await onUpdate()
+                    if article.pulseCollectionID != nil {
+                        await self.pulse.refresh(model: model, onExpired: onExpired)
+                    }
+                }
+            )
+            .id(article.id)
+            .toolbar {
+                if let briefing = article.briefing {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Back to briefing", systemImage: "chevron.left") {
+                            self.reader = .briefing(briefing)
+                        }
+                    }
+                } else if let pulseID = article.pulseCollectionID {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Back to Pulse", systemImage: "chevron.left") {
+                            self.reader = .pulse(pulseID)
                         }
                     }
                 }
+            }
         case .briefing(let summary):
-            BriefingReader(presentation: presentation, summary: summary, model: model, library: briefings, openArticle: { link in
-                self.reader = .article(LinkedArticle(link: link, briefing: summary))
-            }, onExpired: onExpired, onUpdate: onUpdate)
+            BriefingReader(
+                presentation: presentation,
+                summary: summary,
+                model: model,
+                library: briefings,
+                openArticle: { link in
+                    self.reader = .article(LinkedArticle(link: link, briefing: summary))
+                },
+                openPulse: { link in
+                    self.openPulse(link)
+                },
+                onExpired: onExpired,
+                onUpdate: onUpdate
+            )
             .id(summary.id)
+        case .pulse(let collectionID):
+            PulseDetail(
+                collectionID: collectionID,
+                model: model,
+                library: pulse,
+                showToast: focused,
+                openEntry: { entryID in
+                    let resolvedID = self.pulse.collection(id: collectionID)?.id ?? collectionID
+                    self.reader = .article(LinkedArticle(link: .entry(entryID), pulseCollectionID: resolvedID))
+                },
+                onClose: {
+                    if case .pulse = self.reader { self.reader = nil }
+                },
+                onExpired: onExpired,
+                onUpdate: onUpdate
+            )
+            .id(collectionID)
         case nil:
-            if destination == .briefings {
+            switch destination {
+            case .briefings:
                 ContentUnavailableView("Select a briefing", systemImage: "newspaper")
-            } else {
+            case .pulse:
+                ContentUnavailableView("Select a collection", systemImage: "waveform.path.ecg")
+            default:
                 ContentUnavailableView("Select a highlight", systemImage: "highlighter")
             }
         }
@@ -94,14 +184,24 @@ final class LibraryFeatureRoutes {
 
 struct LibraryFeatureNavigation: ViewModifier {
     let routes: LibraryFeatureRoutes
+    let model: LibraryModel
     let onDestination: @MainActor () -> Void
     let onReader: @MainActor () -> Void
+    let onExpired: @MainActor () -> Void
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: routes.destination) { onDestination() }
+            .onChange(of: routes.destination) { old, new in
+                if old == .pulse, new != .pulse {
+                    Task { await routes.pulse.finishVisit(model: model, onExpired: onExpired) }
+                }
+                onDestination()
+            }
             .onChange(of: routes.reader?.id) {
                 if routes.destination != nil { onReader() }
+            }
+            .onChange(of: routes.reader?.pulseCollectionID) { _, next in
+                Task { await routes.pulse.beginVisit(collectionID: next, model: model, onExpired: onExpired) }
             }
     }
 }
@@ -111,6 +211,7 @@ struct PortraitFeatureLibrary<Detail: View>: View {
     let routes: LibraryFeatureRoutes
     let model: LibraryModel
     let onExpired: @MainActor () -> Void
+    let onUpdate: @MainActor () async -> Void
     @ViewBuilder let detail: () -> Detail
 
     var body: some View {
@@ -119,7 +220,7 @@ struct PortraitFeatureLibrary<Detail: View>: View {
             set: { if !$0 { routes.reader = nil } }
         )
         NavigationStack {
-            routes.list(model: model, onExpired: onExpired)
+            routes.list(model: model, onExpired: onExpired, onUpdate: onUpdate)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Sources", systemImage: "sidebar.left") { routes.destination = nil }

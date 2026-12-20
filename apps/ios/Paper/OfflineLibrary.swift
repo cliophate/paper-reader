@@ -264,6 +264,11 @@ final class OfflineLibrary {
         try? await store.saveBriefing(detail)
     }
 
+    func savePulse(_ payload: PulsePayload) async {
+        guard !paused, !cleared else { return }
+        try? await store.saveLibraryFeature(payload, as: "pulse-library")
+    }
+
     func savedAnnotations(_ entryId: String) async -> [LibraryAnnotation]? {
         try? await store.savedAnnotations(entryId)
     }

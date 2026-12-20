@@ -96,6 +96,7 @@ struct LibraryScreen: View {
         let columns = libraryColumns(filter: filter, width: width, portrait: portrait)
         let navigation = columns.modifier(LibraryFeatureNavigation(
             routes: features,
+            model: model,
             onDestination: {
                 if features.destination == .highlights { Diagnostics.record(.highlightsScreenOpened) }
                 reader.showingAppearance = false
@@ -119,7 +120,8 @@ struct LibraryScreen: View {
                     restoreColumns()
                     compactColumn = .detail
                 }
-            }
+            },
+            onExpired: onExpired
         ))
         .onChange(of: columnVisibility == .all || portraitListVisibility == .all) { if $1 { Diagnostics.record(.sidebarOpened) } }
         .onChange(of: readFilter) { Diagnostics.filter(readFilter) }
@@ -234,7 +236,7 @@ struct LibraryScreen: View {
         })
         return Group {
             if portrait, features.destination != nil {
-                PortraitFeatureLibrary(routes: features, model: model, onExpired: onExpired) {
+                PortraitFeatureLibrary(routes: features, model: model, onExpired: onExpired, onUpdate: refresh) {
                     detailColumn(filter: filter, standaloneFeature: true)
                 }
                 .onAppear { setInitialColumns = false }
@@ -267,7 +269,7 @@ struct LibraryScreen: View {
         } content: {
             Group {
                 if features.destination != nil {
-                    features.list(model: model, onExpired: onExpired)
+                    features.list(model: model, onExpired: onExpired, onUpdate: refresh)
                 } else {
                     storyColumn(filter: filter, standalone: false)
                 }
@@ -575,7 +577,7 @@ private struct LibrarySidebar: View {
                     }
                     .accessibilityIdentifier("library-stream")
                     featureLink("Briefings", symbol: "newspaper", to: .briefings)
-                    // Pulse belongs here when available.
+                    featureLink("Pulse", symbol: "waveform.path.ecg", to: .pulse)
                     featureLink("Highlights", symbol: "highlighter", to: .highlights)
                     if let navigation {
                         savedViews(navigation)
