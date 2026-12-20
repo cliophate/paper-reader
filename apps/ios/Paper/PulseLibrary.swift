@@ -555,7 +555,7 @@ struct PulseLibrary: View {
                             library.section = item
                         } label: {
                             Text(item.title)
-                                .font(.inter(13, active ? .semibold : .medium, relativeTo: .footnote))
+                                .font(.inter(13, active ? .semibold : .regular, relativeTo: .footnote))
                                 .foregroundStyle(active ? theme.ink : theme.muted)
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 36)
