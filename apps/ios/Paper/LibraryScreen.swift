@@ -96,6 +96,7 @@ struct LibraryScreen: View {
         let columns = libraryColumns(filter: filter, width: width, portrait: portrait)
         let navigation = columns.modifier(LibraryFeatureNavigation(
             routes: features,
+            model: model,
             onDestination: {
                 if features.destination == .highlights { Diagnostics.record(.highlightsScreenOpened) }
                 reader.showingAppearance = false
@@ -119,7 +120,8 @@ struct LibraryScreen: View {
                     restoreColumns()
                     compactColumn = .detail
                 }
-            }
+            },
+            onExpired: onExpired
         ))
         .onChange(of: columnVisibility == .all || portraitListVisibility == .all) { if $1 { Diagnostics.record(.sidebarOpened) } }
         .onChange(of: readFilter) { Diagnostics.filter(readFilter) }
@@ -184,8 +186,8 @@ struct LibraryScreen: View {
         let sync = lists.task(id: scenePhase) {
             if scenePhase == .active { await refresh() }
         }
-        .task(id: scenePhase) {
-            if scenePhase == .active { await model.offline.syncWhileActive(api: model.api, onExpired: onExpired) }
+        .task(id: scenePhase != .background) {
+            if scenePhase != .background { await model.offline.syncWhileActive(api: model.api, onExpired: onExpired) }
         }
         .task(id: scenePhase) {
             if scenePhase == .active {
@@ -194,8 +196,8 @@ struct LibraryScreen: View {
                 await model.readingSettings.sync(api: model.api, refresh: true, onExpired: onExpired)
             }
         }
-        .task(id: scenePhase) {
-            if scenePhase == .active {
+        .task(id: scenePhase != .background) {
+            if scenePhase != .background {
                 await model.highlights.syncWhileActive(api: model.api, onExpired: onExpired)
             }
         }
@@ -234,7 +236,7 @@ struct LibraryScreen: View {
         })
         return Group {
             if portrait, features.destination != nil {
-                PortraitFeatureLibrary(routes: features, model: model, onExpired: onExpired) {
+                PortraitFeatureLibrary(routes: features, model: model, onExpired: onExpired, onUpdate: refresh) {
                     detailColumn(filter: filter, standaloneFeature: true)
                 }
                 .onAppear { setInitialColumns = false }
@@ -267,7 +269,7 @@ struct LibraryScreen: View {
         } content: {
             Group {
                 if features.destination != nil {
-                    features.list(model: model, onExpired: onExpired)
+                    features.list(model: model, onExpired: onExpired, onUpdate: refresh)
                 } else {
                     storyColumn(filter: filter, standalone: false)
                 }
@@ -371,6 +373,8 @@ struct LibraryScreen: View {
                     settings: model.readingSettings, highlights: model.highlights,
                     focused: columnVisibility == .detailOnly, toggleFocus: toggleFocus,
                     onExpired: onExpired, onUpdate: refresh,
+                    feedFolders: model.navigation?.folders(for: entry.feedId) ?? [],
+                    availableLabels: model.navigation?.labels ?? [],
                     nextFolder: nextFolder?.request == request ? nextFolder : nil,
                     openFolder: { page in
                         guard stories.selection == page.request.current, stories.isCurrent(page.request.filter),
@@ -530,6 +534,9 @@ private struct LibrarySidebar: View {
     // Collapsed folders survive hiding the sidebar and relaunching the app.
     @AppStorage("collapsedFolders") private var collapsedFolders = ""
     @State private var collapsedFolderIDs: Set<String> = []
+    @State private var labelEditor: LabelEdit?
+    @State private var pendingDelete: SyncLabel?
+    @State private var deleteError: String?
 
     let model: LibraryModel
     let stories: StoryListModel
@@ -574,21 +581,40 @@ private struct LibrarySidebar: View {
                         Image(systemName: readFilter == .starred ? "star" : "tray")
                     }
                     .accessibilityIdentifier("library-stream")
-                    featureLink("Briefings", symbol: "newspaper", to: .briefings)
-                    // Pulse belongs here when available.
+                    featureLink("Briefings", symbol: "newspaper", to: .briefings, count: model.unreadBriefings)
+                    featureLink("Pulse", symbol: "waveform.path.ecg", to: .pulse)
                     featureLink("Highlights", symbol: "highlighter", to: .highlights)
+                    featureLink("Recent", symbol: "clock", to: .recent)
                     if let navigation {
                         savedViews(navigation)
                         sources(navigation)
-                        if let labels = navigation.labels, !labels.isEmpty {
+                        if let labels = navigation.labels, model.offline.isOnline || !labels.isEmpty {
                             Section(isExpanded: $state.labelsExpanded) {
                                 ForEach(labels) { label in
                                     sidebarLink(label.title, to: .label(label.id), count: labelCount(label)) {
                                         Image(systemName: "tag")
                                     }
+                                    .contextMenu {
+                                        if model.offline.isOnline {
+                                            Button("Rename label…", systemImage: "pencil") {
+                                                labelEditor = .rename(label)
+                                            }
+                                            Button("Delete label…", systemImage: "trash", role: .destructive) {
+                                                pendingDelete = label
+                                            }
+                                        }
+                                    }
                                 }
                             } header: {
-                                sectionTitle("Labels")
+                                HStack {
+                                    sectionTitle("Labels")
+                                    Spacer()
+                                    Button { labelEditor = .create } label: { Image(systemName: "plus") }
+                                        .buttonStyle(.plain)
+                                        .foregroundStyle(theme.muted)
+                                        .accessibilityLabel("Create label")
+                                        .disabled(!model.offline.isOnline)
+                                }
                             }
                         }
                     } else if model.navigationError == nil {
@@ -612,6 +638,26 @@ private struct LibrarySidebar: View {
                 SidebarToolbar(offline: model.offline, showSettings: showSettings, refresh: refreshLibrary)
             }
             .background(theme.panel.ignoresSafeArea())
+            .sheet(item: $labelEditor) { edit in
+                LabelEditorSheet(edit: edit, api: model.api, onSaved: refresh, onExpired: onExpired)
+            }
+            .confirmationDialog(
+                deleteMessage,
+                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                titleVisibility: .visible,
+                presenting: pendingDelete
+            ) { label in
+                Button("Delete label", role: .destructive) {
+                    Task { await deleteLabel(label) }
+                }
+            }
+            .alert("Could not delete label", isPresented: Binding(
+                get: { deleteError != nil }, set: { if !$0 { deleteError = nil } }
+            )) {
+                Button("OK") { deleteError = nil }
+            } message: {
+                Text(deleteError ?? "")
+            }
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: collapsedFolders, initial: true) { _, raw in
                 let parsed = Set(raw.split(separator: "\n").map(String.init))
@@ -624,6 +670,17 @@ private struct LibrarySidebar: View {
                 await loadViewCounts(viewRequest)
             }
         }
+    }
+
+    private var deleteMessage: String { pendingDelete.map { "Delete \"\($0.title)\" from all articles?" } ?? "Delete label?" }
+
+    private func deleteLabel(_ label: SyncLabel) async {
+        do {
+            try await model.api.deleteLabel(id: label.id)
+            if destination == .stream(.label(label.id)) { destination = .stream(.all) }
+            await refresh()
+        } catch PaperError.expiredSignIn { onExpired() }
+        catch { deleteError = error.localizedDescription }
     }
 
     private func loadStars(_ request: StarRequest?) async {
@@ -821,7 +878,8 @@ private struct LibrarySidebar: View {
         return "\(count)\(capped ? "+" : "") \(unit)"
     }
 
-    private func featureLink(_ title: String, symbol: String, to destination: Destination) -> some View {
+    private func featureLink(_ title: String, symbol: String, to destination: Destination,
+                             count: Int? = nil) -> some View {
         let selected = self.destination == destination
         return NavigationLink(value: destination) {
             HStack(spacing: 8) {
@@ -832,9 +890,16 @@ private struct LibrarySidebar: View {
                 Text(title)
                     .font(.inter(14, selected ? .semibold : .regular))
                     .foregroundStyle(theme.ink)
+                Spacer(minLength: 4)
+                SidebarCount(count: count, capped: false)
             }
+            .foregroundStyle(theme.faint)
             .background(StoryCellFocus())
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue(count.flatMap { $0 > 0 ? "\($0) unread" : nil } ?? "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("sidebar-\(title.lowercased())")
         .focusEffectDisabled()
         .listRowInsets(.init(top: 0, leading: 12, bottom: 0, trailing: 12))

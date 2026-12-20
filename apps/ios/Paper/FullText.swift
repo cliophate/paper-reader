@@ -32,7 +32,7 @@ struct FullTextLearning: Codable {
     }
 }
 
-struct FullArticle: Codable, Equatable {
+struct FullArticle: Codable, Equatable, Sendable {
     let contentHtml: String
     let byline: String
     let excerpt: String

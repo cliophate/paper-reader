@@ -1,0 +1,351 @@
+{
+  "storyChoices": [
+    {
+      "id": "collection-harbor-chart",
+      "headline": "Harbor survey releases updated channel chart",
+      "choice": {
+        "kind": "follow"
+      }
+    },
+    {
+      "id": "collection-muted-ferry",
+      "headline": "Seasonal ferry timetable revisions",
+      "choice": {
+        "kind": "mute"
+      }
+    },
+    {
+      "id": "collection-snoozed-dock",
+      "headline": "West Pier timber inspection scheduled",
+      "choice": {
+        "kind": "snooze",
+        "until": 1790000000000
+      }
+    }
+  ],
+  "useStoryChoicesInBriefings": true,
+  "collectionAliases": [
+    {
+      "id": "collection-old-chart",
+      "linkNumber": 101,
+      "targetId": "collection-harbor-chart"
+    }
+  ],
+  "collections": [
+    {
+      "followed": true,
+      "closed": false,
+      "closedAt": null,
+      "linkNumber": 102,
+      "id": "collection-harbor-chart",
+      "headline": "Harbor survey releases updated channel chart",
+      "scope": "New soundings and updated depth markers across the inner harbor and both channels.",
+      "createdAt": "2026-09-09T08:00:00.000Z",
+      "updatedAt": "2026-09-11T05:30:00.000Z",
+      "revision": 3,
+      "questionsRevision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "seenThrough": 2,
+      "newCount": 1,
+      "unreadCount": 2,
+      "publicationCount": 2,
+      "articleCount": 3,
+      "latestPublishedAt": "2026-09-11T05:00:00.000Z",
+      "recentArticleCount": 3,
+      "recentPublicationCount": 2,
+      "active": true,
+      "archived": false,
+      "quiet": false,
+      "sources": [
+        {
+          "linkNumber": 12,
+          "stateRevision": 1,
+          "id": "synthetic-entry-12",
+          "feedId": "local:feed:7",
+          "read": false,
+          "publication": "Field Notes",
+          "domain": "notes.example.org",
+          "title": "Making a map of the harbor",
+          "url": "https://notes.example.org/harbor",
+          "author": "Alex Example",
+          "publishedAt": "2026-09-11T05:00:00.000Z",
+          "timestamp": 1789102800000,
+          "thumbnailUrl": "",
+          "isNew": true,
+          "sequence": 3,
+          "development": "Adds new depth readings along West Pier.",
+          "addedAt": "2026-09-11T05:15:00.000Z"
+        },
+        {
+          "linkNumber": 15,
+          "stateRevision": 1,
+          "id": "synthetic-entry-15",
+          "feedId": "local:feed:9",
+          "read": false,
+          "publication": "Tidewatch",
+          "domain": "tidewatch.example.org",
+          "title": "Coastline office publishes summer soundings",
+          "url": "https://tidewatch.example.org/soundings",
+          "author": "Jordan Example",
+          "publishedAt": "2026-09-10T18:00:00.000Z",
+          "timestamp": 1789063200000,
+          "thumbnailUrl": "",
+          "isNew": false,
+          "sequence": 2,
+          "addedAt": "2026-09-10T18:20:00.000Z"
+        },
+        {
+          "linkNumber": 11,
+          "stateRevision": 2,
+          "id": "synthetic-entry-11",
+          "feedId": "local:feed:7",
+          "read": true,
+          "publication": "Field Notes",
+          "domain": "notes.example.org",
+          "title": "Tide tables for the harbor",
+          "url": "https://notes.example.org/tides",
+          "author": "Alex Example",
+          "publishedAt": "2026-09-10T12:00:00.000Z",
+          "timestamp": 1789041600000,
+          "thumbnailUrl": "",
+          "isNew": false,
+          "sequence": 1,
+          "addedAt": "2026-09-10T12:30:00.000Z"
+        }
+      ],
+      "catchUp": {
+        "latest": [
+          {
+            "text": "Field Notes published revised soundings around West Pier.",
+            "entryIds": [
+              "synthetic-entry-12"
+            ]
+          }
+        ],
+        "background": [
+          {
+            "text": "The harbor office began updating channel charts alongside the new tide tables.",
+            "entryIds": [
+              "synthetic-entry-15",
+              "synthetic-entry-11"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "followed": false,
+      "closed": false,
+      "closedAt": null,
+      "linkNumber": 103,
+      "id": "collection-channel-dredging",
+      "headline": "Northern channel dredging enters final week",
+      "scope": "Crew schedules and barge routes for the outer channel clearance.",
+      "createdAt": "2026-09-09T14:00:00.000Z",
+      "updatedAt": "2026-09-11T04:00:00.000Z",
+      "revision": 3,
+      "seenThrough": 0,
+      "newCount": 2,
+      "unreadCount": 2,
+      "publicationCount": 2,
+      "articleCount": 3,
+      "latestPublishedAt": "2026-09-11T03:45:00.000Z",
+      "recentArticleCount": 3,
+      "recentPublicationCount": 2,
+      "active": true,
+      "archived": false,
+      "quiet": false,
+      "sources": [
+        {
+          "linkNumber": 21,
+          "stateRevision": 1,
+          "id": "synthetic-entry-21",
+          "feedId": "local:feed:9",
+          "read": false,
+          "publication": "Tidewatch",
+          "domain": "tidewatch.example.org",
+          "title": "Dredging barges shift to the north marker",
+          "url": "https://tidewatch.example.org/dredging-north",
+          "author": "Jordan Example",
+          "publishedAt": "2026-09-11T03:45:00.000Z",
+          "timestamp": 1789098300000,
+          "thumbnailUrl": "",
+          "isNew": true,
+          "sequence": 3,
+          "addedAt": "2026-09-11T04:00:00.000Z"
+        },
+        {
+          "linkNumber": 20,
+          "stateRevision": 1,
+          "id": "synthetic-entry-20",
+          "feedId": "local:feed:7",
+          "read": false,
+          "publication": "Field Notes",
+          "domain": "notes.example.org",
+          "title": "Outer channel traffic shifts during dredging",
+          "url": "https://notes.example.org/channel-traffic",
+          "author": "Alex Example",
+          "publishedAt": "2026-09-10T15:00:00.000Z",
+          "timestamp": 1789052400000,
+          "thumbnailUrl": "",
+          "isNew": true,
+          "sequence": 2,
+          "addedAt": "2026-09-10T15:10:00.000Z"
+        },
+        {
+          "linkNumber": 19,
+          "stateRevision": 1,
+          "id": "synthetic-entry-19",
+          "feedId": "local:feed:7",
+          "read": true,
+          "publication": "Field Notes",
+          "domain": "notes.example.org",
+          "title": "Dredging permit approved for autumn work",
+          "url": "https://notes.example.org/dredging-permit",
+          "author": "Alex Example",
+          "publishedAt": "2026-09-09T14:00:00.000Z",
+          "timestamp": 1788962400000,
+          "thumbnailUrl": "",
+          "isNew": false,
+          "sequence": 1,
+          "addedAt": "2026-09-09T14:15:00.000Z"
+        }
+      ]
+    },
+    {
+      "followed": false,
+      "closed": false,
+      "closedAt": null,
+      "linkNumber": 104,
+      "id": "collection-lighthouse-repair",
+      "headline": "Beacon lens maintenance planned for Point Light",
+      "scope": "Temporary auxiliary light while technicians service the main optic.",
+      "createdAt": "2026-09-05T09:00:00.000Z",
+      "updatedAt": "2026-09-07T11:00:00.000Z",
+      "revision": 2,
+      "seenThrough": 2,
+      "newCount": 0,
+      "unreadCount": 1,
+      "publicationCount": 2,
+      "articleCount": 3,
+      "latestPublishedAt": "2026-09-07T10:30:00.000Z",
+      "recentArticleCount": 1,
+      "recentPublicationCount": 1,
+      "active": false,
+      "archived": false,
+      "quiet": true,
+      "sources": [
+        {
+          "linkNumber": 30,
+          "stateRevision": 1,
+          "id": "synthetic-entry-30",
+          "feedId": "local:feed:9",
+          "read": false,
+          "publication": "Tidewatch",
+          "domain": "tidewatch.example.org",
+          "title": "Point Light switches to temporary beacon",
+          "url": "https://tidewatch.example.org/point-light",
+          "author": "Jordan Example",
+          "publishedAt": "2026-09-07T10:30:00.000Z",
+          "timestamp": 1788777000000,
+          "thumbnailUrl": "",
+          "isNew": false,
+          "sequence": 2,
+          "addedAt": "2026-09-07T10:45:00.000Z"
+        }
+      ]
+    },
+    {
+      "followed": false,
+      "closed": false,
+      "closedAt": null,
+      "linkNumber": 105,
+      "id": "collection-pier-notice",
+      "headline": "Short notice on east slip repainting",
+      "scope": "Two brief bulletins from a single harbor log.",
+      "createdAt": "2026-09-10T08:00:00.000Z",
+      "updatedAt": "2026-09-10T10:00:00.000Z",
+      "revision": 2,
+      "seenThrough": 0,
+      "newCount": 1,
+      "unreadCount": 1,
+      "publicationCount": 1,
+      "articleCount": 2,
+      "latestPublishedAt": "2026-09-10T10:00:00.000Z",
+      "recentArticleCount": 2,
+      "recentPublicationCount": 1,
+      "active": true,
+      "archived": false,
+      "quiet": false,
+      "sources": [
+        {
+          "linkNumber": 40,
+          "stateRevision": 1,
+          "id": "synthetic-entry-40",
+          "feedId": "local:feed:7",
+          "read": false,
+          "publication": "Field Notes",
+          "domain": "notes.example.org",
+          "title": "East slip closed Tuesday morning for paint",
+          "url": "https://notes.example.org/east-slip",
+          "author": "Alex Example",
+          "publishedAt": "2026-09-10T10:00:00.000Z",
+          "timestamp": 1789034400000,
+          "thumbnailUrl": "",
+          "isNew": true,
+          "sequence": 2,
+          "addedAt": "2026-09-10T10:05:00.000Z"
+        }
+      ]
+    },
+    {
+      "followed": false,
+      "closed": true,
+      "closedAt": "2026-09-01T12:00:00.000Z",
+      "linkNumber": 106,
+      "id": "collection-winter-buoys",
+      "headline": "Winter mooring buoys removed after storm check",
+      "scope": "Earlier coverage from last month's coastal inspection.",
+      "createdAt": "2026-08-20T09:00:00.000Z",
+      "updatedAt": "2026-08-24T12:00:00.000Z",
+      "revision": 4,
+      "seenThrough": 4,
+      "newCount": 0,
+      "unreadCount": 0,
+      "publicationCount": 2,
+      "articleCount": 4,
+      "latestPublishedAt": "2026-08-24T12:00:00.000Z",
+      "recentArticleCount": 0,
+      "recentPublicationCount": 0,
+      "active": false,
+      "archived": true,
+      "quiet": false,
+      "sources": [
+        {
+          "linkNumber": 50,
+          "stateRevision": 1,
+          "id": "synthetic-entry-50",
+          "feedId": "local:feed:7",
+          "read": true,
+          "publication": "Field Notes",
+          "domain": "notes.example.org",
+          "title": "All outer buoys inspected and cleared",
+          "url": "https://notes.example.org/buoys",
+          "author": "Alex Example",
+          "publishedAt": "2026-08-24T12:00:00.000Z",
+          "timestamp": 1787572800000,
+          "thumbnailUrl": "",
+          "isNew": false,
+          "sequence": 4,
+          "addedAt": "2026-08-24T12:15:00.000Z"
+        }
+      ]
+    }
+  ],
+  "revision": "pulse-rev-1",
+  "status": {
+    "enabled": true,
+    "running": false,
+    "lastCompletedAt": "2026-09-11T06:00:00.000Z",
+    "failed": false
+  }
+}

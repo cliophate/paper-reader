@@ -32,7 +32,7 @@ struct ReadingReceipt: Decodable {
     let updatedAt: String?
 }
 
-struct ReadingPositions: Codable {
+struct ReadingPositions: Codable, Equatable {
     private var recent: [String: ReadingPosition] = [:]
     private(set) var pending: [String: ReadingEdit] = [:]
     // Timestamps can tie during rapid navigation. Preserve edit order across launches.
@@ -64,6 +64,19 @@ struct ReadingPositions: Codable {
             return edit.position
         }
         return recent[entry.id]?.position ?? entry.readingPosition ?? article.readingPosition ?? 0
+    }
+
+    func position(for entry: Entry) -> Double? {
+        let serverDate = entry.lastReadAt ?? ""
+        let saved = recent[entry.id]
+        let latestDate = max(serverDate, saved?.updatedAt ?? "")
+        if let edit = pending[entry.id], (edit.base ?? "") >= latestDate {
+            return edit.position
+        }
+        if let saved, saved.updatedAt >= serverDate {
+            return saved.position
+        }
+        return entry.readingPosition
     }
 
     func base(for id: String) -> String? {

@@ -84,6 +84,7 @@ final class OfflineLibrary {
     private(set) var hasLocalLists = false
     private(set) var navigation: NavigationSnapshot?
     private(set) var version = 0
+    private(set) var progressVersion = 0
     private(set) var usage = OfflineUsage()
     private(set) var pendingCount = 0
     private(set) var notice: String?
@@ -241,6 +242,11 @@ final class OfflineLibrary {
         return (try? await store.entryChanges(entries)) ?? []
     }
 
+    func readStates(for ids: [String]) async -> [String: Bool] {
+        guard supported == true, !ids.isEmpty else { return [:] }
+        return (try? await store.readStates(for: ids)) ?? [:]
+    }
+
     func article(_ id: String) async throws -> Article? { try await store.article(id) }
 
     func highlightFeedTitles(for ids: [String], navigation: NavigationSnapshot?) async -> [String: String] {
@@ -264,6 +270,11 @@ final class OfflineLibrary {
         try? await store.saveBriefing(detail)
     }
 
+    func savePulse(_ payload: PulsePayload) async {
+        guard !paused, !cleared else { return }
+        try? await store.saveLibraryFeature(payload, as: "pulse-library")
+    }
+
     func savedAnnotations(_ entryId: String) async -> [LibraryAnnotation]? {
         try? await store.savedAnnotations(entryId)
     }
@@ -281,9 +292,14 @@ final class OfflineLibrary {
         (try? await store.readingPosition(entry, article: article)) ?? entry.readingPosition ?? article.readingPosition ?? 0
     }
 
+    func readingPositions(for entries: [Entry]) async -> [String: Double] {
+        (try? await store.readingPositions(for: entries)) ?? [:]
+    }
+
     func savePosition(_ value: Double, for id: String) async {
         do {
             try await store.savePosition(value, for: id)
+            progressVersion += 1
             events?.yield(.progress)
         } catch {
             issue = error.localizedDescription
@@ -297,6 +313,15 @@ final class OfflineLibrary {
     func recordManualFullText(_ entry: Entry) async {
         do { try await store.recordManualFullText(entry) }
         catch { issue = error.localizedDescription }
+    }
+
+    func updateLabels(_ labels: [Article.Label], for entryID: String) async {
+        guard supported == true, !paused else { return }
+        do {
+            if try await store.updateLabels(labels, for: entryID) { try await publish() }
+        } catch {
+            issue = error.localizedDescription
+        }
     }
 
     func recordOpened(_ article: Article) async {
@@ -376,7 +401,7 @@ final class OfflineLibrary {
             NetworkPathWatcher(label: "Paper offline connectivity") { [weak self] available in
                 Task { @MainActor in
                     guard let self, self.networkWorker == worker else { return }
-                    let restored = available && !self.pathAvailable
+                    let restored = available && (!self.pathAvailable || !self.isOnline)
                     self.pathAvailable = available
                     if !available {
                         self.disconnected()

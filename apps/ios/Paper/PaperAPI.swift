@@ -36,7 +36,9 @@ struct PaperServer {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw PaperError.invalidServer
         }
-        parts.path = path
+        // Callers that interpolate opaque IDs pass percent-encoded path segments.
+        // Preserve those escapes so an encoded slash cannot become a separator.
+        parts.percentEncodedPath = path
         parts.queryItems = query.isEmpty ? nil : query
         parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = parts.url else { throw PaperError.invalidServer }
@@ -183,7 +185,7 @@ struct EntryPage: Decodable {
     var previousContinuation: String? = nil
 }
 
-struct Entry: Codable, Identifiable, Equatable {
+struct Entry: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let feedId: String
     let feedTitle: String
@@ -219,8 +221,8 @@ struct Entry: Codable, Identifiable, Equatable {
     var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
 }
 
-struct Article: Codable {
-    struct Label: Codable, Equatable {
+struct Article: Codable, Sendable {
+    struct Label: Codable, Equatable, Sendable {
         let title: String
         var id: Int? = nil
     }
@@ -576,6 +578,12 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
         }
     }
 
+    @concurrent
+    func recentReading() async throws -> [Entry] {
+        let (data, _) = try await request("/api/reading")
+        return try decode(data)
+    }
+
     func saveReading(_ items: [ReadingEdit]) async throws -> [ReadingReceipt] {
         struct Batch: Encodable { let items: [ReadingEdit] }
         struct Response: Decodable { let results: [ReadingReceipt] }
@@ -702,8 +710,10 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     }
 
     @concurrent
-    func post<Body: Encodable & Sendable, Response: Decodable & Sendable>(_ path: String, body: Body) async throws -> Response {
-        let (data, _) = try await request(path, method: "POST", body: JSONEncoder().encode(body))
+    func post<Body: Encodable & Sendable, Response: Decodable & Sendable>(
+        _ path: String, body: Body, timeout: TimeInterval = 25
+    ) async throws -> Response {
+        let (data, _) = try await request(path, method: "POST", body: JSONEncoder().encode(body), timeout: timeout)
         return try decode(data)
     }
 
@@ -715,9 +725,9 @@ struct PaperAPI: HighlightTransport, OfflineTransport {
     @concurrent
     func request(
         _ path: String, query: [URLQueryItem] = [], etag: String? = nil,
-        method: String = "GET", body: Data? = nil, accepting: Int? = nil
+        method: String = "GET", body: Data? = nil, accepting: Int? = nil, timeout: TimeInterval = 25
     ) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: try server.endpoint(path, query: query), timeoutInterval: 25)
+        var request = URLRequest(url: try server.endpoint(path, query: query), timeoutInterval: timeout)
         request.httpMethod = method
         #if DEBUG && targetEnvironment(simulator)
         if let fixtures = Self.simulatorFixtures, let url = request.url {

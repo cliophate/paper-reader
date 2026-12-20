@@ -292,6 +292,41 @@ actor OfflineStore {
         try set("full-text-learning", learning)
     }
 
+    func updateLabels(_ labels: [Article.Label], for entryID: String) throws -> Bool {
+        try database.transaction {
+            let rows = try database.query(
+                "SELECT summary, body FROM entries WHERE id = ?", [.text(entryID)]
+            ) { ($0.optionalData(0), $0.optionalData(1)) }
+            guard let row = rows.first else { return false }
+            let ids = labels.compactMap(\.id)
+            let encodedIDs = try encoder.encode(ids)
+            var nextSummary = row.0
+            if let summaryData = row.0, var entry = try? decoder.decode(Entry.self, from: summaryData) {
+                entry.labels = labels
+                nextSummary = try encoder.encode(entry)
+            }
+            var nextBody = row.1
+            var nextBodyBytes: Int64 = row.1.map { Int64($0.count) } ?? 0
+            if let bodyData = row.1, var article = try? decoder.decode(Article.self, from: bodyData) {
+                article.labels = labels
+                article.summary.labels = labels
+                let encoded = try encoder.encode(article)
+                nextBody = encoded
+                nextBodyBytes = Int64(encoded.count)
+            }
+            try database.run("""
+                UPDATE entries SET label_ids = ?, summary = ?, body = ?, body_bytes = ? WHERE id = ?
+                """, [
+                    .data(encodedIDs),
+                    nextSummary.map(OfflineDatabase.Value.data) ?? .int(nil),
+                    nextBody.map(OfflineDatabase.Value.data) ?? .int(nil),
+                    .int(nextBodyBytes),
+                    .text(entryID),
+                ])
+            return true
+        }
+    }
+
     func cacheOpened(_ article: Article) throws -> Bool {
         // Auto-read may have moved this story into the recent read window.
         // saveArticle only updates existing rows and enforces both caps.
@@ -655,6 +690,22 @@ actor OfflineStore {
         }
     }
 
+    func readStates(for ids: [String]) throws -> [String: Bool] {
+        guard !ids.isEmpty else { return [:] }
+        let database = try self.database
+        let source = try entrySource()
+        var states: [String: Bool] = [:]
+        let values = ids.map(OfflineDatabase.Value.text)
+        try forEachChunk(values) { chunk in
+            let rows = try database.query("""
+                SELECT id, \(source.read) FROM \(source.table)
+                WHERE id IN (\(Self.placeholders(chunk.count)))
+                """, chunk) { ($0.text(0), $0.int(1) != 0) }
+            for (id, read) in rows { states[id] = read }
+        }
+        return states
+    }
+
     func activeFeedIDs() throws -> Set<String> {
         let saved = try navigation()
         let feeds = (saved?.folders.flatMap(\.feeds) ?? []) + (saved?.uncategorized ?? [])
@@ -718,7 +769,20 @@ actor OfflineStore {
         var article = try decoder.decode(Article.self, from: body)
         guard let labelIDs else { return article }
         let ids = Set(try decoder.decode([Int].self, from: labelIDs))
-        article.labels = ids.isEmpty ? [] : try labels().filter { ids.contains($0.id) }.map { Article.Label(title: $0.title) }
+        if ids.isEmpty {
+            article.labels = []
+        } else {
+            let catalog = try labels().filter { ids.contains($0.id) }
+            var resolved = catalog.map { Article.Label(title: $0.title, id: $0.id) }
+            let resolvedIDs = Set(catalog.map(\.id))
+            for cached in article.labels {
+                if let id = cached.id, ids.contains(id), !resolvedIDs.contains(id) {
+                    resolved.append(cached)
+                }
+            }
+            article.labels = resolved
+        }
+        article.summary.labels = article.labels
         return article
     }
 
@@ -1028,11 +1092,25 @@ actor OfflineStore {
     }
 
     func readingPosition(_ entry: Entry, article: Entry) throws -> Double {
-        var positions = try readingPositions()
+        let before = try readingPositions()
+        var positions = before
         let value = positions.open(entry, article: article)
         readingBases[entry.id] = positions.base(for: entry.id)
-        try set("reading", positions)
+        if positions != before {
+            try set("reading", positions)
+        }
         return value
+    }
+
+    func readingPositions(for entries: [Entry]) throws -> [String: Double] {
+        let positions = try readingPositions()
+        var result: [String: Double] = [:]
+        for entry in entries {
+            if let value = positions.position(for: entry) {
+                result[entry.id] = value
+            }
+        }
+        return result
     }
 
     func savePosition(_ position: Double, for id: String) throws {

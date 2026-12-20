@@ -52,13 +52,38 @@ extension PaperAPI {
         return detail
     }
 
-    func canGenerateBriefings() async throws -> Bool {
-        struct Status: Decodable {
-            let briefingConfigured: Bool?
-        }
+    struct BriefingStatus: Decodable, Equatable, Sendable {
+        let briefingConfigured: Bool?
+        let unreadBriefings: Int?
+
+        var canGenerate: Bool { briefingConfigured == true }
+        var unreadCount: Int { max(0, unreadBriefings ?? 0) }
+    }
+
+    @concurrent
+    func briefingStatus() async throws -> BriefingStatus {
         let (data, _) = try await request("/api/status")
-        let status: Status = try decode(data)
-        return status.briefingConfigured == true
+        return try decode(data)
+    }
+
+    func canGenerateBriefings() async throws -> Bool {
+        try await briefingStatus().canGenerate
+    }
+
+    func unreadBriefingsCount() async throws -> Int {
+        try await briefingStatus().unreadCount
+    }
+
+    func sendBriefingFeedback(_ id: String, feedback: BriefingFeedback) async throws {
+        struct Body: Encodable, Sendable {
+            let feedback: BriefingFeedback
+        }
+        struct Result: Decodable, Sendable {
+            let ok: Bool
+            let feedback: BriefingFeedback
+        }
+        let result: Result = try await post(briefingPath(id) + "/feedback", body: Body(feedback: feedback))
+        guard result.ok, result.feedback == feedback else { throw PaperError.invalidResponse }
     }
 
     func briefingGeneration() async throws -> BriefingJob {
@@ -124,5 +149,59 @@ enum PaperArticleLink: Hashable {
         default: return nil
         }
         self = .number(number)
+    }
+}
+
+struct PaperPulseLink: Hashable, Sendable {
+    let collectionID: String?
+    let linkNumber: Int64?
+    let filter: PulseArticleFilter?
+
+    init(collectionID: String, filter: PulseArticleFilter? = nil) {
+        self.collectionID = collectionID
+        self.linkNumber = nil
+        self.filter = filter
+    }
+
+    init(linkNumber: Int64, filter: PulseArticleFilter? = nil) {
+        self.collectionID = nil
+        self.linkNumber = linkNumber
+        self.filter = filter
+    }
+
+    init?(_ url: URL, server: PaperServer) {
+        guard let link = url.readerLink,
+              let scheme = link.scheme?.lowercased(), scheme == server.url.scheme?.lowercased(),
+              link.host?.lowercased() == server.url.host?.lowercased() else { return nil }
+        let defaultPort = scheme == "http" ? 80 : 443
+        guard (link.port ?? defaultPort) == (server.url.port ?? defaultPort) else { return nil }
+        let queryItems = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let filterValue = queryItems.first(where: { $0.name == "filter" })?.value?.lowercased()
+        let parsedFilter = filterValue.flatMap(PulseArticleFilter.init(rawValue:))
+
+        let parts = link.path.split(separator: "/")
+        if parts == ["pulse"],
+           let collection = queryItems.first(where: { $0.name == "collection" })?.value, !collection.isEmpty {
+            self.collectionID = collection
+            self.linkNumber = nil
+            self.filter = parsedFilter
+            return
+        }
+        if parts.isEmpty,
+           queryItems.first(where: { $0.name == "view" })?.value == "pulse",
+           let collection = queryItems.first(where: { $0.name == "collection" })?.value, !collection.isEmpty {
+            self.collectionID = collection
+            self.linkNumber = nil
+            self.filter = parsedFilter
+            return
+        }
+        if parts.count == 2, parts[0] == "collection",
+           let number = Int64(parts[1]), number > 0 {
+            self.collectionID = nil
+            self.linkNumber = number
+            self.filter = parsedFilter
+            return
+        }
+        return nil
     }
 }

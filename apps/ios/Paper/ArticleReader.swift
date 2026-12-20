@@ -72,6 +72,9 @@ struct ArticleReader: View {
     @State private var export: AnnotationExport.Request?
     @State private var discussion: DiscussionTarget?
     @State private var services = ReaderServices()
+    @State private var actionStatus: String?
+    @State private var actionRequest: UUID?
+    @State private var reportTarget: ReportTarget?
     @State private var kirbyStatus: String?
     @State private var kirbyURL: URL?
     @State private var kirbyRequest: UUID?
@@ -94,6 +97,8 @@ struct ArticleReader: View {
     @State private var issue: String?
     @State private var retry = 0
     @State private var link: BrowserLink?
+    @State private var autoReadHandled: String?
+    @State private var showingLabels = false
 
     let entry: Entry
     let api: PaperAPI
@@ -106,8 +111,10 @@ struct ArticleReader: View {
     let toggleFocus: () -> Void
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
+    var feedFolders: [Folder] = []
     var initialArticle: Article? = nil
     var passage: PassageAnchor? = nil
+    var availableLabels: [SyncLabel] = []
 
     var nextFolder: FolderPage? = nil
     var openFolder: ((FolderPage) -> Void)? = nil
@@ -156,6 +163,15 @@ struct ArticleReader: View {
         .sheet(item: $editor) { NoteEditor(target: $0, store: highlights) }
         .sheet(item: $export) { HighlightShareSheet(request: $0, api: api, onExpired: onExpired) }
         .sheet(item: $discussion) { DiscussionSheet(target: $0, api: api, onExpired: onExpired) }
+        .sheet(item: $reportTarget) { target in
+            ReportArticleSheet(target: target, api: api, onExpired: onExpired, onSaved: {
+                if target.article.summary.id == entry.id { actionStatus = "Report submitted" }
+            })
+        }
+        .sheet(isPresented: $showingLabels) {
+            ArticleLabelsSheet(entryId: entry.id, assigned: article?.labels ?? [], availableLabels: availableLabels,
+                               api: api, onChanged: updateArticleLabels, onExpired: onExpired)
+        }
         .task(id: offline.isOnline && scenePhase == .active) {
             guard offline.isOnline, scenePhase == .active else { services = ReaderServices(); return }
             do {
@@ -287,6 +303,16 @@ struct ArticleReader: View {
             .padding(12)
             .background(theme.panel)
         }
+        if let actionStatus {
+            HStack {
+                Text(actionStatus)
+                Spacer()
+                Button("Dismiss", systemImage: "xmark") { self.actionStatus = nil }.labelStyle(.iconOnly)
+            }
+            .font(.inter(14))
+            .padding(12)
+            .background(theme.panel)
+        }
         if let kirbyStatus {
             HStack {
                 Text(kirbyStatus)
@@ -339,6 +365,10 @@ struct ArticleReader: View {
                 editor = nil
                 export = nil
                 discussion = nil
+                actionRequest = nil
+                actionStatus = nil
+                reportTarget = nil
+                showingLabels = false
                 kirbyRequest = nil
                 kirbyStatus = nil
                 kirbyURL = nil
@@ -355,6 +385,7 @@ struct ArticleReader: View {
                 #endif
                 pull = .idle
                 progress.fraction = 0
+                autoReadHandled = nil
             }
             .onDisappear { buffer.retain([]) }
             .task(id: automaticTarget) {
@@ -394,9 +425,6 @@ struct ArticleReader: View {
                     position = saved
                     if passage?.body == .feed { showingFeed = loaded.feedBody != nil }
                     article = loaded
-                    if stories.selected?.id == entry.id, stories.selected?.read == false {
-                        change(.read, automatic: true)
-                    }
                 } catch PaperError.expiredSignIn {
                     if !Task.isCancelled { onExpired() }
                 } catch is CancellationError {
@@ -408,6 +436,34 @@ struct ArticleReader: View {
                     issue = error.localizedDescription
                 }
             }
+            .onChange(of: stories.selected?.read) { wasRead, isRead in
+                if wasRead == true, isRead == false, stories.selected?.id == entry.id {
+                    autoReadHandled = entry.id
+                }
+            }
+            .task(id: autoReadCheck) {
+                guard let check = autoReadCheck else { return }
+                autoReadHandled = check.id
+                if check.unread && check.automatic {
+                    change(.read, automatic: true)
+                }
+            }
+    }
+
+    private struct AutoReadCheck: Equatable {
+        let id: String
+        let unread: Bool
+        let automatic: Bool
+    }
+
+    private var autoReadCheck: AutoReadCheck? {
+        guard article?.summary.id == entry.id,
+              autoReadHandled != entry.id,
+              stories.selected?.id == entry.id,
+              !stories.updating.contains(entry.id),
+              settings.isMarkReadReady || !offline.isOnline else { return nil }
+        return AutoReadCheck(id: entry.id, unread: stories.selected?.read == false,
+                             automatic: settings.autoMarkRead)
     }
 
     private struct AutomaticTarget: Equatable {
@@ -443,8 +499,12 @@ struct ArticleReader: View {
         defer { if extraction == request { extraction = nil } }
         guard let source = article, source.summary.id == request.id, !Task.isCancelled else { return }
         do {
-            let full = try await Diagnostics.fullFetch { try await api.fullArticle(source, refresh: request.refresh) }
+            var full = try await Diagnostics.fullFetch { try await api.fullArticle(source, refresh: request.refresh) }
             guard !Task.isCancelled, extraction == request, stories.selection == request.id else { return }
+            if let current = article, current.summary.id == request.id {
+                full.labels = current.labels
+                full.summary.labels = current.summary.labels
+            }
             buffer.replace(full)
             article = full
             showingFeed = false
@@ -509,6 +569,30 @@ struct ArticleReader: View {
         Menu("More", systemImage: "ellipsis") {
             safariButton
             exportHighlightsButton
+            Button("Labels…", systemImage: "tag") { showingLabels = true }
+                .disabled(!offline.isOnline || article?.summary.id != entry.id)
+            if offline.isOnline, let article = displayedArticle, article.summary.id == entry.id {
+                if article.originalURL != nil {
+                    let destinations = services.allSaveDestinations
+                    if destinations.count == 1, let destination = destinations.first {
+                        Button("Save to \(destination.name)", systemImage: "bookmark") { save(article, to: destination) }
+                            .disabled(actionRequest != nil)
+                    } else if destinations.count > 1 {
+                        Menu("Save to", systemImage: "bookmark") {
+                            ForEach(destinations) { destination in
+                                Button(destination.name) { save(article, to: destination) }
+                            }
+                        }.disabled(actionRequest != nil)
+                    }
+                }
+                if services.hasManualWebhook(for: entry.feedId, folderIds: Set(feedFolders.map(\.id))) {
+                    Button("Send to webhook", systemImage: "paperplane") { sendWebhook() }
+                        .disabled(actionRequest != nil)
+                }
+                Button("Report a problem…", systemImage: "exclamationmark.bubble") {
+                    reportTarget = ReportTarget(article: article)
+                }
+            }
             if fullTextAvailable { fullTextMenu }
             Button("Copy link", systemImage: "link") {
                 if let originalURL { UIPasteboard.general.url = originalURL }
@@ -516,6 +600,66 @@ struct ArticleReader: View {
             .disabled(originalURL == nil)
         }
         .accessibilityIdentifier("reader-more")
+    }
+
+    private func save(_ article: Article, to destination: ReaderSaveDestination) {
+        guard actionRequest == nil else { return }
+        let request = UUID()
+        let tags = feedFolders.map(\.title)
+        actionRequest = request
+        actionStatus = "Saving to \(destination.name)…"
+        Task {
+            defer { if actionRequest == request { actionRequest = nil } }
+            do {
+                var note: String?
+                switch destination {
+                case .readwise:
+                    try await api.saveToReadwise(url: article.url, title: article.summary.title)
+                case let .destination(target):
+                    note = try await api.saveToDestination(id: target.id, url: article.url, title: article.summary.title, tags: tags)
+                }
+                guard actionRequest == request else { return }
+                if let note, !note.isEmpty {
+                    actionStatus = "Saved to \(destination.name). \(note)"
+                } else {
+                    actionStatus = "Saved to \(destination.name)"
+                }
+            } catch PaperError.expiredSignIn {
+                if actionRequest == request { actionStatus = nil; onExpired() }
+            } catch {
+                if actionRequest == request { actionStatus = "Could not save. " + error.localizedDescription }
+            }
+        }
+    }
+
+    private func sendWebhook() {
+        guard actionRequest == nil else { return }
+        let request = UUID()
+        let entryID = entry.id
+        actionRequest = request
+        actionStatus = "Sending to webhook…"
+        Task {
+            defer { if actionRequest == request { actionRequest = nil } }
+            do {
+                let message = try await api.sendToWebhook(entryId: entryID)
+                if actionRequest == request { actionStatus = message }
+            } catch PaperError.expiredSignIn {
+                if actionRequest == request { actionStatus = nil; onExpired() }
+            } catch {
+                if actionRequest == request { actionStatus = "Could not send to webhook. " + error.localizedDescription }
+            }
+        }
+    }
+
+    private func updateArticleLabels(_ targetEntryId: String, _ labels: [Article.Label]) {
+        guard let current = article, current.summary.id == targetEntryId else { return }
+        let updated = LabelManagement.applying(labels, to: current)
+        article = updated
+        buffer.replace(updated)
+        Task {
+            await offline.updateLabels(labels, for: targetEntryId)
+            await onUpdate()
+        }
     }
 
     private var exportHighlightsButton: some View {
@@ -727,6 +871,7 @@ struct ArticleReader: View {
 
     private func change(_ operation: ArticleOperation, automatic: Bool = false) {
         guard let entry = stories.selected, entry.id == self.entry.id else { return }
+        if !automatic, operation == .unread { autoReadHandled = entry.id }
         Task {
             guard await stories.update(entry, operation: operation, api: api, offline: offline, onExpired: onExpired)
             else { return }
