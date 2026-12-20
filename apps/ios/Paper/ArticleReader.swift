@@ -94,6 +94,7 @@ struct ArticleReader: View {
     @State private var issue: String?
     @State private var retry = 0
     @State private var link: BrowserLink?
+    @State private var showingLabels = false
 
     let entry: Entry
     let api: PaperAPI
@@ -108,6 +109,7 @@ struct ArticleReader: View {
     let onUpdate: @MainActor () async -> Void
     var initialArticle: Article? = nil
     var passage: PassageAnchor? = nil
+    var availableLabels: [SyncLabel] = []
 
     var nextFolder: FolderPage? = nil
     var openFolder: ((FolderPage) -> Void)? = nil
@@ -156,6 +158,10 @@ struct ArticleReader: View {
         .sheet(item: $editor) { NoteEditor(target: $0, store: highlights) }
         .sheet(item: $export) { HighlightShareSheet(request: $0, api: api, onExpired: onExpired) }
         .sheet(item: $discussion) { DiscussionSheet(target: $0, api: api, onExpired: onExpired) }
+        .sheet(isPresented: $showingLabels) {
+            ArticleLabelsSheet(entryId: entry.id, assigned: article?.labels ?? [], availableLabels: availableLabels,
+                               api: api, onChanged: updateArticleLabels, onExpired: onExpired)
+        }
         .task(id: offline.isOnline && scenePhase == .active) {
             guard offline.isOnline, scenePhase == .active else { services = ReaderServices(); return }
             do {
@@ -509,6 +515,8 @@ struct ArticleReader: View {
         Menu("More", systemImage: "ellipsis") {
             safariButton
             exportHighlightsButton
+            Button("Labels…", systemImage: "tag") { showingLabels = true }
+                .disabled(!offline.isOnline || article?.summary.id != entry.id)
             if fullTextAvailable { fullTextMenu }
             Button("Copy link", systemImage: "link") {
                 if let originalURL { UIPasteboard.general.url = originalURL }
@@ -516,6 +524,14 @@ struct ArticleReader: View {
             .disabled(originalURL == nil)
         }
         .accessibilityIdentifier("reader-more")
+    }
+
+    private func updateArticleLabels(_ labels: [Article.Label]) {
+        guard let current = article else { return }
+        let updated = LabelManagement.applying(labels, to: current)
+        article = updated
+        buffer.replace(updated)
+        Task { await offline.recordOpened(updated); await onUpdate() }
     }
 
     private var exportHighlightsButton: some View {
