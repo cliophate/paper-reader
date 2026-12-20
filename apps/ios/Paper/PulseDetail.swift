@@ -12,7 +12,7 @@ struct PulseDetail: View {
     @Bindable var library: PulseLibraryModel
     let showToast: Bool
     let openEntry: (String) -> Void
-    let onClose: () -> Void
+    let onClose: (String) -> Void
     let onExpired: @MainActor () -> Void
     let onUpdate: @MainActor () async -> Void
 
@@ -24,18 +24,26 @@ struct PulseDetail: View {
             Group {
                 if let collection {
                     collectionContent(collection)
-                } else if library.loading && library.payload == nil {
+                } else if library.payload == nil && library.issue == nil {
                     ProgressView("Loading collection")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ContentUnavailableView {
                         Label("Collection unavailable", systemImage: "waveform.path.ecg")
                     } description: {
-                        Text("This collection is no longer available.")
+                        Text(library.issue ?? "This collection is no longer available.")
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task(id: collectionID) {
+                if library.payload == nil && !library.loading {
+                    await library.refresh(model: model, onExpired: onExpired)
+                }
+                if library.payload != nil {
+                    await library.beginVisit(collectionID: collectionID, model: model, onExpired: onExpired)
+                }
+            }
 
             if showToast, let toast = library.toast {
                 PulseToastBar(
@@ -77,7 +85,7 @@ struct PulseDetail: View {
                                     model: model,
                                     onExpired: onExpired
                                 )
-                                if saved { onClose() }
+                                if saved { onClose(collection.id) }
                             }
                         }
                         .disabled(!online)
@@ -96,7 +104,7 @@ struct PulseDetail: View {
                         onExpired: onExpired
                     )
                     if choice?.isHidden == true {
-                        onClose()
+                        onClose(collection.id)
                     }
                 }
             }
@@ -111,7 +119,7 @@ struct PulseDetail: View {
                         model: model,
                         onExpired: onExpired
                     )
-                    if merged { onClose() }
+                    if merged { onClose(collection.id) }
                     return merged
                 }
             }
@@ -285,7 +293,7 @@ struct PulseDetail: View {
                     .foregroundStyle(theme.muted)
                     .padding(.vertical, 12)
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
                         PulseSourceRow(
                             source: source,

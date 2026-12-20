@@ -162,8 +162,8 @@ final class LibraryFeatureRoutes {
                     let resolvedID = self.pulse.collection(id: collectionID)?.id ?? collectionID
                     self.reader = .article(LinkedArticle(link: .entry(entryID), pulseCollectionID: resolvedID))
                 },
-                onClose: {
-                    if case .pulse = self.reader { self.reader = nil }
+                onClose: { closedID in
+                    if self.reader?.pulseCollectionID == closedID { self.reader = nil }
                 },
                 onExpired: onExpired,
                 onUpdate: onUpdate

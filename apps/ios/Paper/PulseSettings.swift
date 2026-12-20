@@ -82,6 +82,7 @@ struct PulseSettingsSheet: View {
                         .disabled(busy)
                 }
             }
+            .interactiveDismissDisabled(busy)
         }
         .tint(theme.signal)
     }
@@ -216,6 +217,7 @@ struct StoryChoiceSheet: View {
                         .disabled(busy || !online)
                 }
             }
+            .interactiveDismissDisabled(busy)
         }
         .tint(theme.signal)
     }
@@ -313,6 +315,7 @@ struct PulseMergeSheet: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .disabled(busy)
                         }
                     }
                 }
@@ -322,6 +325,7 @@ struct PulseMergeSheet: View {
             .background(theme.bg.ignoresSafeArea())
             .navigationTitle("Merge collection")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(busy)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }

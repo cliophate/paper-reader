@@ -4,7 +4,7 @@ import SwiftUI
 final class PulseLibraryModel {
     struct Toast: Identifiable, Equatable {
         enum Kind: Equatable {
-            case markRead(count: Int, undoTokens: [String])
+            case markRead(count: Int, undoTokens: [String], entryIDs: [String])
             case feedback(id: String, message: String)
         }
 
@@ -13,7 +13,7 @@ final class PulseLibraryModel {
 
         var message: String {
             switch kind {
-            case .markRead(let count, _):
+            case .markRead(let count, _, _):
                 count == 0 ? "Nothing to mark read" : "Marked \(count) read"
             case .feedback(_, let message):
                 message
@@ -22,13 +22,19 @@ final class PulseLibraryModel {
 
         var canUndo: Bool {
             switch kind {
-            case .markRead(let count, let tokens): count > 0 && !tokens.isEmpty
+            case .markRead(let count, let tokens, let entryIDs):
+                count > 0 && (!tokens.isEmpty || !entryIDs.isEmpty)
             case .feedback: true
             }
         }
     }
 
-    private(set) var payload: PulsePayload?
+    private(set) var payload: PulsePayload? {
+        didSet {
+            partitioned = PulseRules.partition(payload?.collections ?? [])
+        }
+    }
+    private(set) var partitioned = PulseRules.partition([])
     private(set) var loading = false
     private(set) var showingCached = false
     private(set) var issue: String?
@@ -46,10 +52,6 @@ final class PulseLibraryModel {
 
     @ObservationIgnored private var activeVisit: (id: String, sequence: Int)?
     @ObservationIgnored private var requestID = UUID()
-
-    var partitioned: PulseRules.PartitionedSections {
-        PulseRules.partition(payload?.collections ?? [])
-    }
 
     func collection(id: String) -> PulseCollection? {
         payload?.collection(for: id)
@@ -128,22 +130,39 @@ final class PulseLibraryModel {
     }
 
     func beginVisit(collectionID: String?, model: LibraryModel, onExpired: @MainActor () -> Void) async {
-        if let collectionID, let resolved = collection(id: collectionID) {
+        let next: (id: String, sequence: Int)?
+        if let collectionID {
+            guard let resolved = collection(id: collectionID) else { return }
             if activeVisit?.id == resolved.id { return }
-            await finishVisit(model: model, onExpired: onExpired)
-            activeVisit = (id: resolved.id, sequence: resolved.revision)
-        } else if collectionID == nil {
-            await finishVisit(model: model, onExpired: onExpired)
+            next = (id: resolved.id, sequence: resolved.revision)
+        } else {
+            next = nil
+        }
+        let leaving = activeVisit
+        // Record the new visit synchronously before awaiting so rapid A -> B -> C
+        // navigation never lets B's suspended task overwrite C.
+        activeVisit = next
+        if let leaving {
+            await acknowledgeVisit(leaving, model: model, onExpired: onExpired)
         }
     }
 
     func finishVisit(model: LibraryModel, onExpired: @MainActor () -> Void) async {
         guard let leaving = activeVisit else { return }
         activeVisit = nil
+        await acknowledgeVisit(leaving, model: model, onExpired: onExpired)
+    }
+
+    private func acknowledgeVisit(
+        _ leaving: (id: String, sequence: Int),
+        model: LibraryModel,
+        onExpired: @MainActor () -> Void
+    ) async {
         guard model.offline.canRequestServer else { return }
         do {
             try await model.api.visitPulse(collectionID: leaving.id, sequence: leaving.sequence)
             guard !Task.isCancelled else { return }
+            requestID = UUID()
             if let updated = payload?.acknowledgingVisit(collectionID: leaving.id, sequence: leaving.sequence) {
                 payload = updated
                 await model.offline.savePulse(updated)
@@ -203,11 +222,13 @@ final class PulseLibraryModel {
             guard model.offline.canRequestServer else { throw PaperError.unreachable }
             let result = try await model.api.markPulseEntriesRead(ids: requested, expectedRevisions: expectedRevisions)
             guard !Task.isCancelled else { return false }
+            requestID = UUID()
             if let updated = payload?.markingRead(Set(requested)) {
                 payload = updated
                 await model.offline.savePulse(updated)
             }
-            toast = Toast(kind: .markRead(count: result.count, undoTokens: result.undoTokens))
+            let fallbackIDs = result.undoTokens.isEmpty && result.revisions.isEmpty ? requested : []
+            toast = Toast(kind: .markRead(count: result.count, undoTokens: result.undoTokens, entryIDs: fallbackIDs))
             await onUpdate()
             return true
         } catch PaperError.expiredSignIn {
@@ -234,8 +255,12 @@ final class PulseLibraryModel {
         do {
             guard model.offline.canRequestServer else { throw PaperError.unreachable }
             switch current.kind {
-            case .markRead(_, let tokens):
-                try await model.api.undoPulseRead(tokens)
+            case .markRead(_, let tokens, let entryIDs):
+                if !tokens.isEmpty {
+                    try await model.api.undoPulseRead(tokens)
+                } else if !entryIDs.isEmpty {
+                    try await model.api.markPulseEntriesUnread(ids: entryIDs)
+                }
                 if toast?.id == current.id { toast = nil }
                 await refresh(model: model, onExpired: onExpired)
                 await onUpdate()
@@ -303,6 +328,9 @@ final class PulseLibraryModel {
     ) async -> Bool {
         do {
             guard model.offline.canRequestServer else { throw PaperError.unreachable }
+            if activeVisit?.id == clusterID {
+                await finishVisit(model: model, onExpired: onExpired)
+            }
             let feedback = try await model.api.pulseFeedback(
                 action: action,
                 clusterID: clusterID,
@@ -310,6 +338,7 @@ final class PulseLibraryModel {
                 targetClusterID: targetClusterID
             )
             guard !Task.isCancelled else { return false }
+            requestID = UUID()
             await refresh(model: model, onExpired: onExpired)
             let message: String
             switch action {
@@ -492,16 +521,34 @@ struct PulseLibrary: View {
         return List {
             StoryListHeader(title: "Pulse", subtitle: subtitle, visible: $titleVisible)
 
-            PaperSegments(
-                selection: $library.section,
-                values: PulseSection.allCases,
-                title: \.title,
-                label: "Pulse sections",
-                identifier: "pulse-section-picker",
-                sizeToContent: true
-            )
-            .fixedSize(horizontal: false, vertical: true)
-            .listRowInsets(.init(top: 4, leading: 16, bottom: 8, trailing: 16))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(PulseSection.allCases) { item in
+                        let active = library.section == item
+                        Button {
+                            library.section = item
+                        } label: {
+                            Text(item.title)
+                                .font(.inter(13, active ? .semibold : .medium, relativeTo: .footnote))
+                                .foregroundStyle(active ? theme.ink : theme.muted)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 36)
+                                .background(active ? theme.panelStrong : theme.soft, in: .capsule)
+                                .overlay {
+                                    if active { Capsule().strokeBorder(theme.line) }
+                                }
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                        .accessibilityIdentifier("pulse-section-\(item.rawValue)")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+            }
+            .accessibilityIdentifier("pulse-section-picker")
+            .listRowInsets(.init(top: 4, leading: 0, bottom: 8, trailing: 0))
             .listRowBackground(theme.panel)
             .listRowSeparator(.hidden)
 

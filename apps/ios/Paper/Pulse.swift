@@ -172,7 +172,7 @@ struct PulseCollection: Codable, Identifiable, Equatable, Sendable {
                 case .read: return source.read
                 }
             }
-            .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+            .sorted { $0.timestamp > $1.timestamp }
     }
 
     func visibleCatchUp(summariesEnabled: Bool) -> (latest: [PulseSummaryLine], background: [PulseSummaryLine]) {
@@ -589,7 +589,8 @@ extension PaperAPI {
         let segment = try Self.pulsePathSegment(collectionID)
         let response: Response = try await post(
             "/api/discussion/collection/\(segment)/suggestions",
-            body: Body(revision: revision, refresh: refresh)
+            body: Body(revision: revision, refresh: refresh),
+            timeout: 90
         )
         return response.questions
     }
@@ -609,7 +610,8 @@ extension PaperAPI {
         let segment = try Self.pulsePathSegment(collectionID)
         return try await post(
             "/api/discussion/collection/\(segment)/answer",
-            body: Body(revision: revision, question: question, previousAnswer: previousAnswer)
+            body: Body(revision: revision, question: question, previousAnswer: previousAnswer),
+            timeout: 90
         )
     }
 
@@ -667,7 +669,7 @@ extension PaperAPI {
                 if let returned = result.revisions {
                     revisions.merge(returned) { _, latest in latest }
                 }
-                if let token = result.undoToken {
+                if let token = result.undoToken, !token.isEmpty {
                     undoTokens.append(token)
                 }
                 completed += batch.count
@@ -692,6 +694,23 @@ extension PaperAPI {
         }
 
         return PulseMarkReadResult(count: uniqueIDs.count, revisions: revisions, undoTokens: undoTokens)
+    }
+
+    @concurrent
+    func markPulseEntriesUnread(ids: [String]) async throws {
+        struct Body: Encodable, Sendable {
+            let ids: [String]
+            let operation = "unread"
+            let origin = "pulse"
+        }
+        struct Response: Decodable, Sendable {
+            let ok: Bool
+        }
+        for offset in stride(from: 0, to: ids.count, by: 1_000) {
+            let batch = Array(ids[offset..<min(offset + 1_000, ids.count)])
+            let result: Response = try await post("/api/entries/state", body: Body(ids: batch))
+            guard result.ok else { throw PaperError.invalidResponse }
+        }
     }
 
     @concurrent

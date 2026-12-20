@@ -19,6 +19,8 @@ struct PulseQuestions: View {
     @State private var expandedSources: Set<UUID> = []
     @State private var suggestionsRequestID = UUID()
     @State private var answerRequestID = UUID()
+    @State private var suggestionsTask: Task<Void, Never>?
+    @State private var answerTask: Task<Void, Never>?
 
     let collection: PulseCollection
     let revision: String
@@ -44,7 +46,7 @@ struct PulseQuestions: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 Button("New suggestions") {
-                    Task { await loadSuggestions(refresh: true) }
+                    startSuggestions(refresh: true)
                 }
                 .font(.inter(13, .semibold, relativeTo: .footnote))
                 .foregroundStyle(theme.signal)
@@ -56,7 +58,7 @@ struct PulseQuestions: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(suggestions, id: \.self) { suggestion in
                         Button {
-                            Task { await ask(suggestion, previousAnswer: nil, isCustom: false) }
+                            startAsk(suggestion, previousAnswer: nil, isCustom: false)
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "sparkles")
@@ -112,14 +114,14 @@ struct PulseQuestions: View {
                     .submitLabel(.send)
                     .onSubmit {
                         if !asking && !trimmedQuestion.isEmpty && !tooLong && offline.isOnline {
-                            Task { await ask(question, previousAnswer: nil, isCustom: true) }
+                            startAsk(question, previousAnswer: nil, isCustom: true)
                         }
                     }
                     .disabled(asking || !offline.isOnline)
                     .accessibilityIdentifier("pulse-custom-question")
 
                 Button {
-                    Task { await ask(question, previousAnswer: nil, isCustom: true) }
+                    startAsk(question, previousAnswer: nil, isCustom: true)
                 } label: {
                     Text("Ask")
                         .font(.inter(14, .semibold))
@@ -165,6 +167,7 @@ struct PulseQuestions: View {
             RoundedRectangle(cornerRadius: 14).strokeBorder(theme.line)
         }
         .task(id: "\(collection.id):\(revision)") {
+            cancelPending()
             suggestions = []
             suggestionsError = nil
             replies = []
@@ -173,6 +176,30 @@ struct PulseQuestions: View {
             question = ""
             await loadSuggestions(refresh: false)
         }
+        .onDisappear {
+            cancelPending()
+        }
+    }
+
+    private func cancelPending() {
+        suggestionsTask?.cancel()
+        suggestionsTask = nil
+        answerTask?.cancel()
+        answerTask = nil
+        suggestionsRequestID = UUID()
+        answerRequestID = UUID()
+        loadingSuggestions = false
+        asking = false
+    }
+
+    private func startSuggestions(refresh: Bool) {
+        suggestionsTask?.cancel()
+        suggestionsTask = Task { await loadSuggestions(refresh: refresh) }
+    }
+
+    private func startAsk(_ rawQuestion: String, previousAnswer: String?, isCustom: Bool) {
+        answerTask?.cancel()
+        answerTask = Task { await ask(rawQuestion, previousAnswer: previousAnswer, isCustom: isCustom) }
     }
 
     private func replyView(_ reply: Reply) -> some View {
@@ -194,7 +221,7 @@ struct PulseQuestions: View {
             HStack(spacing: 16) {
                 Button("Tell me more") {
                     let previous = reply.answer.entryIds.isEmpty ? "" : reply.answer.text
-                    Task { await ask(reply.question, previousAnswer: previous, isCustom: false) }
+                    startAsk(reply.question, previousAnswer: previous, isCustom: false)
                 }
                 .font(.inter(13, .semibold, relativeTo: .footnote))
                 .foregroundStyle(theme.signal)
