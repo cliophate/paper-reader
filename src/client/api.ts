@@ -16,7 +16,7 @@ import type { OrganizationRequest, OrganizationResponse, OrganizationView } from
 import type { PulsePayload, StoryChoice } from '../shared/pulse'
 import type { CollectionAnswer } from '../shared/discussion'
 import type { ConnectionsSettings, ConnectionsUpdate, DestinationUpdate, SaveDestination, SaveDestinationId } from '../shared/connections'
-import type { BriefingGenerationStatus, BriefingKind, BriefingReadResult } from '../shared/briefings'
+import type { BriefingGenerationStatus, BriefingKind, BriefingMarkAllReadResult, BriefingReadResult } from '../shared/briefings'
 import type { DeliveryHistoryItem, SmtpUpdate } from '../shared/briefing-delivery'
 import type { ActivityRecord, ArticleReport, BriefingDetail, BriefingSummary, CoverageFeedback, Entry, EntryPage, FullArticle, MuteFilter, NavigationPayload, StreamRef, XThreadPost } from './types'
 
@@ -156,6 +156,7 @@ export const api = {
   briefing: (id: string, signal?: AbortSignal) => request<BriefingDetail>(`/api/briefings/${encodeURIComponent(id)}`, { signal: sourceRequestSignal(signal) }),
   generateBriefing: (kind: BriefingKind) => request<BriefingGenerationStatus>('/api/briefings/generate', { method: 'POST', body: JSON.stringify({ kind }) }),
   briefingGenerationStatus: (signal: AbortSignal) => request<BriefingGenerationStatus>('/api/briefings/generate/status', { signal: sourceRequestSignal(signal) }),
+  markAllBriefingsRead: () => request<BriefingMarkAllReadResult>('/api/briefings/read', { method: 'POST', body: '{}' }),
   markBriefingRead: (id: string) => request<BriefingReadResult>(`/api/briefings/${encodeURIComponent(id)}/read`, { method: 'POST', body: '{}' }),
   briefingFeedback: (id: string, feedback: 'useful' | 'too_broad' | 'missed') =>
     request<{ ok: boolean; feedback: string }>(`/api/briefings/${encodeURIComponent(id)}/feedback`, { method: 'POST', body: JSON.stringify({ feedback }) }),

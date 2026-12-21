@@ -2026,7 +2026,7 @@ function Reader() {
       </main></> : <ErrorBoundary key={view} fallback={<p className="topics-library panel" role="alert">Could not open this library.</p>}>
         <Suspense fallback={<p className="topics-library panel" role="status">Loading library...</p>}>
         {view === 'highlights' ? <Highlights online={online} onBack={openSources} onNavigate={navigateLink} /> : view === 'briefings'
-        ? <BriefingLibrary online={online} generationAvailable={status.briefingConfigured} onGenerated={() => void loadStatus().catch(() => {})}
+        ? <BriefingLibrary online={online} generationAvailable={status.briefingConfigured} unreadCount={status.unreadBriefings} onMarkedAllRead={() => { setStatus(current => ({ ...current, unreadBriefings: 0 })); void loadStatus().catch(() => {}) }} onGenerated={() => void loadStatus().catch(() => {})}
           onBack={openSources} onNavigate={navigateLink} refreshKey={topicsRefreshKey} onOpenEntry={id => void openTopicEntry(id)} onMarkedRead={ids => {
           const changed = new Set(ids)
           setEntries(current => current.map(entry => changed.has(entry.id) ? { ...entry, read: true } : entry))

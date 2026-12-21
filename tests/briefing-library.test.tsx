@@ -12,7 +12,7 @@ import type { Entry } from '../src/client/types'
 import type { BriefingDetail, BriefingReadResult } from '../src/shared/briefings'
 
 vi.mock('../src/client/api', () => ({
-  api: { briefings: vi.fn(), briefing: vi.fn(), briefingFeedback: vi.fn(), markBriefingRead: vi.fn(), generateBriefing: vi.fn(), briefingGenerationStatus: vi.fn() },
+  api: { briefings: vi.fn(), briefing: vi.fn(), briefingFeedback: vi.fn(), markBriefingRead: vi.fn(), markAllBriefingsRead: vi.fn(), generateBriefing: vi.fn(), briefingGenerationStatus: vi.fn() },
   playback: { setLocked: vi.fn(), clear: vi.fn() },
 }))
 let root: Root, container: HTMLDivElement, detail: BriefingDetail
@@ -35,7 +35,7 @@ beforeEach(() => {
 })
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.resetAllMocks(); vi.unstubAllGlobals() })
 const button = (name: string, scope: ParentNode = container) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === name)!
-const render = async (refreshKey = 0) => { await act(async () => root.render(<BriefingLibrary online generationAvailable={false} onGenerated={() => {}} onBack={() => {}} onOpenEntry={open} onMarkedRead={changed} refreshKey={refreshKey} />)) }
+const render = async (refreshKey = 0, extra: { unreadCount?: number; onMarkedAllRead?: () => void } = {}) => { await act(async () => root.render(<BriefingLibrary online generationAvailable={false} onGenerated={() => {}} onBack={() => {}} onOpenEntry={open} onMarkedRead={changed} refreshKey={refreshKey} {...extra} />)) }
 const click = async (element: HTMLElement) => { await act(async () => element.click()) }
 
 describe('briefing web flow', () => {
@@ -233,5 +233,47 @@ describe('briefing web flow', () => {
     expect(button('Briefing read').disabled).toBe(true)
     expect(container.querySelectorAll('[data-read="true"]')).toHaveLength(2)
     expect(container.querySelector('.briefing-list .active .briefing-status')?.textContent).toBe('Read')
+  })
+})
+
+describe('mark all briefings read', () => {
+  const acknowledgedAt = '2026-11-14T10:00:00Z'
+  it('confirms with the full unread count, can be cancelled, and retries after an error', async () => {
+    const onMarkedAllRead = vi.fn()
+    vi.mocked(api.markAllBriefingsRead).mockRejectedValueOnce(new Error('Network down')).mockResolvedValue({ count: 120, acknowledgedAt })
+    await render(0, { unreadCount: 120, onMarkedAllRead })
+    await click(button('Mark all read'))
+    expect(document.body.textContent).toContain('Mark all briefings read?')
+    expect(document.body.textContent).toContain('Mark 120 unread briefings as read?')
+    expect(document.body.textContent).toContain('Source articles stay unread.')
+    await click(button('Cancel', document.body))
+    expect(document.body.textContent).not.toContain('Mark all briefings read?')
+    expect(api.markAllBriefingsRead).not.toHaveBeenCalled()
+    await click(button('Mark all read'))
+    await click(button('Mark all briefings read', document.body))
+    expect(document.body.querySelector('[role="alert"]')!.textContent).toContain('Network down')
+    expect(onMarkedAllRead).not.toHaveBeenCalled()
+    await click(button('Mark all briefings read', document.body))
+    expect(onMarkedAllRead).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).not.toContain('Mark all briefings read?')
+  })
+
+  it('marks briefings read in place and leaves source articles unread', async () => {
+    vi.mocked(api.markAllBriefingsRead).mockImplementation(async () => {
+      const acknowledged = { ...detail, status: 'acknowledged', acknowledgedAt }
+      vi.mocked(api.briefings).mockResolvedValue([acknowledged]); vi.mocked(api.briefing).mockResolvedValue(acknowledged)
+      return { count: 1, acknowledgedAt }
+    })
+    await render()
+    expect(container.querySelector('.briefing-status')!.textContent).toBe('2 unread')
+    await click(button('Mark all read'))
+    expect(document.body.textContent).toContain('Mark 1 unread briefing as read?')
+    await click(button('Mark all briefings read', document.body))
+    expect(container.querySelector('.briefing-status')!.textContent).toBe('Read · 2 unread')
+    expect(container.querySelector('.briefing-status')!.classList.contains('is-read')).toBe(true)
+    expect(container.textContent).toContain('Briefing marked read. 2 of 2 source stories unread')
+    expect(button('Mark briefing read').disabled).toBe(false)
+    expect(changed).not.toHaveBeenCalled()
+    expect([...container.querySelectorAll('button')].some(item => item.textContent === 'Mark all read')).toBe(false)
   })
 })

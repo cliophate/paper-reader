@@ -57,6 +57,11 @@ export interface BriefingReadResult {
   sourceIds: string[]
 }
 
+export interface BriefingMarkAllReadResult {
+  count: number
+  acknowledgedAt: string
+}
+
 export type BriefingKind = BriefingSummary['kind']
 
 type BriefingJob = { kind: BriefingKind; startedAt: string; jobId: string }

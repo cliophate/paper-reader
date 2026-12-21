@@ -113,6 +113,7 @@ it('discovers capabilities and serves the spec only after authentication', async
   expect(spec.paths['/api/sync/changes'].get.operationId).toBe('getChanges')
   expect(spec.paths['/api/briefings/generate'].post.responses).toHaveProperty('202')
   expect(spec.paths['/api/briefings/generate/status'].get.responses).toHaveProperty('200')
+  expect(spec.paths['/api/briefings/read'].post.operationId).toBe('markAllBriefingsRead')
   expect(await json(request('/api/briefings/generate/status'))).toEqual({ status: 'idle' })
   expect((await request('/api/briefings/generate', { method: 'POST' })).status).toBe(503)
   expect(await json(request('/api/status'))).toMatchObject({
@@ -222,6 +223,8 @@ it('replays batches in order and includes reading, playback, state and briefing 
   expect((await post('/api/playback/batch', { items: Array(201).fill(playback) })).status).toBe(400)
   await json(post('/api/entries/state', { ids: [entryId], operation: 'star', expectedRevisions: { [entryId]: single.state.stateRevision } }))
   await json(post('/api/briefings/edition/feedback', { feedback: 'useful' }))
+  expect(await json(post('/api/briefings/read', {}))).toEqual({ count: 1, acknowledgedAt: expect.any(String) })
+  expect(await json(post('/api/briefings/read', {}))).toMatchObject({ count: 0 })
   const changes = await json(request(`/api/sync/changes?since=${cursor}`))
   expect(changes.readingProgress).toContainEqual({ entryId, position: 0.3, updatedAt: saved.updatedAt })
   expect(changes.playback).toContainEqual(playback)

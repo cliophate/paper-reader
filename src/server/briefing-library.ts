@@ -1,4 +1,4 @@
-import type { BriefingDetail, BriefingReadResult, BriefingSummary } from '../shared/briefings.js'
+import type { BriefingDetail, BriefingMarkAllReadResult, BriefingReadResult, BriefingSummary } from '../shared/briefings.js'
 import type { BriefingRecord, PaperDatabase } from './db.js'
 import { plainText } from './text.js'
 
@@ -38,6 +38,10 @@ export class BriefingLibraryService {
     const work = this.performMarkRead(id).finally(() => this.pending.delete(id))
     this.pending.set(id, work)
     return work
+  }
+
+  markAllRead(): BriefingMarkAllReadResult {
+    return this.db.markAllBriefingsAcknowledged()
   }
 
   private async performMarkRead(id: string): Promise<BriefingReadResult> {
