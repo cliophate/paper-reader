@@ -180,7 +180,7 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
       {error && <p className="form-error" role="alert">{error} <button onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
       {loading && <p className="briefing-empty">Loading briefings</p>}
       {!error && !loading && !briefings.length && <div className="briefing-empty"><h2>{online ? 'No briefings yet' : 'No briefings saved offline'}</h2></div>}
-      {briefings.map(item => <button key={item.id} className={selectedId === item.id ? 'active' : ''} disabled={readPending} onClick={() => { setSelectedId(item.id); setReadError('') }}>
+      {briefings.map(item => <button key={item.id} className={selectedId === item.id ? 'active' : ''} disabled={readPending || markAllPending} onClick={() => { setSelectedId(item.id); setReadError('') }}>
         <span className="briefing-kind">{item.kind}</span><strong>{briefingTitle(item.subject)}</strong>
         <span className="briefing-delivery">{deliveryStatus(item)}</span>
         <span className={`briefing-status ${item.acknowledgedAt ? 'is-read' : ''}`}>{briefingStatus(item)}</span>
@@ -190,7 +190,7 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
     <div className="briefing-preview">
       {detailLoading && !detail ? <p role="status">Loading briefing...</p> : detail ? <>
         <div className="briefing-preview-bar">
-          <button className="briefing-back icon-button" disabled={readPending} onClick={() => setSelectedId('')} aria-label="Back to briefings"><Icon name="back" /></button>
+          <button className="briefing-back icon-button" disabled={readPending || markAllPending} onClick={() => setSelectedId('')} aria-label="Back to briefings"><Icon name="back" /></button>
           <div className="briefing-preview-title"><strong>{briefingTitle(detail.subject)}</strong><span>{deliveryStatus(detail)} · {detail.entryCount} source {detail.entryCount === 1 ? 'story' : 'stories'} · {briefingStatus(detail)}</span></div>
           {online && <div className="briefing-feedback" aria-label="Briefing feedback"><span>Was this useful?</span><button className={detail.feedback === 'useful' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('useful')}>Yes</button><button className={detail.feedback === 'too_broad' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('too_broad')}>Too much</button><button className={detail.feedback === 'missed' ? 'active' : ''} disabled={feedbackPending} onClick={() => void sendFeedback('missed')}>Missed</button></div>}
         </div>
@@ -199,7 +199,7 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
         <div className="briefing-content-scroll"><BriefingContent detail={detail} onOpenEntry={onOpenEntry} onNavigate={onNavigate} /></div>
         <div className="briefing-read-bar">
           <p role="status">{detail.acknowledgedAt ? 'Briefing marked read. ' : ''}{sourceReadStatus(detail)}</p>
-          <button className="briefing-read-button" disabled={!online || readPending || complete} onClick={() => { setReadError(''); setConfirming(true) }}><Icon name={complete ? 'check' : 'archive'} />{complete ? 'Briefing read' : 'Mark briefing read'}</button>
+          <button className="briefing-read-button" disabled={!online || readPending || markAllPending || complete} onClick={() => { setReadError(''); setConfirming(true) }}><Icon name={complete ? 'check' : 'archive'} />{complete ? 'Briefing read' : 'Mark briefing read'}</button>
         </div>
       </> : selectedId ? <div className="briefing-empty">
         <button className="briefing-back icon-button" onClick={() => setSelectedId('')} aria-label="Back to briefings"><Icon name="back" /></button>
