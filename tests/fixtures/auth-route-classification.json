@@ -108,6 +108,7 @@
   "POST /api/briefings/:id/feedback": "session-or-bearer",
   "POST /api/briefings/:id/read": "session-or-bearer",
   "POST /api/briefings/generate": "session-or-bearer",
+  "POST /api/briefings/read": "session-or-bearer",
   "POST /api/discussion": "session-or-bearer",
   "POST /api/discussion/collection/:id/answer": "session-or-bearer",
   "POST /api/discussion/collection/:id/suggestions": "session-or-bearer",

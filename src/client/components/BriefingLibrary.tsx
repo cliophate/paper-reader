@@ -5,9 +5,9 @@ import { loadBriefingDetail, loadBriefingList } from '../offline'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 
-export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate, refreshKey, online, generationAvailable, onGenerated }: {
+export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate, refreshKey, online, generationAvailable, onGenerated, unreadCount, onMarkedAllRead }: {
   onBack: () => void; onOpenEntry: (id: string) => void; onMarkedRead: (ids: string[]) => void; onNavigate?: MouseEventHandler<HTMLAnchorElement>; refreshKey: number
-  online: boolean; generationAvailable: boolean; onGenerated: () => void
+  online: boolean; generationAvailable: boolean; onGenerated: () => void; unreadCount?: number; onMarkedAllRead?: () => void
 }) {
   const [briefings, setBriefings] = useState<BriefingSummary[]>([])
   const [selectedId, setSelectedId] = useState('')
@@ -21,6 +21,9 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
   const [confirming, setConfirming] = useState(false)
   const [readPending, setReadPending] = useState(false)
   const [readError, setReadError] = useState('')
+  const [confirmingAll, setConfirmingAll] = useState(false)
+  const [markAllPending, setMarkAllPending] = useState(false)
+  const [markAllError, setMarkAllError] = useState('')
   const [kind, setKind] = useState<BriefingKind>('morning')
   const [job, setJob] = useState<BriefingGenerationStatus>({ status: 'idle' })
   const [starting, setStarting] = useState(false)
@@ -136,10 +139,30 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
     finally { setReadPending(false) }
   }
 
+  const markAllRead = async () => {
+    if (!online || markAllPending) return
+    mutation.current++
+    setMarkAllPending(true); setMarkAllError('')
+    try {
+      const result = await api.markAllBriefingsRead()
+      mutation.current++
+      const acknowledge = <T extends BriefingSummary>(item: T): T => item.acknowledgedAt ? item
+        : { ...item, acknowledgedAt: result.acknowledgedAt, status: item.status === 'delivered' ? 'acknowledged' : item.status }
+      setBriefings(current => current.map(acknowledge))
+      setDetail(current => current ? acknowledge(current) : current)
+      setConfirmingAll(false)
+      onMarkedAllRead?.()
+      setRetry(value => value + 1)
+    } catch (reason) { setMarkAllError(reason instanceof Error ? reason.message : 'Could not mark briefings read. Please try again.') }
+    finally { setMarkAllPending(false) }
+  }
+
+  const unreadBriefings = unreadCount ?? briefings.filter(item => !item.acknowledgedAt).length
   const complete = Boolean(detail?.acknowledgedAt && !detail.unreadCount)
   return <section className={`briefing-library panel ${selectedId ? 'has-selection' : ''}`}>
     <div className="briefing-list">
-      <header><button className="briefing-library-back mobile-back icon-button" onClick={onBack} aria-label="Back to sources"><Icon name="back" /></button><h1>Briefings</h1><span>{briefings.length}</span></header>
+      <header><button className="briefing-library-back mobile-back icon-button" onClick={onBack} aria-label="Back to sources"><Icon name="back" /></button><h1>Briefings</h1><span>{briefings.length}</span>
+        {unreadBriefings > 0 && <button className="briefing-mark-all" disabled={!online || markAllPending || readPending} onClick={() => { setMarkAllError(''); setConfirmingAll(true) }}>Mark all read</button>}</header>
       <div className="briefing-generate">
         <fieldset disabled={!online || !generationAvailable || starting || job.status === 'running'}>
           <select aria-label="Briefing edition" value={kind} onChange={event => setKind(event.target.value === 'evening' ? 'evening' : 'morning')}>
@@ -160,7 +183,7 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
       {briefings.map(item => <button key={item.id} className={selectedId === item.id ? 'active' : ''} disabled={readPending} onClick={() => { setSelectedId(item.id); setReadError('') }}>
         <span className="briefing-kind">{item.kind}</span><strong>{briefingTitle(item.subject)}</strong>
         <span className="briefing-delivery">{deliveryStatus(item)}</span>
-        <span className={`briefing-status ${item.acknowledgedAt && !item.unreadCount ? 'is-read' : ''}`}>{briefingStatus(item)}</span>
+        <span className={`briefing-status ${item.acknowledgedAt ? 'is-read' : ''}`}>{briefingStatus(item)}</span>
         <time>{formatDate(item.createdAt)}</time>
       </button>)}
     </div>
@@ -175,7 +198,7 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
         {detailError && <p className="form-error" role="alert">{detailError} <button onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
         <div className="briefing-content-scroll"><BriefingContent detail={detail} onOpenEntry={onOpenEntry} onNavigate={onNavigate} /></div>
         <div className="briefing-read-bar">
-          <p role="status">{complete ? 'Briefing marked read. ' : ''}{sourceReadStatus(detail)}</p>
+          <p role="status">{detail.acknowledgedAt ? 'Briefing marked read. ' : ''}{sourceReadStatus(detail)}</p>
           <button className="briefing-read-button" disabled={!online || readPending || complete} onClick={() => { setReadError(''); setConfirming(true) }}><Icon name={complete ? 'check' : 'archive'} />{complete ? 'Briefing read' : 'Mark briefing read'}</button>
         </div>
       </> : selectedId ? <div className="briefing-empty">
@@ -191,6 +214,12 @@ export function BriefingLibrary({ onBack, onOpenEntry, onMarkedRead, onNavigate,
       {detail.missingCount > 0 && <p className="muted">{detail.missingCount} source {detail.missingCount === 1 ? 'story is' : 'stories are'} no longer available. Paper will mark the remaining stories and this briefing read.</p>}
       {readError && <p className="form-error" role="alert">{readError}</p>}
       <div className="briefing-dialog-actions"><button disabled={readPending} onClick={() => setConfirming(false)}>Cancel</button><button className="briefing-read-button" disabled={!online || readPending} onClick={() => void markRead()}>{readPending ? 'Marking read...' : 'Mark briefing and stories read'}</button></div>
+    </Modal>}
+    {confirmingAll && <Modal title="Mark all briefings read?" className="briefing-read-dialog" busy={markAllPending} onClose={() => setConfirmingAll(false)}>
+      <p>Mark {unreadBriefings.toLocaleString()} unread {unreadBriefings === 1 ? 'briefing' : 'briefings'} as read?</p>
+      <p className="muted">Source articles stay unread.</p>
+      {markAllError && <p className="form-error" role="alert">{markAllError}</p>}
+      <div className="briefing-dialog-actions"><button disabled={markAllPending} onClick={() => setConfirmingAll(false)}>Cancel</button><button className="briefing-read-button" disabled={!online || markAllPending} onClick={() => void markAllRead()}>{markAllPending ? 'Marking read...' : 'Mark all briefings read'}</button></div>
     </Modal>}
   </section>
 }
@@ -254,7 +283,7 @@ function briefingTitle(subject: string) {
 }
 
 function briefingStatus(item: BriefingSummary) {
-  if (item.unreadCount) return `${item.unreadCount} unread`
+  if (item.unreadCount) return item.acknowledgedAt ? `Read · ${item.unreadCount} unread` : `${item.unreadCount} unread`
   return item.acknowledgedAt ? 'Read' : 'Source stories read'
 }
 

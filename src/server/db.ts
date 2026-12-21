@@ -2847,6 +2847,17 @@ export class PaperDatabase {
       .run(new Date().toISOString(), id)
   }
 
+  // Only delivered editions become 'acknowledged'. Undelivered and on-demand editions
+  // keep their status so delivery lookups never treat them as sent.
+  markAllBriefingsAcknowledged(): { count: number; acknowledgedAt: string } {
+    const acknowledgedAt = new Date().toISOString()
+    const result = this.db.prepare(`UPDATE briefings
+      SET status = CASE WHEN status = 'delivered' THEN 'acknowledged' ELSE status END,
+          acknowledged_at = ?
+      WHERE acknowledged_at IS NULL`).run(acknowledgedAt)
+    return { count: Number(result.changes), acknowledgedAt }
+  }
+
   setBriefingFeedback(id: string, feedback: BriefingFeedback) {
     this.db.prepare(`
       INSERT INTO briefing_feedback (briefing_id, feedback, created_at)

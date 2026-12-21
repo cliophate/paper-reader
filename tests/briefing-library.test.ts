@@ -140,3 +140,48 @@ describe('briefing acknowledgement', () => {
     expect(db.getBriefing(record.id)?.acknowledgedAt).toBeNull()
   })
 })
+
+describe('mark all briefings read', () => {
+  type Raw = { db: { prepare: (sql: string) => { all(): unknown[]; run(...args: unknown[]): unknown } } }
+  const raw = () => (db as unknown as Raw).db
+  const rows = () => raw().prepare('SELECT id, status, acknowledged_at AS at FROM briefings ORDER BY id').all() as Array<{ id: string; status: string; at: string | null }>
+
+  it('acknowledges every unread briefing past the list limit and leaves source articles unread', () => {
+    const record = seed()
+    for (let index = 0; index < 60; index++) db.createBriefing({ ...record, id: `bulk-${String(index).padStart(2, '0')}`, status: 'delivered', createdAt: `2026-11-1${index % 10}T08:00:00Z` }, [{ id: 'one', section: 'news' }])
+    const total = 61
+    expect(db.unreadBriefingCount()).toBe(total)
+    const library = new BriefingLibraryService(db, async () => {})
+    const result = library.markAllRead()
+    expect(result.count).toBe(total)
+    expect(Number.isNaN(Date.parse(result.acknowledgedAt))).toBe(false)
+    expect(db.unreadBriefingCount()).toBe(0)
+    expect(db.localEntry('one')!.read).toBe(false)
+    expect(db.localEntry('two')!.read).toBe(false)
+    expect(db.briefingReadCounts(record.id).unreadCount).toBe(2)
+  })
+
+  it('moves only delivered editions to acknowledged', () => {
+    const record = seed()
+    db.createBriefing({ ...record, id: 'delivered', status: 'delivered', cutoff: '2026-11-14T06:00:00Z' }, [])
+    db.createBriefing({ ...record, id: 'on-demand', status: 'on-demand', cutoff: '2026-11-14T09:00:00Z' }, [])
+    raw().prepare("UPDATE briefings SET delivered_at = ? WHERE id = 'delivered'").run('2026-11-14T06:05:00Z')
+    new BriefingLibraryService(db, async () => {}).markAllRead()
+    const byId = Object.fromEntries(rows().map(row => [row.id, row]))
+    expect(byId.delivered.status).toBe('acknowledged')
+    expect(byId['on-demand'].status).toBe('on-demand')
+    expect(byId.briefing.status).toBe('generated')
+    expect(Object.values(byId).every(row => row.at)).toBe(true)
+    expect(db.lastDeliveredCutoff()).toBe('2026-11-14T06:00:00Z')
+  })
+
+  it('keeps an earlier acknowledgement time and returns zero when nothing is unread', () => {
+    const record = seed()
+    db.createBriefing({ ...record, id: 'early', status: 'acknowledged', acknowledgedAt: '2026-11-13T09:00:00Z' }, [])
+    const library = new BriefingLibraryService(db, async () => {})
+    expect(library.markAllRead().count).toBe(1)
+    expect(rows().find(row => row.id === 'early')!.at).toBe('2026-11-13T09:00:00Z')
+    expect(library.markAllRead().count).toBe(0)
+    expect(rows().find(row => row.id === 'early')!.at).toBe('2026-11-13T09:00:00Z')
+  })
+})

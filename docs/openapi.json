@@ -313,6 +313,13 @@
         "responses": {"200": {"description": "Current or most recent on-demand job since Paper started.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BriefingGenerationStatus"}}}}, "default": {"$ref": "#/components/responses/Error"}}
       }
     },
+    "/api/briefings/read": {
+      "post": {
+        "operationId": "markAllBriefingsRead",
+        "description": "Mark every unread briefing read, including editions beyond the list limit. Source articles keep their read state.",
+        "responses": {"200": {"description": "Number of briefings marked read.", "content": {"application/json": {"schema": {"type": "object", "required": ["count", "acknowledgedAt"], "properties": {"count": {"type": "integer", "minimum": 0}, "acknowledgedAt": {"type": "string", "format": "date-time"}}}}}}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
     "/api/briefings/{id}": {
       "get": {
         "operationId": "getBriefing",

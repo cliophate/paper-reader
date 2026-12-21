@@ -1004,6 +1004,10 @@ app.delete('/api/pulse/feedback/:id', (request, response) => {
   response.json({ ok: true })
 })
 
+app.post('/api/briefings/read', (_request, response) => {
+  response.json(briefingLibrary.markAllRead())
+})
+
 app.get('/api/briefings/:id', (request, response) => {
   const briefing = database.getBriefing(String(request.params.id))
   if (!briefing) return response.status(404).json({ error: 'Briefing not found' })
