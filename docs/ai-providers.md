@@ -32,8 +32,10 @@ are available, Paper checks for at least three requests before starting. It
 includes only as many news stories as the remaining checks can cover.
 Retries also count toward the daily limit.
 
-Headline cleanup and Pulse grouping run after sync or on a timer. Opening a
-collection can request suggested questions automatically. Choosing **New
+Headline cleanup and Pulse grouping run after sync or on a timer. Pulse waits
+until 40 new articles are pending, or until the oldest has waited an hour,
+before it sends a grouping request. Opening a collection can request suggested
+questions automatically. Choosing **New
 suggestions**, asking a question and testing the connection are manual actions.
 Manual requests can still run when a background limit is reached. Scheduled
 mail and the internal briefing generation endpoint use the background limits.

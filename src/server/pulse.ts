@@ -14,9 +14,13 @@ const FUTURE_TOLERANCE = 60_000
 const DAY = 86_400_000
 const MAX_HEADLINE_LENGTH = 120
 const BATCH_SIZE = 120
-const CONTEXT_SIZE = 80
+const CONTEXT_SIZE = 24
+const EXISTING_SIZE = 40
+const TICK_MS = 15 * 60_000
 const CATCH_UP_BATCH_SIZE = 4
 const CATCH_UP_RETRY_MS = 15 * 60_000
+// Holds a small batch of new articles until it fills or its oldest article has waited long enough.
+export interface PulseCoalesce { minBatchSize: number; maxWaitMs: number }
 export type PulseModel = (prompt: string, input: unknown, schema: Record<string, unknown>) => Promise<unknown>
 export interface PulseGroup { id: string; headline: string; scope: string; entryIds: string[]; developments?: Record<string, string> }
 
@@ -41,7 +45,11 @@ export const PULSE_SCHEMA: Record<string, unknown> = {
 }
 
 export function pulseExtract(entry: Pick<Entry, 'contentHtml' | 'excerpt'>): string {
-  return plainText(entry.contentHtml || entry.excerpt).replace(/\s+/g, ' ').slice(0, 2400)
+  return plainText(entry.contentHtml || entry.excerpt).replace(/\s+/g, ' ').slice(0, 1200)
+}
+// A prefix of pulseExtract, so evidence quoted from it still validates.
+export function pulseGroupingExtract(entry: Pick<Entry, 'contentHtml' | 'excerpt'>): string {
+  return pulseExtract(entry).slice(0, 500)
 }
 const normalize = (text: string) => decodeHtmlText(text).normalize('NFKC').toLowerCase()
   .replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/[‐‑‒–—]/g, '-').replace(/\s+/g, ' ').trim()
@@ -345,7 +353,7 @@ export class PulseService {
 
   constructor(private readonly db: PaperDatabase, private readonly model: PulseModel, private enabled = true,
     private readonly now: () => number = Date.now, private readonly reviewModel: PulseModel = model,
-    private readonly catchUpModel: PulseModel = model) { this.model = shortPulseReferences(model) }
+    private readonly catchUpModel: PulseModel = model, private readonly coalesce?: PulseCoalesce) { this.model = shortPulseReferences(model) }
 
   setEnabled(enabled: boolean) {
     if (enabled === this.enabled) return
@@ -368,7 +376,7 @@ export class PulseService {
       }
       return this.refresh()
     }
-    this.timer = setInterval(tick, 5 * 60_000)
+    this.timer = setInterval(tick, TICK_MS)
     this.timer.unref()
     return tick()
   }
@@ -565,12 +573,16 @@ export class PulseService {
 
   private async run() {
     // Bound each run. Remaining backlog is picked up by the timer or next sync.
-    for (let batch = 0; batch < 4; batch += 1) {
+    for (let batch = 0; batch < 2; batch += 1) {
       if (!this.enabled) return
       const now = this.now()
       this.closeFinishedCollections(now)
       const fresh = await this.db.pulseCandidates(now - 7 * DAY, now + FUTURE_TOLERANCE, false, BATCH_SIZE)
       if (!this.enabled || !fresh.length) return
+      if (this.coalesce && fresh.length < this.coalesce.minBatchSize) {
+        const oldest = Math.min(...fresh.map(entry => entry.firstSeenAt > 0 ? entry.firstSeenAt : entry.timestamp))
+        if (now - oldest < this.coalesce.maxWaitMs) return
+      }
       await this.db.aiActivity.requireAllowance('grouping', 2)
       const context = this.db.pulseRelatedCandidates(fresh, now, CONTEXT_SIZE)
       const articles = [...fresh, ...context].map(entry => {
@@ -584,12 +596,12 @@ export class PulseService {
       // Closed stories take no articles. An archived one returns only while the reader follows it.
       const followed = new Set(this.db.storyChoices(now).filter(item => item.choice.kind === 'follow').map(item => item.id))
       const open = all.filter(collection => !collection.closed && (!collection.archived || !collection.sources.length || followed.has(collection.id)))
-      const existing = [...open].sort((a, b) => score(b) - score(a) || b.latestPublishedAt.localeCompare(a.latestPublishedAt)).slice(0, 100)
+      const existing = [...open].sort((a, b) => score(b) - score(a) || b.latestPublishedAt.localeCompare(a.latestPublishedAt)).slice(0, EXISTING_SIZE)
       const raw = await this.model(PULSE_PROMPT, {
-        articles: articles.map(entry => ({ id: entry.id, title: entry.title, extract: pulseExtract(entry), publication: entry.feedTitle, domain: publicationDomain(entry.url, entry.feedUrl), url: entry.url, publishedAt: entry.publishedAt })),
+        articles: articles.map(entry => ({ id: entry.id, title: entry.title, extract: pulseGroupingExtract(entry), publication: entry.feedTitle, domain: publicationDomain(entry.url, entry.feedUrl), url: entry.url, publishedAt: entry.publishedAt })),
         collections: existing.map(collection => ({ collectionId: collection.id, title: collection.headline, scope: collection.scope,
           latestPublishedAt: collection.latestPublishedAt, articleCount: collection.articleCount,
-          quiet: collection.quiet, archived: collection.archived, recentTitles: collection.sources.slice(0, 6).map(source => source.title) })),
+          quiet: collection.quiet, archived: collection.archived, recentTitles: collection.sources.slice(0, 3).map(source => source.title) })),
       }, PULSE_SCHEMA)
       if (!this.enabled) return
       const checked = validatePulseBatch(raw, articles, existing, source => {

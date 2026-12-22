@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PaperDatabase } from '../src/server/db'
 import { DATABASE_VERSION } from '../src/server/auth-schema'
 import { STORY_CHOICES_VERSION } from '../src/server/pulse-schema.js'
-import { PulseService as RealPulseService, type PulseModel, reviewPulseGroups, duplicatePulseArticle, pulseExtract, validatePulseGroups, validatePulseBatch, shortPulseReferences, comparePulseCollections } from '../src/server/pulse'
+import { PulseService as RealPulseService, type PulseModel, reviewPulseGroups, duplicatePulseArticle, pulseExtract, pulseGroupingExtract, validatePulseGroups, validatePulseBatch, shortPulseReferences, comparePulseCollections } from '../src/server/pulse'
 import { PULSE_CATCH_UP_PROMPT, validatePulseCatchUp } from '../src/server/pulse-catch-up'
 import { TopicService } from '../src/server/topics'
 import { PaperRepository } from '../src/server/repository'
@@ -673,7 +673,7 @@ describe('Pulse membership quality', () => {
   })
 
   it('finds related older candidates instead of filling context with the newest unrelated articles', () => {
-    const related = article('older', 'Orion 9 camera controls', { timestamp: now - 12 * DAY })
+    const related = article('older', 'Orion 9 camera controls', { timestamp: now - 9 * DAY })
     const unrelated = Array.from({ length: 100 }, (_, i) => article(`noise-${i}`, `Marine archaeology expedition ${i}`, { timestamp: now - DAY }))
     db.upsertEntries([related, ...unrelated])
     db.savePulseBatch([], [related, ...unrelated].map(entry => entry.id), new Date(now).toISOString())
@@ -911,9 +911,86 @@ it('defers busy or locked cleanup until the next Pulse tick and propagates other
     .mockImplementationOnce(() => { throw Object.assign(new Error('locked'), { errcode: 6 }) })
   try {
     service.start()
-    vi.advanceTimersByTime(2 * 5 * 60_000)
+    vi.advanceTimersByTime(2 * 15 * 60_000)
     expect(check).toHaveBeenCalledTimes(3)
     check.mockImplementationOnce(() => { throw new Error('cleanup failed') })
-    expect(() => vi.advanceTimersByTime(5 * 60_000)).toThrow('cleanup failed')
+    expect(() => vi.advanceTimersByTime(15 * 60_000)).toThrow('cleanup failed')
   } finally { service.stop(); vi.useRealTimers() }
+})
+
+describe('Pulse token limits', () => {
+  type GroupingInput = { articles: Array<{ id: string; extract: string }>; collections: Array<{ recentTitles: string[] }> }
+  const pending = (ids: string[]) => db.upsertEntries(ids.map(id => article(id)))
+  const coalescing = (model: PulseModel) => new RealPulseService(db, model, true, () => now, acceptReview,
+    async () => ({ collections: [] }), { minBatchSize: 3, maxWaitMs: 60 * 60_000 })
+
+  it('holds a small batch until it fills', async () => {
+    const model = vi.fn().mockResolvedValue({ groups: [] })
+    const service = coalescing(model)
+    pending(['1', '2'])
+    await service.refresh('sync')
+    await service.refresh('scheduled')
+    expect(model).not.toHaveBeenCalled()
+    expect(await db.pulseCandidates(now - DAY, now + DAY, false, 10)).toHaveLength(2)
+    pending(['3'])
+    await service.refresh('sync')
+    expect(model).toHaveBeenCalledTimes(1)
+    expect(await db.pulseCandidates(now - DAY, now + DAY, false, 10)).toEqual([])
+  })
+
+  it('runs a small batch once its oldest article has waited long enough', async () => {
+    const model = vi.fn().mockResolvedValue({ groups: [] })
+    const service = coalescing(model)
+    // Published long ago but only just seen, so the wait starts at arrival.
+    db.upsertEntries([article('1', undefined, { timestamp: now - DAY })])
+    const [{ firstSeenAt }] = await db.pulseCandidates(now - 7 * DAY, now + DAY, false, 10)
+    now = firstSeenAt + 60 * 60_000 - 1
+    await service.refresh()
+    expect(model).not.toHaveBeenCalled()
+    now += 1
+    await service.refresh()
+    expect(model).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends compact extracts for grouping and longer ones for review', async () => {
+    // Distinct bodies, so the articles are not treated as syndicated copies.
+    const entries = ['1', '2', '3'].map(id => article(id, undefined,
+      { contentHtml: `<p>Orion 9 detail. ${Array.from({ length: 300 }, (_, i) => `${id}word${i}`).join(' ')}</p>` }))
+    db.upsertEntries(entries)
+    const grouping = vi.fn(async (_prompt: string, raw: unknown) => {
+      const input = raw as GroupingInput
+      return { groups: [{ collectionId: '', title: 'Orion 9', scope: 'Features and developments of the Orion 9 release.',
+        members: input.articles.map(item => ({ entryId: item.id, evidence: 'Orion 9 detail.' })) }] }
+    })
+    const review = vi.fn(acceptReview)
+    await new RealPulseService(db, grouping, true, () => now, review, async () => ({ collections: [] })).refresh()
+    expect((grouping.mock.calls[0][1] as GroupingInput).articles[0].extract).toHaveLength(500)
+    expect((review.mock.calls[0][1] as GroupingInput).articles[0].extract).toHaveLength(1200)
+    expect(pulseGroupingExtract(entries[0])).toBe(pulseExtract(entries[0]).slice(0, 500))
+  })
+
+  it('caps existing collections, their titles and related context', async () => {
+    for (let index = 0; index < 41; index += 1) save([1, 2, 3, 4].map(n => article(`c${index}-${n}`)), `collection-${index}`)
+    const scanned = Array.from({ length: 30 }, (_, index) => article(`old-${index}`))
+    db.upsertEntries(scanned)
+    db.savePulseBatch([], scanned.map(entry => entry.id), new Date(now).toISOString())
+    db.upsertEntries([article('fresh')])
+    const model = vi.fn().mockResolvedValue({ groups: [] })
+    await new PulseService(db, model, true, () => now).refresh()
+    const input = model.mock.calls[0][1] as GroupingInput
+    expect(input.collections).toHaveLength(40)
+    expect(Math.max(...input.collections.map(collection => collection.recentTitles.length))).toBe(3)
+    expect(input.articles).toHaveLength(25)
+    expect(db.pulseRelatedCandidates([article('fresh')], now)).toHaveLength(24)
+  })
+
+  it('skips articles from inactive feeds', async () => {
+    db.upsertEntries([article('1'), article('2'), article('3')])
+    db.savePulseBatch([], ['3'], new Date(now).toISOString())
+    const addFeed = db.greaderDatabase.prepare("INSERT INTO feeds (id, title, url, site_url, icon_url, active, synced_at) VALUES (?, 'Feed', '', '', '', ?, '')")
+    addFeed.run('feed/one', 0)
+    addFeed.run('feed/two', 1)
+    expect((await db.pulseCandidates(now - DAY, now + DAY, false, 10)).map(entry => entry.id)).toEqual(['2'])
+    expect(db.pulseRelatedCandidates([article('fresh')], now)).toEqual([])
+  })
 })
