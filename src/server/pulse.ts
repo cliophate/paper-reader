@@ -581,7 +581,7 @@ export class PulseService {
       this.closeFinishedCollections(now)
       const fresh = await this.db.pulseCandidates(now - 7 * DAY, now + FUTURE_TOLERANCE, false, BATCH_SIZE)
       if (!this.enabled || !fresh.length) return
-      if (this.coalesce && fresh.length < this.coalesce.minBatchSize) {
+      if (this.coalesce && this.db.getSyncValue('pulse_completed_at') && fresh.length < this.coalesce.minBatchSize) {
         const oldest = Math.min(...fresh.map(entry => entry.firstSeenAt > 0 ? entry.firstSeenAt : entry.timestamp))
         if (now - oldest < this.coalesce.maxWaitMs) return
       }

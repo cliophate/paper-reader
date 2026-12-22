@@ -924,7 +924,20 @@ describe('Pulse token limits', () => {
   const coalescing = (model: PulseModel) => new RealPulseService(db, model, true, () => now, acceptReview,
     async () => ({ collections: [] }), { minBatchSize: 3, maxWaitMs: 60 * 60_000 })
 
+  it('runs the first batch immediately on a fresh library before coalescing kicks in', async () => {
+    const model = vi.fn().mockResolvedValue({ groups: [] })
+    const service = coalescing(model)
+    pending(['1', '2'])
+    await service.refresh('sync')
+    expect(model).toHaveBeenCalledTimes(1)
+    expect(db.getSyncValue('pulse_completed_at')).toBeTruthy()
+    pending(['3', '4'])
+    await service.refresh('sync')
+    expect(model).toHaveBeenCalledTimes(1)
+  })
+
   it('holds a small batch until it fills', async () => {
+    db.setSyncValue('pulse_completed_at', new Date(now - DAY).toISOString())
     const model = vi.fn().mockResolvedValue({ groups: [] })
     const service = coalescing(model)
     pending(['1', '2'])
@@ -939,6 +952,7 @@ describe('Pulse token limits', () => {
   })
 
   it('runs a small batch once its oldest article has waited long enough', async () => {
+    db.setSyncValue('pulse_completed_at', new Date(now - DAY).toISOString())
     const model = vi.fn().mockResolvedValue({ groups: [] })
     const service = coalescing(model)
     // Published long ago but only just seen, so the wait starts at arrival.
