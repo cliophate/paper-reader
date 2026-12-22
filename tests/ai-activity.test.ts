@@ -270,9 +270,9 @@ it('logs errors from the initial and later timer-driven AI jobs', async () => {
   try {
     pulse.start()
     headlines.start()
-    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
     expect(warn.mock.calls.filter(([message]) => message === 'Pulse refresh failed.')).toHaveLength(2)
-    expect(warn.mock.calls.filter(([message]) => message === 'Headline refresh failed.')).toHaveLength(6)
+    expect(warn.mock.calls.filter(([message]) => message === 'Headline refresh failed.')).toHaveLength(16)
   } finally { pulse.stop(); headlines.stop(); warn.mockRestore(); vi.useRealTimers() }
 })
 

@@ -172,10 +172,10 @@ const webhooks = new Webhooks(database.webhooks, config.stateDir, config.trusted
 const pushDevices = new PushDevices(database.pushDevices, config.trustedSaveOrigins, () => synchronizer.syncing())
 database.aiActivity.navigation = signal => entriesSource.navigation(signal)
 const pulseModel = (feature: 'grouping' | 'catchUp'): PulseModel => (prompt, input, schema) =>
-  runAiBatch(config, 'grouping', config.collections.model, prompt, input, schema, 'medium', undefined, database.aiActivity, feature)
+  runAiBatch(config, 'grouping', config.collections.model, prompt, input, schema, 'low', undefined, database.aiActivity, feature)
 const groupingModel = pulseModel('grouping')
 const pulse = new PulseService(database, groupingModel, providerConfigured(config) && config.collections.enabled,
-  Date.now, groupingModel, pulseModel('catchUp'))
+  Date.now, groupingModel, pulseModel('catchUp'), { minBatchSize: 40, maxWaitMs: 60 * 60_000 })
 const pulseInstance = crypto.randomUUID()
 let pulseStarted = false
 let pulseRevision = 0

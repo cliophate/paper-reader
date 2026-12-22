@@ -1127,7 +1127,7 @@ export class PaperDatabase {
     return this.numberStoredEntries([entry])[0]
   }
 
-  private numberStoredEntries(entries: Entry[], ids = JSON.stringify(entries.map(entry => entry.id))): Entry[] {
+  private numberStoredEntries<T extends Entry>(entries: T[], ids = JSON.stringify(entries.map(entry => entry.id))): T[] {
     if (!entries.length) return entries
     const numbers = new Map(this.db.prepare(`SELECT entry_id, sequence FROM article_arrivals
       WHERE entry_id IN (SELECT value FROM json_each(?))`).all(ids).map(row => [String(row.entry_id), Number(row.sequence)]))
@@ -1346,24 +1346,25 @@ export class PaperDatabase {
     })
   }
 
-  async pulseCandidates(after: number, before: number, scanned: boolean, limit: number): Promise<Entry[]> {
+  async pulseCandidates(after: number, before: number, scanned: boolean, limit: number): Promise<Array<Entry & { firstSeenAt: number }>> {
     const sql = `
-      SELECT ${this.entryColumns} FROM entries ${stateJoin}
+      SELECT ${this.entryColumns}, entries.first_seen_at FROM entries ${stateJoin}
       WHERE kind = 'article' AND (entries.timestamp >= ? OR entries.first_seen_at >= ?) AND entries.timestamp <= ?
         AND entries.feed_id NOT IN (SELECT value FROM json_each(?))
         AND ${scanned ? '' : 'NOT'} EXISTS (SELECT 1 FROM pulse_scanned WHERE entry_id = entries.id)
         AND NOT EXISTS (SELECT 1 FROM pulse_memberships WHERE entry_id = entries.id)
         AND NOT EXISTS (SELECT 1 FROM muted_entries WHERE entry_id = entries.id)
+        AND NOT EXISTS (SELECT 1 FROM feeds WHERE feeds.id = entries.feed_id AND feeds.active = 0)
       ORDER BY entries.timestamp DESC, id LIMIT ?
     `
     const parameters = [after, after, before, JSON.stringify([...this.aiActivity.excludedFeeds()]), limit]
     const rows = this.databasePath === ':memory:'
       ? this.db.prepare(sql).all(...parameters) as Record<string, string | number>[]
       : await readPulseCandidates(this.databasePath, sql, parameters)
-    return this.numberStoredEntries(rows.map(entryFromRow))
+    return this.numberStoredEntries(rows.map(row => ({ ...entryFromRow(row), firstSeenAt: Number(row.first_seen_at) })))
   }
 
-  pulseRelatedCandidates(entries: Entry[], now: number, limit = 80): Entry[] {
+  pulseRelatedCandidates(entries: Entry[], now: number, limit = 24): Entry[] {
     const stop = new Set(['with', 'from', 'this', 'that', 'have', 'your', 'about', 'after', 'will', 'more', 'what', 'when', 'news', 'says'])
     // Dotted versions such as 27.3 stay whole so a search for them does not match every 27.
     const words = [...new Set(entries.flatMap(entry => entry.title.toLowerCase().match(/\p{N}+(?:\.\p{N}+)+|[\p{L}\p{N}]{3,}/gu) || []))].filter(word => !stop.has(word)).slice(0, 180)
@@ -1375,7 +1376,8 @@ export class PaperDatabase {
       AND EXISTS (SELECT 1 FROM pulse_scanned WHERE entry_id = entries.id)
       AND NOT EXISTS (SELECT 1 FROM pulse_memberships WHERE entry_id = entries.id)
       AND NOT EXISTS (SELECT 1 FROM muted_entries WHERE entry_id = entries.id)
-      ORDER BY bm25(entries_fts), entries.timestamp DESC, entries.id LIMIT ?`).all(query, now - 30 * 86_400_000, now + 60_000, JSON.stringify([...this.aiActivity.excludedFeeds()]), limit) as Array<Record<string, string | number>>
+      AND NOT EXISTS (SELECT 1 FROM feeds WHERE feeds.id = entries.feed_id AND feeds.active = 0)
+      ORDER BY bm25(entries_fts), entries.timestamp DESC, entries.id LIMIT ?`).all(query, now - 10 * 86_400_000, now + 60_000, JSON.stringify([...this.aiActivity.excludedFeeds()]), limit) as Array<Record<string, string | number>>
     return this.numberStoredEntries(rows.map(entryFromRow))
   }
 
