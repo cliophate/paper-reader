@@ -129,8 +129,8 @@ their Open Font License texts. Copies of the distributed notices follow.
 | on-finished | 2.4.1 | MIT | [LICENSE](licenses/npm/on-finished/LICENSE) |
 | once | 1.4.0 | ISC | [LICENSE](licenses/npm/once/LICENSE) |
 | parse-srcset | 1.0.2 | MIT | [LICENSE](licenses/npm/parse-srcset/LICENSE) |
-| parse5 | 8.0.1 | MIT | [LICENSE](licenses/npm/parse5/LICENSE) |
-| entities | 8.0.0 | BSD-2-Clause | [LICENSE](licenses/npm/entities/LICENSE) |
+| parse5 | 8.1.1 | MIT | [LICENSE](licenses/npm/parse5/LICENSE) |
+| entities | 9.0.0 | BSD-2-Clause | [LICENSE](licenses/npm/entities/LICENSE) |
 | parseurl | 1.3.3 | MIT | [LICENSE](licenses/npm/parseurl/LICENSE) |
 | path-to-regexp | 8.4.2 | MIT | [LICENSE](licenses/npm/path-to-regexp/LICENSE) |
 | picocolors | 1.1.1 | ISC | [LICENSE](licenses/npm/picocolors/LICENSE) |
