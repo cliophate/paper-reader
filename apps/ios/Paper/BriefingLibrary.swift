@@ -365,7 +365,7 @@ struct BriefingReader: View {
         } message: {
             Text("This also marks the available source stories as read.")
         }
-        .sheet(item: $link) { link in
+        .fullScreenCover(item: $link) { link in
             SafariSheet(url: link.url)
                 .ignoresSafeArea()
         }

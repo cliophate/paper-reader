@@ -124,7 +124,7 @@ struct PulseDetail: View {
                 }
             }
         }
-        .sheet(item: $browserLink) { link in
+        .fullScreenCover(item: $browserLink) { link in
             SafariSheet(url: link.url)
                 .ignoresSafeArea()
         }

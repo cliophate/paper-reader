@@ -263,7 +263,7 @@ struct ArticleReader: View {
             }
             .toolbarBackground(theme.readerBackground, for: .navigationBar)
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
-            .sheet(item: $link) { link in
+            .fullScreenCover(item: $link) { link in
                 SafariSheet(url: link.url)
                     .ignoresSafeArea()
             }
