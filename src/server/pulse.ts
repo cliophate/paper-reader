@@ -349,6 +349,8 @@ export class PulseService {
   private catchUpRetries = new Map<string, { revision: string; after: number }>()
   // Articles a version guard has already deferred once. A second conflict scans them instead.
   private versionDeferred = new Set<string>()
+  // Articles already deferred once by validation. A second failure scans them so they cannot loop coalescing.
+  private validationDeferred = new Set<string>()
   private listeners = new Set<() => void>()
 
   constructor(private readonly db: PaperDatabase, private readonly model: PulseModel, private enabled = true,
@@ -614,6 +616,14 @@ export class PulseService {
         else this.versionDeferred.add(id)
       }
       if (this.versionDeferred.size > 500) this.versionDeferred.clear()
+      // Defer other validation rejections once so a persistently bad article cannot bypass coalescing for days.
+      for (const id of [...checked.deferred]) {
+        if (checked.conflicts.has(id)) continue
+        if (this.validationDeferred.has(id)) { checked.deferred.delete(id); this.validationDeferred.delete(id) }
+        else this.validationDeferred.add(id)
+      }
+      for (const entry of fresh) if (!checked.deferred.has(entry.id)) this.validationDeferred.delete(entry.id)
+      if (this.validationDeferred.size > 500) this.validationDeferred.clear()
       const groups = await reviewPulseGroups((...args) => {
         if (!this.enabled) throw new Error('Pulse is disabled')
         return this.reviewModel(...args)

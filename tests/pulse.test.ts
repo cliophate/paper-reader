@@ -993,4 +993,21 @@ describe('Pulse token limits', () => {
     expect((await db.pulseCandidates(now - DAY, now + DAY, false, 10)).map(entry => entry.id)).toEqual(['2'])
     expect(db.pulseRelatedCandidates([article('fresh')], now)).toEqual([])
   })
+
+  it('marks persistently invalid evidence articles scanned after one retry so they cannot loop coalescing', async () => {
+    const model = vi.fn(async (_prompt: string, raw: unknown) => {
+      const input = raw as GroupingInput
+      return { groups: [{ collectionId: '', title: 'Orion 9', scope: 'Features and developments of the Orion 9 release.',
+        members: input.articles.map(item => ({ entryId: item.id, evidence: 'quote not present in article' })) }] }
+    })
+    const service = coalescing(model)
+    pending(['1', '2', '3'])
+    await service.refresh()
+    expect(model).toHaveBeenCalledTimes(1)
+    expect(await db.pulseCandidates(now - DAY, now + DAY, false, 10)).toHaveLength(3)
+    now += 15 * 60_000
+    await service.refresh()
+    expect(model).toHaveBeenCalledTimes(2)
+    expect(await db.pulseCandidates(now - DAY, now + DAY, false, 10)).toEqual([])
+  })
 })
