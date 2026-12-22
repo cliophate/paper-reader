@@ -1289,6 +1289,7 @@ class LibraryTestCase: XCTestCase {
         XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
         link.tap()
         XCTAssertTrue(dismiss.waitForExistence(timeout: 60), "Expected Safari to open the link inside the highlight")
+        XCTAssertGreaterThanOrEqual(browserBar.frame.width, app.frame.width - 2, "Expected Safari to open full screen instead of a form sheet")
         dismiss.tap()
         XCTAssertTrue(browserBar.waitForNonExistence(timeout: 15))
         XCTAssertTrue(app.buttons["reader-appearance"].wait(for: \.isHittable, toEqual: true, timeout: 15))
