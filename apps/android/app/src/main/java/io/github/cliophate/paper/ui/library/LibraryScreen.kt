@@ -396,7 +396,8 @@ private fun StoryList(
                 }
             }
         }
-        item(key = "footer") { Footer(state, status, actions) }
+        // A separate key while empty keeps Compose from following the footer to the bottom once rows arrive.
+        item(key = if (state.entries.isEmpty()) "empty" else "footer") { Footer(state, status, actions) }
     }
 }
 

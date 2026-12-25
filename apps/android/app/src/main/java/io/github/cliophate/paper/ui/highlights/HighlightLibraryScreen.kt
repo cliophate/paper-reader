@@ -182,7 +182,8 @@ private fun Groups(state: HighlightLibraryState, failure: String?, actions: High
                 )
             }
         }
-        item(key = "footer") { Footer(state, actions) }
+        // A separate key while empty keeps Compose from following the footer to the bottom once rows arrive.
+        item(key = if (state.groups.isEmpty()) "empty" else "footer") { Footer(state, actions) }
     }
 }
 

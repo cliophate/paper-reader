@@ -162,6 +162,29 @@ class ScreenTest {
             }
         }
 
+    @Test fun `opening a folder stays at the top once its articles load`() {
+        val folderFilter = StoryFilter.of(Stream.Category("coast"), readFilter = ReadFilter.Unread)
+        var current by mutableStateOf(StoryListState(folderFilter, entries = emptyList(), loading = true))
+        compose.setContent {
+            PaperTheme(Appearance.Light, false) {
+                LibraryScreen(current, Samples.status, null, null, false, { null }, list, stories, remember { SnackbarHostState() })
+            }
+        }
+        compose.waitForIdle()
+        val loaded = (1..25).map { index ->
+            Samples.entries.first().copy(
+                id = "story-$index",
+                title = "Folder story $index",
+                displayTitle = null,
+                timestamp = 1_760_000_000_000L - index * 60_000L,
+            )
+        }
+        current = StoryListState(folderFilter, entries = loaded, loading = false, confirmed = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("Folder story 1").assertIsDisplayed()
+        compose.onNodeWithText("Folder story 25").assertDoesNotExist()
+    }
+
     @Test fun `swiping right toggles read and swiping left toggles the star`() {
         library()
         compose.onNodeWithText("Six lighthouses worth the walk").performTouchInput { swipeRight() }
