@@ -69,6 +69,27 @@ class SidebarSourcesTest {
         assertEquals(2, stars.counts[Stream.Category("two")])
     }
 
+    @Test fun `unread hides empty folders even when the server count is stale or feeds were already shown`() {
+        val shared = feed("shared", 2)
+        val stale = Folder("stale", "Stale", unread = 3, feeds = listOf(feed("empty-feed", 0)))
+        val empty = Folder("empty", "Empty", unread = 0, feeds = emptyList())
+        val sharedOnly = Folder("dup", "Shared only", unread = 2, feeds = listOf(shared))
+        val library = navigation(listOf(folder("one", shared), stale, empty, sharedOnly))
+
+        val unread = SidebarSources(library, ReadFilter.Unread, null)
+        assertEquals(listOf("one"), unread.folders.map { it.id })
+        assertEquals(listOf(shared), unread.folders.single().feeds)
+        assertEquals(2, unread.counts[Stream.Category("one")])
+    }
+
+    @Test fun `clearing unread zeroes the folder and removes it from unread sources`() {
+        val library = navigation(listOf(folder("one", feed("a", 5)), folder("two", feed("b", 2))))
+        val cleared = library.clearingUnread(Stream.Category("one"))
+        assertEquals(2, cleared.unread)
+        assertEquals(0, cleared.unreadCount(Stream.Category("one")))
+        assertEquals(listOf("two"), SidebarSources(cleared, ReadFilter.Unread, null).folders.map { it.id })
+    }
+
     @Test fun `complete local stars need no request and partial ones page the server`() = runBlocking {
         paper.add("a", starred = true, labels = setOf(2))
         paper.add("b", feed = "feed:2", starred = true)

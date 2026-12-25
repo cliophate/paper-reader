@@ -530,7 +530,10 @@ class LibraryController(
     fun confirmMarkAllRead() {
         val prompt = promptState.value ?: return
         promptState.value = null
-        markRead(prompt.filter, rows = { it }) {
+        val wholeStream = prompt.filter.stream.takeIf {
+            prompt.filter.query.isEmpty() && prompt.filter.readFilter != ReadFilter.Starred
+        }
+        markRead(prompt.filter, wholeStream = wholeStream, rows = { it }) {
             if (prompt.preview != null) api.confirmRead(prompt.preview) else api.markStreamRead(prompt.filter.requestStream)
         }
     }
@@ -547,7 +550,12 @@ class LibraryController(
         }
     }
 
-    private fun markRead(filter: StoryFilter, rows: (List<Entry>) -> List<Entry>, send: suspend () -> ReadReceipt) {
+    private fun markRead(
+        filter: StoryFilter,
+        wholeStream: Stream? = null,
+        rows: (List<Entry>) -> List<Entry>,
+        send: suspend () -> ReadReceipt,
+    ) {
         if (markingRead) return
         markingRead = true
         session.launchSafely({ message(it.userMessage) }) {
@@ -558,7 +566,7 @@ class LibraryController(
             }
             val shown = list.value.takeIf { it.filter == filter }?.entries.orEmpty()
             val ids = receipt.ids ?: rows(shown).filter { !it.read }.map { it.id }
-            mirrorRead(ids, read = true)
+            mirrorRead(ids, read = true, wholeStream = wholeStream)
             eventChannel.trySend(LibraryEvent.MarkedRead(receipt.count, receipt.undoToken.takeIf { receipt.count > 0 }, ids))
             library.refreshAll()
         }
@@ -574,8 +582,9 @@ class LibraryController(
         }
     }
 
-    private suspend fun mirrorRead(ids: List<String>, read: Boolean) {
-        library.store.mirrorRead(ids, read)
+    private suspend fun mirrorRead(ids: List<String>, read: Boolean, wholeStream: Stream? = null) {
+        library.store.mirrorRead(ids, read, wholeStream)
+        library.publish()
         val changed = ids.toSet()
         scope.launch {
             touched += changed

@@ -181,7 +181,7 @@ class OfflineStore(
     suspend fun snapshot(): OfflineSnapshot = database.withTransaction {
         val checkpoint = checkpoint()
         val supported = supported ?: if (checkpoint == null) null else true
-        val navigation = navigation()?.let { if (checkpoint?.rebuild == null) countingEdits(it) else it }
+        val navigation = navigation()?.let { countingEdits(it) }
         val heads = dao.queueHeads()
         OfflineSnapshot(
             supported = supported,
@@ -588,6 +588,7 @@ class OfflineStore(
     }
 
     suspend fun resolve(edit: EditRow, result: MutationResult) = database.withTransaction {
+        val before = dao.entry(edit.entry)
         when (result) {
             is MutationResult.Saved -> {
                 updateState(edit.entry, result.state)
@@ -599,6 +600,7 @@ class OfflineStore(
                         else next.copy(baseStarred = result.state.starred),
                     )
                 }
+                if (before != null) adjustSavedNavigation(before, result.state.read, result.state.starred)
             }
             is MutationResult.Conflict -> {
                 updateState(edit.entry, result.state)
@@ -606,18 +608,51 @@ class OfflineStore(
                 val subject = edit.headline?.let { "\"$it\"" } ?: "an article"
                 val field = if (edit.readChange) "read status" else "star"
                 addNotice("Paper kept the server's $field for $subject after it changed on another device.")
+                if (before != null) adjustSavedNavigation(before, result.state.read, result.state.starred)
             }
             MutationResult.Missing -> {
                 dao.deleteEntries(listOf(edit.entry))
                 resolveMissingEdits(listOf(edit.entry))
+                if (before != null) adjustSavedNavigation(before, read = true, starred = false)
             }
         }
         markNavigationDirty()
     }
 
+    /** Keeps cached sidebar counts current between edit replay and the next navigation fetch. */
+    private suspend fun adjustSavedNavigation(before: EntryRow, read: Boolean, starred: Boolean) {
+        val readDelta = (if (before.read) 1 else 0) - (if (read) 1 else 0)
+        val starredDelta = (if (starred) 1 else 0) - (if (before.starred) 1 else 0)
+        if (readDelta == 0 && starredDelta == 0) return
+        val deltas = UnreadDeltas()
+        if (readDelta != 0) deltas.add(readDelta, before.feed, parseLabelIds(before.labelIds).orEmpty())
+        navigation()?.adjusting(deltas.feeds, deltas.labels, starredDelta)?.let {
+            set(NAVIGATION, it)
+            dao.deleteSettings(listOf(NAVIGATION_ETAG))
+        }
+    }
+
     /** Mirrors a bulk change the server already made. The next sync brings its revisions. */
-    suspend fun mirrorRead(ids: Collection<String>, read: Boolean) = database.withTransaction {
+    suspend fun mirrorRead(ids: Collection<String>, read: Boolean, wholeStream: Stream? = null) = database.withTransaction {
+        val navigation = navigation()
+        if (navigation != null) {
+            val updated = if (wholeStream != null && read) {
+                navigation.clearingUnread(wholeStream)
+            } else {
+                val deltas = UnreadDeltas()
+                val delta = if (read) -1 else 1
+                ids.chunked(BATCH).flatMap { dao.localEntries(it) }
+                    .filter { it.entry.read != read }
+                    .forEach { deltas.add(delta, it.entry.feed, parseLabelIds(it.entry.labelIds).orEmpty()) }
+                navigation.adjusting(deltas.feeds, deltas.labels)
+            }
+            if (updated != navigation) {
+                set(NAVIGATION, updated)
+                dao.deleteSettings(listOf(NAVIGATION_ETAG))
+            }
+        }
         ids.chunked(BATCH).forEach { dao.setRead(it, read) }
+        markNavigationDirty()
     }
 
     private suspend fun updateState(id: String, state: OfflineState) =

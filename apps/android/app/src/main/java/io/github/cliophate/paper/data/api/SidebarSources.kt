@@ -33,14 +33,14 @@ class SidebarSources(navigation: NavigationSnapshot, filter: ReadFilter, stars: 
         folders = navigation.folders.mapNotNull { folder ->
             val members = visible(folder.feeds)
             val count = when (filter) {
-                ReadFilter.Unread -> folder.unread
+                ReadFilter.Unread -> if (members.isEmpty()) 0 else minOf(folder.unread, folder.feeds.distinctBy { it.id }.sumOf { it.unread })
                 ReadFilter.Starred -> stars?.let { counts ->
                     folder.feeds.distinctBy { it.id }.sumOf { counts[Stream.Feed(it.id)] ?: 0 }
                 }
                 else -> null
             }
             if (count != null) totals[Stream.Category(folder.id)] = count
-            if (count == 0) null else folder.copy(feeds = members)
+            if (count != null && count <= 0) null else folder.copy(feeds = members)
         }
         feeds = visible(navigation.uncategorized)
         counts = totals

@@ -359,6 +359,26 @@ class SyncEngineTest {
         assertEquals(1, store.usage().articles)
     }
 
+    @Test fun `resolving an edit and mirroring bulk read update saved navigation counts immediately`() = runBlocking {
+        paper.add("a", feed = "feed:1")
+        paper.add("b", feed = "feed:2")
+        sync()
+        assertEquals(2, store.snapshot().navigation!!.unread)
+
+        val first = store.entries(Stream.Feed("feed:1"), ReadFilter.Unread, 10).single()
+        store.enqueue(first, ArticleOperation.read)
+        assertEquals(0, store.snapshot().navigation!!.unreadCount(Stream.Category("folder:1")))
+
+        val edit = store.nextEdit(emptySet(), expedite = true)!!
+        store.resolve(edit, paper.api().update(edit.entry, ArticleOperation.read, io.github.cliophate.paper.data.api.OfflineState(read = false, starred = false, stateRevision = first.stateRevision)))
+        assertEquals(0, store.snapshot().navigation!!.unreadCount(Stream.Category("folder:1")))
+        assertEquals(1, store.snapshot().navigation!!.unread)
+
+        store.mirrorRead(listOf("b"), read = true, wholeStream = Stream.Feed("feed:2"))
+        assertEquals(0, store.snapshot().navigation!!.unread)
+        assertEquals(0, store.snapshot().navigation!!.unreadCount(Stream.Feed("feed:2")))
+    }
+
     @Test fun `label edits reach saved lists and articles`() = runBlocking {
         paper.add("a", labels = setOf(2))
         sync()

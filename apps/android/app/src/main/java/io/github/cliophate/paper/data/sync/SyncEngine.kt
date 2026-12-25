@@ -30,6 +30,10 @@ class SyncEngine(private val store: OfflineStore, private val api: OfflineTransp
         store.prepare()
         if (!downloads) {
             replay(expedite)
+            if (store.navigationNeedsRefresh()) {
+                store.refreshNavigation(api)
+                onProgress()
+            }
             return
         }
         val before = store.checkpoint()

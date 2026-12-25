@@ -80,4 +80,24 @@ data class NavigationSnapshot(
     }
 
     fun foldersOf(feedId: String): List<Folder> = folders.filter { folder -> folder.feeds.any { it.id == feedId } }
+
+    /** Zeroes unread counts for a whole stream as soon as Mark all read succeeds. */
+    fun clearingUnread(stream: Stream): NavigationSnapshot {
+        val byFeed = mutableMapOf<String, Int>()
+        val byLabel = mutableMapOf<Int, Int>()
+        when (stream) {
+            Stream.All -> {
+                feeds.forEach { if (it.unread > 0) byFeed[it.id] = -it.unread }
+                labels?.forEach { label -> label.unreadCount?.takeIf { it > 0 }?.let { byLabel[label.id] = -it } }
+            }
+            is Stream.Category -> folders.firstOrNull { it.id == stream.id }?.feeds
+                ?.forEach { if (it.unread > 0) byFeed[it.id] = -it.unread }
+            is Stream.Feed -> feeds.firstOrNull { it.id == stream.id }
+                ?.takeIf { it.unread > 0 }?.let { byFeed[it.id] = -it.unread }
+            is Stream.Label -> labels?.firstOrNull { it.id == stream.id }?.unreadCount
+                ?.takeIf { it > 0 }?.let { byLabel[stream.id] = -it }
+            Stream.Starred, is Stream.View -> return this
+        }
+        return adjusting(byFeed, byLabel)
+    }
 }
