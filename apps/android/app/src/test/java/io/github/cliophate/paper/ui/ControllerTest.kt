@@ -337,8 +337,8 @@ class ControllerTest {
         }
         val labels = list.editLabels("a") { attachLabel("a", 2) }!!
         reader.labelsChanged("a", labels)
-        eventually { open.article!!.labels.single().title == "Coastal surveys" }
-        eventually { entry("a").labels!!.single().id == 2 }
+        eventually { open.article?.labels?.singleOrNull()?.title == "Coastal surveys" }
+        eventually { entry("a").labels?.singleOrNull()?.id == 2 }
         assertEquals(2, session.library.store.article("a")!!.labels.single().id)
     }
 
@@ -494,7 +494,7 @@ class ControllerTest {
         reader.open(entry("a"))
         eventually { open.article?.id == "a" && paper.count("/api/annotations") == 1 }
         highlights.add(anchor("Body", 0), open.article!!)
-        eventually { paper.annotations.size == 1 && shown("a").single().id > 0 }
+        eventually { paper.annotations.size == 1 && (shown("a").singleOrNull()?.id ?: 0L) > 0 }
         highlights.editNote(anchor("Body", 0), open.article!!)
         val target = highlights.editor.value!!
         assertNull(target.newHighlight)
@@ -503,7 +503,7 @@ class ControllerTest {
         eventually { paper.annotations.size == 2 }
 
         highlights.setVisible(true)
-        eventually { highlights.state.value.run { !loading && groups.singleOrNull()?.highlights?.single()?.notes?.size == 1 } }
+        eventually { highlights.state.value.run { !loading && groups.singleOrNull()?.highlights?.singleOrNull()?.notes?.size == 1 } }
         eventually { highlights.state.value.feeds == mapOf("a" to "Field Notes") }
         val group = highlights.state.value.groups.single()
         assertEquals("Title of a", group.title)
@@ -538,7 +538,7 @@ class ControllerTest {
         highlights.search("")
         eventually { titles().size == 4 }
 
-        eventually { runBlocking { session.highlights.savedLibrary() }!!.items.isNotEmpty() }
+        eventually { runBlocking { session.highlights.savedLibrary() }?.items?.isNotEmpty() == true }
         network.value = false
         eventually { !status.online && state.value.issue != null }
         highlights.search("story 5")
@@ -616,7 +616,7 @@ class ControllerTest {
         val saved = paper.discussion!!
         paper.events = "event: delta\ndata: {\"entryId\":\"a\",\"revision\":${saved.revision + 1}," +
             "\"messageId\":\"${saved.messages.last().id}\",\"delta\":\"At noon [P1].\"}\n\n"
-        eventually { discussion.state.value!!.discussion!!.messages.last().text == "At noon [P1]." }
+        eventually { discussion.state.value?.discussion?.messages?.lastOrNull()?.text == "At noon [P1]." }
         discussion.disconnect()
         paper.discussion = saved.copy(messages = saved.messages.map { it.copy(status = "complete") }, revision = saved.revision + 9)
         paper.events = ""
