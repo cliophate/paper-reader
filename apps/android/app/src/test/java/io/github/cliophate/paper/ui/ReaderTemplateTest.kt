@@ -4,10 +4,13 @@ import androidx.compose.ui.graphics.Color
 import io.github.cliophate.paper.data.api.Article
 import io.github.cliophate.paper.data.api.ArticleLabel
 import io.github.cliophate.paper.data.api.Entry
+import io.github.cliophate.paper.data.api.PassageAnchor
+import io.github.cliophate.paper.data.api.PassageMark
 import io.github.cliophate.paper.data.api.ReaderColumn
 import io.github.cliophate.paper.data.api.ReaderFont
 import io.github.cliophate.paper.ui.reader.ReaderStyle
 import io.github.cliophate.paper.ui.reader.ReaderTemplate
+import io.github.cliophate.paper.ui.reader.UpNext
 import io.github.cliophate.paper.ui.theme.PaperPalette
 import java.io.File
 import java.time.ZoneOffset
@@ -29,7 +32,7 @@ class ReaderTemplateTest {
     )
 
     private fun page(article: Article, style: ReaderStyle = this.style, offline: Boolean = false) =
-        ReaderTemplate.render(article, style, "/* fonts */", offline, ZoneOffset.UTC)
+        ReaderTemplate.render(article, style, "/* fonts */", offline, zone = ZoneOffset.UTC)
 
     @Test fun `the policy allows no script and only bundled fonts`() {
         val page = page(article("<p>Hi</p>"))
@@ -58,7 +61,7 @@ class ReaderTemplateTest {
         assertTrue(html.contains("Alex &quot;A&quot; Example"))
         assertTrue(html.contains("<li>Tides &amp; maps</li>"))
         assertTrue(html.contains("8 min read"))
-        assertTrue(html.contains("<article><p>Kept <em>markup</em></p></article>"))
+        assertTrue(html.contains("""<article data-passage-body="feed"><p>Kept <em>markup</em></p></article>"""))
         assertTrue(html.contains("""<base href="https://notes.example.org/harbor">"""))
         assertTrue(page(article("")).html.contains("<p>An &lt;excerpt&gt;</p>"))
     }
@@ -70,6 +73,29 @@ class ReaderTemplateTest {
             assertFalse(page.html.contains("Open original article"))
             assertTrue(page.policy.contains("base-uri 'none'"))
         }
+    }
+
+    @Test fun `highlights use Paper's colors and an excerpt can't have any`() {
+        val anchor = PassageAnchor(PassageAnchor.Body.feed, PassageAnchor.Quote("Hi", "", ""), PassageAnchor.Position(0, 2))
+        fun html(body: String, palette: PaperPalette = PaperPalette.Light) =
+            ReaderTemplate.render(article(body), style.copy(palette = palette), "", marks = listOf(PassageMark(anchor, true))).html
+        val light = html("<p>Hi</p>")
+        assertTrue(light.contains("""id="paper-passage-feed-0-2">Hi</mark><a class="paper-note""""))
+        assertTrue(light.contains("--highlight-fill: #edd182;"))
+        assertTrue(light.contains("--highlight-rule: #edd182;"))
+        assertTrue(light.contains("--highlight-decoration: none;"))
+        assertTrue(html("<p>Hi</p>", PaperPalette.Dark).contains("--highlight-fill: #4a3717;"))
+        assertTrue(html("<p>Hi</p>", PaperPalette.Black).contains("--highlight-decoration: underline 1.5px solid var(--highlight-rule);"))
+        val excerpt = html("")
+        assertFalse(excerpt.contains("<mark"))
+        assertFalse(excerpt.contains("data-passage-body"))
+    }
+
+    @Test fun `the footer names what comes next`() {
+        val page = page(article("<p>Hi</p>"))
+        assertTrue(page.html.contains("<footer hidden>"))
+        val html = page.copy(next = UpNext("Next folder · Design", "Type & <Paper>")).html
+        assertTrue(html.contains("<footer><a href=\"${ReaderTemplate.NEXT}\"><span>Next folder · Design</span><strong>Type &amp; &lt;Paper&gt;</strong></a></footer>"))
     }
 
     @Test fun `embeds become link cards`() {
@@ -136,11 +162,12 @@ class ReaderTemplateTest {
         }
         for (palette in listOf(PaperPalette.Light, PaperPalette.Dark, PaperPalette.Black)) {
             val scheme = palette.scheme
+            assertEquals("Swiping to read is Paper's green", Color(0xFF3F6F55), scheme.tertiary)
             for ((name, text, background) in listOf(
                 Triple("body", scheme.onSurface, scheme.surface), Triple("muted", scheme.onSurfaceVariant, scheme.surface),
                 Triple("link", palette.signal, palette.readerBackground), Triple("selected", scheme.onSecondaryContainer, scheme.secondaryContainer),
                 Triple("primary", scheme.onPrimary, scheme.primary), Triple("read swipe", scheme.onTertiary, scheme.tertiary),
-                Triple("star swipe", palette.accentInk, palette.accent),
+                Triple("star swipe", palette.accentInk, palette.accent), Triple("highlight", palette.highlightInk, palette.highlightFill),
             )) {
                 assertTrue("$name is ${contrast(text, background)}", contrast(text, background) >= 4.5)
             }

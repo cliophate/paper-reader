@@ -27,6 +27,12 @@ data class PaperPalette(
     val readerBackground: Color,
     val dark: Boolean,
 ) {
+    /** True black, where a highlight needs an underline to stand out. */
+    val black: Boolean get() = readerBackground == Color.Black
+    val highlightFill: Color get() = Color(if (black) 0xFF5C4116 else if (dark) 0xFF4A3717 else 0xFFEDD182)
+    val highlightInk: Color get() = Color(if (black) 0xFFFFF3D6 else if (dark) 0xFFF5EBD1 else 0xFF232019)
+    val highlightRule: Color get() = if (black) Color(0xFFB88435) else highlightFill
+
     val scheme: ColorScheme
         get() = (if (dark) darkColorScheme() else lightColorScheme()).copy(
             primary = signal,

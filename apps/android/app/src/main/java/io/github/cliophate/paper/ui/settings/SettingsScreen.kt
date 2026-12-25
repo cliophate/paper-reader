@@ -81,6 +81,7 @@ fun SettingsScreen(
     reading: ReadingSettingsState,
     status: LibraryStatus,
     actions: SettingsActions,
+    pendingHighlights: Int = 0,
 ) {
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val palette = LocalPaperPalette.current
@@ -112,7 +113,7 @@ fun SettingsScreen(
                 HorizontalDivider()
                 OfflineSection(device, status, actions)
                 HorizontalDivider()
-                ServerSection(host, tokenless, serverVersion, status, actions)
+                ServerSection(host, tokenless, serverVersion, status.pendingCount + pendingHighlights, actions)
             }
         }
     }
@@ -220,7 +221,7 @@ private fun OfflineSection(device: DeviceSettings, status: LibraryStatus, action
 
 @Composable
 private fun ServerSection(
-    host: String, tokenless: Boolean, version: String?, status: LibraryStatus, actions: SettingsActions,
+    host: String, tokenless: Boolean, version: String?, lost: Int, actions: SettingsActions,
 ) {
     var confirming by rememberSaveable { mutableStateOf(false) }
     val action = if (tokenless) "Disconnect" else "Sign out"
@@ -235,7 +236,6 @@ private fun ServerSection(
             onDismissRequest = { confirming = false },
             title = { Text("$action?") },
             text = {
-                val lost = status.pendingCount
                 Text(
                     "This removes downloaded articles from this device." +
                         if (lost > 0) " $lost change${if (lost == 1) "" else "s"} that didn't reach the server will be lost." else "",

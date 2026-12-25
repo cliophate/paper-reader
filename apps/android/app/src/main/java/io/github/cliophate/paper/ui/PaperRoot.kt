@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.cliophate.paper.AppContainer
 import io.github.cliophate.paper.data.auth.SessionState
 import io.github.cliophate.paper.ui.common.LocalFeedIcons
+import io.github.cliophate.paper.ui.common.LocalThumbnails
 import io.github.cliophate.paper.ui.common.openInBrowser
 import io.github.cliophate.paper.ui.navigation.SessionRoot
 import io.github.cliophate.paper.ui.settings.NO_LOGIN_NOTE
@@ -46,7 +47,9 @@ fun PaperRoot(container: AppContainer) {
     val sessions = container.sessions
 
     PaperTheme(device.appearance, device.dynamicColor) {
-        CompositionLocalProvider(LocalFeedIcons provides container.icons) {
+        CompositionLocalProvider(
+            LocalFeedIcons provides container.icons, LocalThumbnails provides container.thumbnails,
+        ) {
             when (val current = state) {
                 SessionState.Restoring -> Unit
                 is SessionState.SignedOut -> SignedOut(current, container)

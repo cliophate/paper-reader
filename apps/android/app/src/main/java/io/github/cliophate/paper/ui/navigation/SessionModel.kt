@@ -6,16 +6,23 @@ import io.github.cliophate.paper.data.api.MARK_READ_AUTOMATIC
 import io.github.cliophate.paper.data.api.MARK_READ_MANUAL
 import io.github.cliophate.paper.data.api.ReadingKey
 import io.github.cliophate.paper.data.api.ReadingPreferences
-import io.github.cliophate.paper.data.local.Appearance
 import io.github.cliophate.paper.data.local.AppPreferences
+import io.github.cliophate.paper.data.local.Appearance
+import io.github.cliophate.paper.ui.discussion.DiscussionController
+import io.github.cliophate.paper.ui.highlights.HighlightsController
 import io.github.cliophate.paper.ui.library.LibraryController
+import io.github.cliophate.paper.ui.library.SidebarController
 import io.github.cliophate.paper.ui.reader.AppearanceActions
 import io.github.cliophate.paper.ui.reader.ReaderController
+import kotlinx.coroutines.flow.map
 
 /** Keeps the list and the reader alive across rotation. Their work runs in the session's scope. */
 class SessionModel(val session: PaperSession) : ViewModel() {
     val list = LibraryController(session)
-    val reader = ReaderController(session, list)
+    val sidebar = SidebarController(session, list.readFilter)
+    val reader = ReaderController(session, list, sidebar.state.map { it.counts.stars })
+    val highlights = HighlightsController(session, list)
+    val discussion = DiscussionController(session)
     private val preferences: AppPreferences get() = session.preferences
 
     val appearance = AppearanceActions(
@@ -46,6 +53,10 @@ class SessionModel(val session: PaperSession) : ViewModel() {
             preferences.setArticleCap(cap)
             session.library.setCap(cap)
         }
+    }
+
+    fun setThumbnails(value: Boolean) {
+        session.launchSafely { preferences.setShowThumbnails(value) }
     }
 
     fun toggleFolder(id: String) {

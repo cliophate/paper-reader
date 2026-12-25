@@ -4,9 +4,13 @@ import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.github.cliophate.paper.data.api.Discussion
+import io.github.cliophate.paper.data.api.LibraryAnnotation
+import io.github.cliophate.paper.data.api.LibraryAnnotationPage
 import io.github.cliophate.paper.data.api.PaperApi
 import io.github.cliophate.paper.data.api.PaperJson
 import io.github.cliophate.paper.data.api.PaperServer
+import io.github.cliophate.paper.data.api.PassageAnchor
 import io.github.cliophate.paper.data.local.AppPreferences
 import io.github.cliophate.paper.data.local.OfflineStore
 import io.github.cliophate.paper.data.local.OfflineWindow
@@ -23,11 +27,11 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.double
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -53,7 +57,20 @@ class FakePaper : Dispatcher(), AutoCloseable {
     val stories = linkedMapOf<String, Story>()
     val deleted = mutableListOf<Pair<String, Long>>()
     val feeds = linkedMapOf("feed:1" to "Field Notes", "feed:2" to "Tidewatch")
+    val folders = linkedMapOf("folder:1" to ("Coast" to listOf("feed:1")))
+    val views = linkedMapOf<String, String>()
     val labels = linkedMapOf(2 to "Coastal surveys")
+
+    /** Highlights and notes, oldest first, with the IDs the server gave out per client ID. */
+    val annotations = CopyOnWriteArrayList<LibraryAnnotation>()
+    private val receipts = mutableMapOf<String, Long>()
+    private var nextAnnotation = 40L
+    var annotationPage = 50
+
+    /** Null until something opens a discussion. */
+    @Volatile var discussion: Discussion? = null
+    /** Raw lines for the next event stream. */
+    @Volatile var events = ""
     val positions = mutableMapOf<String, Pair<Double, String>>()
     val requests = CopyOnWriteArrayList<String>()
     val bodies = CopyOnWriteArrayList<Pair<String, String>>()
@@ -147,11 +164,98 @@ class FakePaper : Dispatcher(), AutoCloseable {
             path == "/api/settings/reading" -> json(buildJsonObject {
                 put("revision", 1); put("generation", 0); put("values", JsonObject(emptyMap()))
             })
+            path == "/api/views/counts" -> json(buildJsonObject {
+                views.keys.forEach { put(it, buildJsonObject { put("count", stories.values.count { story -> !story.read }); put("capped", false) }) }
+            })
+            path == "/api/annotations" && request.method == "GET" -> annotationPage(request)
+            path == "/api/annotations" -> annotate(input)
+            path.startsWith("/api/annotations/") -> changeAnnotation(path.substringAfterLast('/').toLong(), request, input)
+            path == "/api/notes" -> json("""{"ok":true,"result":{"id":"1","panelUrl":"https://kirby.example.org/panel/1","url":""}}""", 201)
+            path == "/api/discussion" && request.method == "DELETE" -> {
+                discussion = null
+                json(buildJsonObject { put("ok", true) })
+            }
+            path == "/api/discussion" && request.method == "POST" -> {
+                discussion = Discussion(
+                    input.text("entryId"), 1,
+                    Discussion.Source("Title", kind = "feed", paragraphs = listOf(Discussion.Paragraph("P1", "The tide turns at noon."))),
+                    emptyList(),
+                )
+                json(PaperJson.encodeToJsonElement(discussion!!))
+            }
+            path == "/api/discussion" -> json(buildJsonObject {
+                put("enabled", true)
+                put("provider", buildJsonObject { put("provider", "openai"); put("model", "test-model") })
+                put("discussion", discussion?.let { PaperJson.encodeToJsonElement(it) } ?: JsonNull)
+            })
+            path == "/api/discussion/message" -> {
+                val before = discussion!!
+                val id = input.text("requestId")
+                if (before.messages.none { it.id == id }) {
+                    discussion = before.copy(
+                        revision = before.revision + 1,
+                        messages = before.messages + Discussion.Message(id, "user", input.text("question"), "complete", input.text("quote")) +
+                            Discussion.Message("$id-reply", "assistant", "", "running"),
+                    )
+                }
+                json(PaperJson.encodeToJsonElement(discussion!!))
+            }
+            path == "/api/discussion/stop" -> json(buildJsonObject { put("ok", true) })
+            path == "/api/discussion/events" -> MockResponse.Builder().setHeader("Content-Type", "text/event-stream; charset=utf-8")
+                .body("data: ${discussion?.let { PaperJson.encodeToString(Discussion.serializer(), it) } ?: "null"}\n\n$events").build()
             path == "/api/fulltext" -> json(buildJsonObject {
                 put("contentHtml", "<p>Full text</p>"); put("byline", "Extracted"); put("excerpt", ""); put("readingMinutes", 9)
             })
             else -> error(404, "Not found")
         }
+    }
+
+    private fun annotationPage(request: RecordedRequest): MockResponse {
+        val before = request.url.queryParameter("before")?.toLong() ?: Long.MAX_VALUE
+        val entry = request.url.queryParameter("entryId")
+        val term = request.url.queryParameter("q").orEmpty().lowercase()
+        val rows = annotations.sortedByDescending { it.id }.filter { row ->
+            row.id < before && (entry == null || row.entryId == entry) &&
+                listOf(row.note, row.title, row.anchor?.quote?.exact.orEmpty()).any { it.lowercase().contains(term) }
+        }
+        val items = rows.take(annotationPage)
+        val parents = items.mapNotNull { row -> row.parentId?.takeIf { id -> items.none { it.id == id } } }
+            .associateWith { id -> annotations.first { it.id == id }.anchor!! }
+        return json(PaperJson.encodeToJsonElement(
+            LibraryAnnotationPage(items, parents, items.lastOrNull()?.id.takeIf { rows.size > items.size }),
+        ))
+    }
+
+    private fun annotate(input: JsonObject): MockResponse {
+        val client = input.text("clientId")
+        receipts[client]?.let { return json(buildJsonObject { put("id", it) }) }
+        val id = nextAnnotation++
+        receipts[client] = id
+        val parent = input["parentId"]?.jsonPrimitive?.long
+        if (parent != null) {
+            if (annotations.none { it.id == parent }) return error(404, "Highlight not found in this article.")
+            bump(parent)
+        }
+        val entry = input.text("entryId")
+        annotations += LibraryAnnotation(
+            id, entry, parent, input["anchor"]?.let { PaperJson.decodeFromJsonElement(PassageAnchor.serializer(), it) },
+            input["note"]?.jsonPrimitive?.content.orEmpty(), "2026-01-01T00:00:00.000Z", "Title of $entry", "Alex Example",
+            "2026-01-01T00:00:00.000Z", "https://example.org/$entry", 1,
+        )
+        return json(buildJsonObject { put("id", id) }, 201)
+    }
+
+    private fun bump(id: Long) = annotations.replaceAll { if (it.id == id) it.copy(revision = it.revision!! + 1) else it }
+
+    private fun changeAnnotation(id: Long, request: RecordedRequest, input: JsonObject): MockResponse {
+        val row = annotations.firstOrNull { it.id == id } ?: return error(404, "Annotation not found.")
+        val edit = request.method == "PATCH"
+        val revision = if (edit) input["revision"]!!.jsonPrimitive.long else request.url.queryParameter("revision")!!.toLong()
+        if (row.revision != revision) return error(409, "This annotation changed. Reopen your notes before trying again.")
+        if (edit) annotations.replaceAll { if (it.id == id) it.copy(note = input.text("note"), revision = revision + 1) else it }
+        else annotations.removeAll { it.id == id || it.parentId == id }
+        row.parentId?.let(::bump)
+        return json(buildJsonObject { put("ok", true) })
     }
 
     fun status(): JsonObject {
@@ -170,19 +274,24 @@ class FakePaper : Dispatcher(), AutoCloseable {
         fun feed(id: String) = buildJsonObject {
             put("id", id); put("title", feeds[id]); put("url", "https://example.org/$id"); put("unread", unread.count { it.feed == id })
         }
-        put("folders", buildJsonArray {
-            add(buildJsonObject {
-                put("id", "folder:1"); put("title", "Coast"); put("unread", unread.count { it.feed == "feed:1" })
-                put("feeds", JsonArray(listOf(feed("feed:1"))))
-            })
-        })
-        put("uncategorized", JsonArray(feeds.keys.filter { it != "feed:1" }.map(::feed)))
-        put("savedViews", JsonArray(emptyList()))
+        put("folders", JsonArray(folders.map { (id, folder) ->
+            val (title, members) = folder
+            buildJsonObject {
+                put("id", id); put("title", title); put("unread", unread.count { it.feed in members })
+                put("feeds", JsonArray(members.map(::feed)))
+            }
+        }))
+        val filed = folders.values.flatMap { it.second }
+        put("uncategorized", JsonArray(feeds.keys.filter { it !in filed }.map(::feed)))
+        put("savedViews", JsonArray(views.map { (id, title) ->
+            buildJsonObject { put("id", id); put("title", title); put("query", "") }
+        }))
         put("labels", labelRows(unread))
     }
 
     private fun labelRows(unread: List<Story> = emptyList()) = JsonArray(labels.map { (id, title) ->
-        buildJsonObject { put("id", id); put("title", title); put("unreadCount", unread.count { id in it.labels }) }
+        buildJsonObject { put("id", id); put("title", title); put("unreadCount", unread.count { id in it.labels })
+            put("count", stories.values.count { id in it.labels }) }
     })
 
     private fun changes(request: RecordedRequest, since: Long, after: Long, limit: Int): MockResponse {
@@ -222,10 +331,11 @@ class FakePaper : Dispatcher(), AutoCloseable {
             when (query("kind")) {
                 "starred" -> story.starred
                 "feed" -> story.feed == query("id")
-                "category" -> story.feed == "feed:1"
+                "category" -> story.feed in folders.getValue(query("id")!!).second
                 "label" -> query("id")!!.toInt() in story.labels
                 else -> true
-            } && (query("unread") != "1" || !story.read) && (search != "is:read" || story.read)
+            } && (query("unread") != "1" || !story.read) && (search != "is:read" || story.read) &&
+                (search != "is:starred" || story.starred)
         }.sortedBy { it.timestamp }
         val listed = if ((order == "oldest") != reverse) matching else matching.reversed()
         val offset = query("continuation")?.substringAfter('|')?.toInt() ?: 0

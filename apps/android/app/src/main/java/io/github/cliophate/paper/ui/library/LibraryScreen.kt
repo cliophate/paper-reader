@@ -2,7 +2,6 @@ package io.github.cliophate.paper.ui.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,20 +18,24 @@ import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -58,15 +61,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.cliophate.paper.data.api.Entry
+import io.github.cliophate.paper.data.api.NavigationSnapshot
 import io.github.cliophate.paper.data.api.ReadFilter
 import io.github.cliophate.paper.data.api.StoryFilter
 import io.github.cliophate.paper.data.api.Stream
@@ -84,6 +89,8 @@ class ListActions(
     /** Null when the drawer is always visible. */
     val openDrawer: (() -> Unit)?,
     val setFilter: (ReadFilter) -> Unit,
+    val setThumbnails: (Boolean) -> Unit,
+    val openUnread: (Stream) -> Unit,
     val setOrder: (String) -> Unit,
     val search: (String) -> Unit,
     val refresh: () -> Unit,
@@ -97,7 +104,7 @@ class ListActions(
 
 fun listTitle(filter: StoryFilter, status: LibraryStatus): String = when {
     filter.recent -> "Recently read"
-    filter.stream == Stream.All && filter.readFilter == ReadFilter.Starred -> "Starred"
+    filter.stream == Stream.All -> filter.readFilter.title
     else -> status.navigation?.title(filter.stream) ?: "All"
 }
 
@@ -113,8 +120,13 @@ private fun subtitle(state: StoryListState, status: LibraryStatus): String? {
         }
     }
     if (state.loading && state.entries.isEmpty()) return null
-    val more = if (state.hasMore) "+" else ""
-    return "${number.format(state.entries.size)}$more article${if (state.entries.size == 1 && !state.hasMore) "" else "s"}"
+    val count = number.format(state.entries.size) + if (state.hasMore) "+" else ""
+    return when {
+        filter.recent || filter.readFilter == ReadFilter.All ->
+            "$count article${if (state.entries.size == 1 && !state.hasMore) "" else "s"}"
+        filter.readFilter == ReadFilter.Offline -> "$count downloaded"
+        else -> "$count ${filter.readFilter.title.lowercase()}"
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -124,6 +136,7 @@ fun LibraryScreen(
     status: LibraryStatus,
     prompt: MarkReadPrompt?,
     openId: String?,
+    showThumbnails: Boolean,
     iconUrl: (feedId: String) -> String?,
     actions: ListActions,
     stories: StoryActions,
@@ -175,6 +188,7 @@ fun LibraryScreen(
                                 if (state.filter.canMarkRead) {
                                     ActionIcon(PaperIcons.CheckCircle, "Mark all read", onClick = actions.markAllRead)
                                 }
+                                ListMenu(state, status, showThumbnails, actions)
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
                                 containerColor = palette.panel, scrolledContainerColor = palette.panel,
@@ -182,7 +196,7 @@ fun LibraryScreen(
                             scrollBehavior = scroll,
                         )
                     }
-                    if (!state.filter.recent) FilterBar(state, status, actions)
+                    if (!state.filter.recent) FilterBar(state.filter.readFilter, actions.setFilter)
                     HorizontalDivider()
                 }
             }
@@ -193,7 +207,7 @@ fun LibraryScreen(
             onRefresh = actions.refresh,
             modifier = Modifier.padding(top = padding.calculateTopPadding()).fillMaxSize(),
         ) {
-            StoryList(state, status, openId, iconUrl, actions, stories, padding.calculateBottomPadding())
+            StoryList(state, status, openId, showThumbnails, iconUrl, actions, stories, padding.calculateBottomPadding())
         }
     }
 
@@ -233,35 +247,76 @@ private fun StorySearch(query: String, title: String, onSearch: (String) -> Unit
     ) {}
 }
 
+/** Nothing is selected while the menu's Read or Offline filter is on. The title names those. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FilterBar(state: StoryListState, status: LibraryStatus, actions: ListActions) = Row(
-    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-    verticalAlignment = Alignment.CenterVertically,
+private fun FilterBar(current: ReadFilter, onSelect: (ReadFilter) -> Unit) = SingleChoiceSegmentedButtonRow(
+    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).testTag("filters"),
 ) {
-    ReadFilter.entries.forEach { filter ->
-        // Only the server can evaluate a saved view.
-        if (filter == ReadFilter.Offline && (status.supported == false || state.filter.stream is Stream.View)) return@forEach
-        FilterChip(
-            selected = state.filter.readFilter == filter,
-            onClick = { actions.setFilter(filter) },
-            label = { Text(filter.title) },
+    ReadFilter.PRIMARY.forEachIndexed { index, filter ->
+        SegmentedButton(
+            selected = current == filter,
+            onClick = { onSelect(filter) },
+            shape = SegmentedButtonDefaults.itemShape(index, ReadFilter.PRIMARY.size),
+            icon = {},
+            label = { Text(filter.title, maxLines = 1) },
         )
     }
-    val order = state.order
-    if (order != null && state.filter.query.isEmpty() && state.confirmed) {
-        val oldest = order == OfflineStore.OLDEST
-        AssistChip(
-            onClick = { actions.setOrder(if (oldest) OfflineStore.NEWEST else OfflineStore.OLDEST) },
-            enabled = status.online && !state.loading,
-            label = {
-                Text(
-                    if (oldest) "Oldest" else "Newest",
-                    Modifier.semantics { contentDescription = if (oldest) "Oldest first" else "Newest first" },
-                )
-            },
-            leadingIcon = { Icon(if (oldest) PaperIcons.SortUp else PaperIcons.SortDown, null, Modifier.size(16.dp)) },
-        )
+}
+
+@Composable
+private fun ListMenu(state: StoryListState, status: LibraryStatus, showThumbnails: Boolean, actions: ListActions) = Box {
+    var open by remember { mutableStateOf(false) }
+    val filter = state.filter
+    val order = state.order.takeIf { filter.query.isEmpty() && state.confirmed }
+
+    @Composable
+    fun item(title: String, enabled: Boolean = true, icon: @Composable () -> Unit, action: () -> Unit) = DropdownMenuItem(
+        text = { Text(title) },
+        onClick = {
+            open = false
+            action()
+        },
+        enabled = enabled,
+        leadingIcon = icon,
+    )
+
+    @Composable
+    fun toggle(title: String, checked: Boolean, action: (Boolean) -> Unit) = DropdownMenuItem(
+        text = { Text(title) },
+        onClick = {
+            open = false
+            action(!checked)
+        },
+        trailingIcon = { Checkbox(checked, null) },
+        modifier = Modifier.semantics { toggleableState = ToggleableState(checked) },
+    )
+
+    ActionIcon(PaperIcons.More, "List options") { open = true }
+    DropdownMenu(open, { open = false }) {
+        item("Refresh", !state.refreshing, { Icon(PaperIcons.Refresh, null, Modifier.size(20.dp)) }, actions.refresh)
+        if (order != null) {
+            HorizontalDivider()
+            for ((value, title) in listOf(OfflineStore.NEWEST to "Newest first", OfflineStore.OLDEST to "Oldest first")) {
+                val enabled = status.online && !state.loading
+                item(title, enabled, { RadioButton(order == value, null, enabled = enabled) }) {
+                    if (order != value) actions.setOrder(value)
+                }
+            }
+        }
+        HorizontalDivider()
+        toggle("Show thumbnails", showThumbnails, actions.setThumbnails)
+        if (!filter.recent) {
+            toggle("Show read articles only", filter.readFilter == ReadFilter.Read) {
+                actions.setFilter(if (it) ReadFilter.Read else ReadFilter.All)
+            }
+            // Only the server can evaluate a saved view.
+            if (status.supported != false && filter.stream !is Stream.View) {
+                toggle("Offline only", filter.readFilter == ReadFilter.Offline) {
+                    actions.setFilter(if (it) ReadFilter.Offline else ReadFilter.All)
+                }
+            }
+        }
     }
 }
 
@@ -270,6 +325,7 @@ private fun StoryList(
     state: StoryListState,
     status: LibraryStatus,
     openId: String?,
+    showThumbnails: Boolean,
     iconUrl: (String) -> String?,
     actions: ListActions,
     stories: StoryActions,
@@ -330,6 +386,8 @@ private fun StoryList(
                         entry = entry,
                         age = StoryDates.age(entry.timestamp, now, zone, locale),
                         iconUrl = iconUrl(entry.feedId),
+                        thumbnailUrl = entry.imageUrl.takeIf { showThumbnails },
+                        online = status.online,
                         selected = entry.id == openId,
                         canMarkRelative = state.confirmed && state.filter.canMarkRead,
                         actions = stories,
@@ -379,9 +437,7 @@ private fun Footer(state: StoryListState, status: LibraryStatus, actions: ListAc
             )
             state.loading && !state.refreshing -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
             state.loading -> Unit
-            state.caughtUp -> Message(
-                PaperIcons.CheckCircle, "All caught up", "Revisit articles you've read.", "Show all",
-            ) { actions.setFilter(ReadFilter.All) }
+            state.caughtUp -> CaughtUp(state.filter.stream, status.navigation, actions)
             empty && state.filter.query.isNotEmpty() ->
                 Message(PaperIcons.Search, "No results", "Nothing matches \"${state.filter.query}\".")
             empty && state.filter.readFilter == ReadFilter.Offline ->
@@ -389,6 +445,28 @@ private fun Footer(state: StoryListState, status: LibraryStatus, actions: ListAc
             empty -> Message(PaperIcons.Inbox, "No articles", null)
             !status.online && !state.confirmed && !state.hasMore ->
                 Message(null, null, "Older articles are available when online.")
+        }
+    }
+}
+
+/** Points at the next source with something to read, so nobody has to go through the sidebar. */
+@Composable
+private fun CaughtUp(stream: Stream, navigation: NavigationSnapshot?, actions: ListActions) = Column(
+    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
+) {
+    val next = navigation?.nextUnread(stream)
+    val count = next?.let(navigation::unreadCount)
+    if (next == null || count == null) {
+        Message(PaperIcons.CheckCircle, "All caught up", "Revisit articles you've read.", "Show all") {
+            actions.setFilter(ReadFilter.All)
+        }
+    } else {
+        Message(PaperIcons.CheckCircle, "All caught up", "Keep reading in another source.")
+        Button({ actions.openUnread(next) }) {
+            Text(
+                "Next: ${navigation.title(next)}, ${NumberFormat.getIntegerInstance().format(count)} unread",
+                maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+            )
         }
     }
 }

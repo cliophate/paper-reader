@@ -189,6 +189,8 @@ data class ServerStatus(
     val features: Features? = null,
     val serverVersion: String? = null,
     val readwiseConfigured: Boolean? = null,
+    val kirbyConfigured: Boolean? = null,
+    val discussionConfigured: Boolean? = null,
     val saveDestinations: List<SaveDestination>? = null,
     val manualWebhooks: List<WebhookTarget>? = null,
 ) {

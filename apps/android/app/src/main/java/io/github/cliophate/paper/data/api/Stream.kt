@@ -37,12 +37,18 @@ sealed interface Stream {
 }
 
 enum class ReadFilter(val title: String) {
-    Unread("Unread"), All("All"), Starred("Starred"), Offline("Offline");
+    Unread("Unread"), Starred("Starred"), All("All"), Read("Read"), Offline("Offline");
 
     fun includes(entry: Entry): Boolean = when (this) {
         Unread -> !entry.read
         Starred -> entry.starred
+        Read -> entry.read
         All, Offline -> true
+    }
+
+    companion object {
+        /** The bar above the list. Read and Offline live in its menu. */
+        val PRIMARY = listOf(Unread, Starred, All)
     }
 }
 
@@ -58,10 +64,13 @@ class StoryFilter private constructor(
         get() = if (stream == Stream.All && readFilter == ReadFilter.Starred) Stream.Starred else stream
 
     val searchQuery: String
-        get() = if (readFilter == ReadFilter.Starred && stream != Stream.All) {
-            if (query.isEmpty()) "is:starred" else "is:starred ($query)"
-        } else {
-            query
+        get() {
+            val state = when {
+                readFilter == ReadFilter.Read -> "is:read"
+                readFilter == ReadFilter.Starred && stream != Stream.All -> "is:starred"
+                else -> return query
+            }
+            return if (query.isEmpty()) state else "$state ($query)"
         }
 
     /** The server counts these before Paper asks to mark them read. */
@@ -71,7 +80,7 @@ class StoryFilter private constructor(
 
     val supportsOffline: Boolean get() = !recent && query.isEmpty() && stream !is Stream.View
 
-    val canMarkRead: Boolean get() = !recent && readFilter != ReadFilter.Offline
+    val canMarkRead: Boolean get() = !recent && readFilter != ReadFilter.Offline && readFilter != ReadFilter.Read
 
     fun copy(
         stream: Stream = this.stream,

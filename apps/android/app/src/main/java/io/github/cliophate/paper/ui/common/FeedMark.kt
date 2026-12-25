@@ -22,11 +22,14 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import io.github.cliophate.paper.data.local.FeedIcons
+import io.github.cliophate.paper.data.local.ImageCache
 import io.github.cliophate.paper.ui.theme.LocalPaperPalette
 
 /** Null in previews and tests, which then show monograms. */
-val LocalFeedIcons = staticCompositionLocalOf<FeedIcons?> { null }
+val LocalFeedIcons = staticCompositionLocalOf<ImageCache?> { null }
+
+/** Images for the article list, apart from the icons so they can't push those out. */
+val LocalThumbnails = staticCompositionLocalOf<ImageCache?> { null }
 
 fun monogram(title: String): String {
     val name = title.trim().removePrefix("@")

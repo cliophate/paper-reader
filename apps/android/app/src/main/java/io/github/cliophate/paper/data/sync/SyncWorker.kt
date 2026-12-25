@@ -19,6 +19,7 @@ class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWork
         // Signed out, or the server is out of reach. The next period tries again.
         val session = sessions.session ?: return Result.success()
         session.library.refreshAll()
+        session.highlights.replay(expedite = true, wait = true)
         return Result.success()
     }
 

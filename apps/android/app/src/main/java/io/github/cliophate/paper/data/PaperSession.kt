@@ -5,6 +5,7 @@ import io.github.cliophate.paper.data.api.PaperError
 import io.github.cliophate.paper.data.api.ServerStatus
 import io.github.cliophate.paper.data.local.AppPreferences
 import io.github.cliophate.paper.data.local.OfflineStore
+import io.github.cliophate.paper.data.sync.HighlightStore
 import io.github.cliophate.paper.data.sync.OfflineLibrary
 import io.github.cliophate.paper.data.sync.ReadingSettings
 import kotlinx.coroutines.CancellationException
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
@@ -36,6 +38,9 @@ class PaperSession(
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatcher + failures)
     val library: OfflineLibrary = OfflineLibrary(store, api, scope, network, { onExpired(this) })
     val readingSettings = ReadingSettings(api, preferences)
+    val highlights = HighlightStore(
+        store.highlights, api, scope, library.status.map { it.networkAvailable }, { onExpired(this) },
+    )
 
     private val statusState = MutableStateFlow<ServerStatus?>(null)
 
@@ -48,9 +53,13 @@ class PaperSession(
         library.store.articleCap = preferences.settings.first().articleCap
         readingSettings.restore()
         library.open()
+        highlights.open()
     }
 
-    fun start() = library.start()
+    fun start() {
+        library.start()
+        highlights.start()
+    }
 
     fun updateStatus(status: ServerStatus) {
         statusState.value = status
@@ -59,6 +68,7 @@ class PaperSession(
     /** Coming to the foreground refreshes everything another device may have changed. */
     suspend fun refresh() {
         launchSafely { readingSettings.sync(refresh = true) }
+        highlights.wake()
         library.refreshAll()
     }
 

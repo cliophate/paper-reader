@@ -4,11 +4,14 @@ import io.github.cliophate.paper.data.PaperSession
 import io.github.cliophate.paper.data.api.ArticleLabel
 import io.github.cliophate.paper.data.api.ArticleOperation
 import io.github.cliophate.paper.data.api.Entry
+import io.github.cliophate.paper.data.api.FolderRequest
+import io.github.cliophate.paper.data.api.LibraryAnnotation
 import io.github.cliophate.paper.data.api.PaperApi
 import io.github.cliophate.paper.data.api.PaperError
 import io.github.cliophate.paper.data.api.ReadFilter
 import io.github.cliophate.paper.data.api.ReadPreview
 import io.github.cliophate.paper.data.api.ReadReceipt
+import io.github.cliophate.paper.data.api.ReaderHighlight
 import io.github.cliophate.paper.data.api.RelativeDirection
 import io.github.cliophate.paper.data.api.RelativeRead
 import io.github.cliophate.paper.data.api.StoryFilter
@@ -47,6 +50,9 @@ data class StoryListState(
     val confirmed: Boolean = false,
     val issue: String? = null,
 ) {
+    /** Nothing more can arrive, so the last row really is the end. */
+    val complete: Boolean get() = !loading && !hasMore && issue == null
+
     val caughtUp: Boolean
         get() = filter.readFilter == ReadFilter.Unread && filter.query.isEmpty() && confirmed && !loading &&
             !hasMore && issue == null && entries.none { !it.read }
@@ -54,8 +60,29 @@ data class StoryListState(
 
 data class MarkReadPrompt(val filter: StoryFilter, val title: String, val count: Int?, val preview: ReadPreview?)
 
+/** The first page of a following folder, loaded before the reader needs it. */
+data class FolderPage(
+    val request: FolderRequest,
+    val title: String,
+    val filter: StoryFilter,
+    val entries: List<Entry>,
+    val first: Entry,
+    val order: String? = null,
+    val continuation: String = "",
+    val localCursor: ListCursor? = null,
+    /** From this device's copy, because the server was out of reach. */
+    val local: Boolean = false,
+) {
+    val hasMore: Boolean get() = if (local) localCursor != null else continuation.isNotEmpty()
+}
+
 sealed interface LibraryEvent {
     data class Message(val text: String) : LibraryEvent
+
+    /** A message with a page to open, such as a new Kirby draft. */
+    data class Link(val text: String, val action: String, val url: String) : LibraryEvent
+    data class ShareMarkdown(val text: String) : LibraryEvent
+    data class HighlightRemoved(val highlight: ReaderHighlight, val source: LibraryAnnotation) : LibraryEvent
     data class MarkedRead(val count: Int, val undoToken: String?, val ids: List<String>) : LibraryEvent
 }
 
@@ -84,19 +111,26 @@ class LibraryController(
     private var continuation = ""
     private var local = false
     private var localCursor: ListCursor? = null
-    private var preferredFilter = ReadFilter.Unread
+    private val preferred = MutableStateFlow(ReadFilter.Unread)
+
+    /** The filter the sidebar follows. Recent and Offline are detours that don't change it. */
+    val readFilter: StateFlow<ReadFilter> = preferred.asStateFlow()
+
     @Volatile private var markingRead = false
 
     /** Rows changed since the last refresh stay visible even when they no longer match the filter. */
     private val touched = mutableSetOf<String>()
+
+    /** Changes made while a page was on its way. The server may have built it before they landed. */
+    private val duringLoad = mutableListOf<Pair<String, ArticleOperation>>()
 
     /** Set by the reader. Its article stays in the list so Previous and Next keep their place. */
     @Volatile var openId: String? = null
 
     init {
         scope.launch {
-            preferredFilter = session.preferences.settings.first().readFilter
-            if (load == null) show(list.value.filter.copy(readFilter = preferredFilter))
+            preferred.value = session.preferences.settings.first().readFilter
+            if (load == null) show(list.value.filter.copy(readFilter = preferred.value))
         }
         scope.launch {
             library.status.map { it.version }.distinctUntilChanged().drop(1).collectLatest { project() }
@@ -113,25 +147,38 @@ class LibraryController(
         eventChannel.trySend(LibraryEvent.Message(text))
     }
 
+    fun notify(event: LibraryEvent) {
+        eventChannel.trySend(event)
+    }
+
     // Choosing what to show
 
     fun show(filter: StoryFilter) = change { filter }
     fun openRecent() = show(StoryFilter.Recent)
     fun openOffline() = show(StoryFilter.of(Stream.All, readFilter = ReadFilter.Offline))
 
+    /** The filter carries over, so Starred stays Starred while someone walks through the folders. */
     fun open(stream: Stream) = change { current ->
-        val starred = current.stream == Stream.All && current.readFilter == ReadFilter.Starred
-        // Leaving Starred or Recent goes back to the filter the owner chose.
-        StoryFilter.of(stream, readFilter = if (current.recent || starred) preferredFilter else current.readFilter)
+        if (stream == Stream.Starred) remember(ReadFilter.Starred)
+        val downloads = current.stream == Stream.All && current.readFilter == ReadFilter.Offline
+        StoryFilter.of(stream, readFilter = if (current.recent || downloads) preferred.value else current.readFilter)
     }
 
     fun setReadFilter(value: ReadFilter) = change { current ->
-        // Starred and Offline are detours. The next launch starts from the owner's usual list.
-        if (value == ReadFilter.Unread || value == ReadFilter.All) {
-            preferredFilter = value
-            scope.launch { session.preferences.setReadFilter(value) }
-        }
+        remember(value)
         StoryFilter.of(current.stream, current.query, value)
+    }
+
+    /** Continues with another source once this one has nothing left to read. */
+    fun openUnread(stream: Stream) = change {
+        remember(ReadFilter.Unread)
+        StoryFilter.of(stream, readFilter = ReadFilter.Unread)
+    }
+
+    private fun remember(value: ReadFilter) {
+        if (value == ReadFilter.Offline) return
+        preferred.value = value
+        scope.launch { session.preferences.setReadFilter(value) }
     }
 
     fun search(query: String) = change { it.copy(query = query) }
@@ -148,6 +195,70 @@ class LibraryController(
             localCursor = null
             reload(refresh = false)
         }
+    }
+
+    // Continuing into the next folder
+
+    /** Looks through the folders after this list for one that still has something to read. */
+    internal suspend fun loadFolder(request: FolderRequest): FolderPage? {
+        for (folder in request.candidates) {
+            val filter = StoryFilter.of(Stream.Category(folder.id), readFilter = request.filter.readFilter)
+            val page = FolderPage(request, folder.title, filter, emptyList(), NOTHING)
+            try {
+                (if (request.online) serverFolder(page) else localFolder(page))?.let { return it }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: PaperError.ExpiredSignIn) {
+                library.expired()
+                return null
+            } catch (_: Exception) {
+                // Reading ahead is optional. The sidebar still leads there.
+                return null
+            }
+        }
+        return null
+    }
+
+    private suspend fun serverFolder(start: FolderPage): FolderPage? {
+        val filter = start.filter
+        var page = start
+        do {
+            val next = api.entries(
+                filter.requestStream, filter.searchQuery, page.continuation, unread = filter.readFilter == ReadFilter.Unread,
+            )
+            if (next.continuation.isNotEmpty() && next.continuation == page.continuation) throw PaperError.InvalidResponse()
+            val rows = withPositions(library.store.projected(next.items)).filter(filter.readFilter::includes)
+            page = page.copy(
+                entries = (page.entries + rows).distinctBy { it.id }, continuation = next.continuation,
+                order = page.order ?: next.order,
+            )
+            // Queued changes can empty a page, and a label can end on the article that starts the folder.
+            page.entries.firstOrNull { it.id != start.request.current }?.let { return page.copy(first = it) }
+        } while (page.continuation.isNotEmpty())
+        return null
+    }
+
+    private suspend fun localFolder(page: FolderPage): FolderPage? {
+        if (!canList(page.filter)) return null
+        val found = library.store.entries(page.filter.requestStream, page.filter.readFilter, PAGE + 1)
+        val rows = withPositions(found.take(PAGE))
+        val first = rows.firstOrNull { it.id != page.request.current } ?: return null
+        return page.copy(
+            entries = rows, first = first, local = true, localCursor = if (found.size > PAGE) ListCursor(rows.last()) else null,
+        )
+    }
+
+    /** Swaps the list for a folder that is already loaded, so the reader never waits for it. */
+    internal fun adopt(page: FolderPage) {
+        load?.cancel()
+        touched.clear()
+        openId = page.first.id
+        continuation = page.continuation
+        local = page.local
+        localCursor = page.localCursor
+        list.value = StoryListState(
+            page.filter, page.entries, loading = false, hasMore = page.hasMore, order = page.order, confirmed = !page.local,
+        )
     }
 
     fun refresh() {
@@ -179,6 +290,7 @@ class LibraryController(
     }
 
     private suspend fun run(filter: StoryFilter, block: suspend () -> Unit) {
+        duringLoad.clear()
         list.update { it.copy(loading = true, issue = null) }
         try {
             block()
@@ -236,7 +348,10 @@ class LibraryController(
         )
         if (cursor.isNotEmpty() && cursor == page.continuation) throw PaperError.InvalidResponse()
         library.reached()
-        val rows = withPositions(library.store.projected(page.items)).filter { it.id == openId || filter.readFilter.includes(it) }
+        val changed = withPositions(library.store.projected(page.items)).map { entry ->
+            duringLoad.fold(entry) { row, (id, operation) -> if (id == row.id) row.applying(operation) else row }
+        }
+        val rows = changed.filter { it.id == openId || filter.readFilter.includes(it) }
         val shown = list.value.entries
         val entries = if (cursor.isEmpty()) {
             keeping(rows, shown)
@@ -346,6 +461,8 @@ class LibraryController(
     fun change(entry: Entry, operation: ArticleOperation) {
         scope.launch {
             touched += entry.id
+            val change = entry.id to operation
+            if (load?.isActive == true) duringLoad += change
             replace(entry.id) { it.applying(operation) }
             if (library.status.value.supported == true) {
                 library.enqueue(entry, operation)
@@ -353,7 +470,10 @@ class LibraryController(
             }
             // This server can't sync offline changes, so the write has to land now.
             session.launchSafely({ error ->
-                scope.launch { replace(entry.id) { if (operation.isReadChange) it.copy(read = entry.read) else it.copy(starred = entry.starred) } }
+                scope.launch {
+                    duringLoad -= change
+                    replace(entry.id) { if (operation.isReadChange) it.copy(read = entry.read) else it.copy(starred = entry.starred) }
+                }
                 message(error.userMessage)
             }) {
                 api.update(entry.id, operation)
@@ -512,6 +632,8 @@ class LibraryController(
     }
 
     private companion object {
+        /** Holds the place of [FolderPage.first] until a page has loaded. */
+        val NOTHING = Entry("", "", "", "", "", excerpt = "", timestamp = 0, read = true, starred = false, readingMinutes = 0)
         const val PAGE = 60
         const val SEARCHED_DOWNLOADS = 1_000
     }

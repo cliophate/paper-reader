@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="passage_highlight" type="id" />
+    <item name="passage_note" type="id" />
+    <item name="passage_kirby" type="id" />
+    <item name="passage_discuss" type="id" />
+</resources>

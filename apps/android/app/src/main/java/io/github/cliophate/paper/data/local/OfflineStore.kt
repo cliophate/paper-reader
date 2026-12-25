@@ -18,6 +18,7 @@ import io.github.cliophate.paper.data.api.PaperJson
 import io.github.cliophate.paper.data.api.PaperLabel
 import io.github.cliophate.paper.data.api.ReadFilter
 import io.github.cliophate.paper.data.api.ReadingReceipt
+import io.github.cliophate.paper.data.api.SidebarCounts
 import io.github.cliophate.paper.data.api.Stream
 import io.github.cliophate.paper.data.api.SyncCursor
 import io.github.cliophate.paper.data.api.UnreadDeltas
@@ -108,6 +109,9 @@ class OfflineStore(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val dao = database.library()
+
+    /** Highlights and notes share this database, so signing out removes them too. */
+    val highlights: HighlightDao get() = database.highlights()
 
     @Volatile var supported: Boolean? = null
     @Volatile var articleCap = DEFAULT_CAP
@@ -349,6 +353,7 @@ class OfflineStore(
         when (readFilter) {
             ReadFilter.Unread -> where += "local_read = 0"
             ReadFilter.Starred -> where += "local_starred = 1"
+            ReadFilter.Read -> where += "local_read = 1"
             ReadFilter.Offline -> where += "body_bytes > 0"
             ReadFilter.All -> Unit
         }
@@ -369,6 +374,18 @@ class OfflineStore(
         )
         val catalog = labels()
         rows.mapNotNull { decode(it, catalog) }
+    }
+
+    /** Stars on this device by feed and label, including changes the server hasn't seen. */
+    suspend fun starCounts(): Map<Stream, Int> = buildMap {
+        dao.stars().forEach { SidebarCounts.count(this, it.feed, parseLabelIds(it.labelIds).orEmpty()) }
+    }
+
+    /** Feed names for a set of articles, as far as this device knows them. */
+    suspend fun feedTitles(entryIds: Collection<String>): Map<String, String> {
+        val names = navigation()?.feeds.orEmpty().associate { it.id to it.title }
+        return entryIds.chunked(BATCH).flatMap { dao.feedsOf(it) }
+            .mapNotNull { row -> names[row.feed]?.let { row.id to it } }.toMap()
     }
 
     /** Applies queued and synced state to entries that came from the server. */
@@ -668,6 +685,7 @@ class OfflineStore(
         navigationRequest = null
         database.withTransaction {
             dao.deleteAllEntries()
+            highlights.clearCache()
             val positions = readingPositions().clearingCache()
             dao.deleteSettingsExcept(listOf(NOTICES))
             readingBases.clear()
@@ -723,11 +741,11 @@ class OfflineStore(
         fun parseLabelIds(value: String?): Set<Int>? =
             value?.split(',')?.mapNotNull { it.toIntOrNull() }?.toSet()
 
-        private fun gzip(bytes: ByteArray): ByteArray = ByteArrayOutputStream(bytes.size / 3 + 64).also { output ->
+        internal fun gzip(bytes: ByteArray): ByteArray = ByteArrayOutputStream(bytes.size / 3 + 64).also { output ->
             GZIPOutputStream(output).use { it.write(bytes) }
         }.toByteArray()
 
-        private fun gunzip(bytes: ByteArray): ByteArray = GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+        internal fun gunzip(bytes: ByteArray): ByteArray = GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
     }
 }
 

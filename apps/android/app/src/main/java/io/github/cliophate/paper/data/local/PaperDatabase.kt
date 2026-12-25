@@ -1,5 +1,6 @@
 package io.github.cliophate.paper.data.local
 
+import androidx.room.AutoMigration
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
@@ -14,6 +15,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RawQuery
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.Update
 import androidx.sqlite.db.SupportSQLiteQuery
 
@@ -106,6 +108,8 @@ data class LocalFlags(
 
 data class UsageRow(val articles: Int, val bytes: Long)
 data class BodySize(val id: String, @ColumnInfo(name = "body_bytes") val bytes: Long)
+data class FeedLabels(val feed: String, @ColumnInfo(name = "label_ids") val labelIds: String?)
+data class EntryFeed(val id: String, val feed: String)
 data class ReadDelta(val feed: String, @ColumnInfo(name = "label_ids") val labelIds: String?, val delta: Int)
 
 /**
@@ -304,6 +308,12 @@ interface LibraryDao {
     )
     suspend fun removableBodies(): List<BodySize>
 
+    @Query("SELECT feed, label_ids FROM local_entries WHERE local_starred = 1")
+    suspend fun stars(): List<FeedLabels>
+
+    @Query("SELECT id, feed FROM entries WHERE id IN (:ids)")
+    suspend fun feedsOf(ids: List<String>): List<EntryFeed>
+
     // Queued changes
 
     @Insert
@@ -351,11 +361,62 @@ interface LibraryDao {
     suspend fun starredDelta(): Int
 }
 
+/** Highlights and notes the server returned, for one article or for the whole library, as compressed JSON. */
+@Entity(tableName = "highlight_cache")
+class HighlightCacheRow(@PrimaryKey val name: String, val saved: Long, val data: ByteArray)
+
+/** A highlight or note change waiting for the server. [position] is its place in the queue. */
+@Entity(tableName = "highlight_edits")
+data class HighlightEditRow(@PrimaryKey val position: Int, val id: String, val entry: String, val data: String)
+
+@Dao
+interface HighlightDao {
+    @Query("SELECT data FROM highlight_cache WHERE name = :name")
+    suspend fun cached(name: String): ByteArray?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putCached(row: HighlightCacheRow)
+
+    @Query(
+        """
+        DELETE FROM highlight_cache WHERE name IN (
+            SELECT name FROM highlight_cache WHERE name LIKE :prefix || '%'
+            ORDER BY saved DESC, name LIMIT -1 OFFSET :keep
+        )
+        """,
+    )
+    suspend fun trimCache(prefix: String, keep: Int)
+
+    @Query("DELETE FROM highlight_cache")
+    suspend fun clearCache()
+
+    @Query("SELECT * FROM highlight_edits ORDER BY position")
+    suspend fun edits(): List<HighlightEditRow>
+
+    @Query("DELETE FROM highlight_edits")
+    suspend fun deleteEdits()
+
+    @Insert
+    suspend fun insertEdits(rows: List<HighlightEditRow>)
+
+    /** A receipt can rewrite several queued changes. They have to land together or not at all. */
+    @Transaction
+    suspend fun replaceEdits(rows: List<HighlightEditRow>) {
+        deleteEdits()
+        insertEdits(rows)
+    }
+}
+
 @Database(
-    entities = [SettingRow::class, EntryRow::class, BodyRow::class, EditRow::class],
+    entities = [
+        SettingRow::class, EntryRow::class, BodyRow::class, EditRow::class,
+        HighlightCacheRow::class, HighlightEditRow::class,
+    ],
     views = [LocalEntryRow::class],
-    version = 1,
+    version = 2,
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
 )
 abstract class PaperDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao
+    abstract fun highlights(): HighlightDao
 }

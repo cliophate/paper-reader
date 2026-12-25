@@ -1,16 +1,30 @@
 package io.github.cliophate.paper.ui
 
+import android.graphics.Bitmap
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertAll
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.filterToOne
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isNotSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -28,28 +42,38 @@ import io.github.cliophate.paper.data.api.Folder
 import io.github.cliophate.paper.data.api.NavigationSnapshot
 import io.github.cliophate.paper.data.api.PaperError
 import io.github.cliophate.paper.data.api.PaperLabel
+import io.github.cliophate.paper.data.api.PassageAnchor
+import io.github.cliophate.paper.data.api.PassageMark
 import io.github.cliophate.paper.data.api.ReadFilter
 import io.github.cliophate.paper.data.api.SaveDestination
 import io.github.cliophate.paper.data.api.SavedView
+import io.github.cliophate.paper.data.api.SidebarCounts
 import io.github.cliophate.paper.data.api.StoryFilter
 import io.github.cliophate.paper.data.api.Stream
+import io.github.cliophate.paper.data.api.ViewCount
 import io.github.cliophate.paper.data.auth.SessionState
 import io.github.cliophate.paper.data.local.Appearance
 import io.github.cliophate.paper.data.local.DeviceSettings
+import io.github.cliophate.paper.data.local.ImageCache
 import io.github.cliophate.paper.data.local.OfflineUsage
 import io.github.cliophate.paper.data.sync.LibraryStatus
 import io.github.cliophate.paper.data.sync.ReadingSettingsState
 import io.github.cliophate.paper.ui.common.LabelNameDialog
+import io.github.cliophate.paper.ui.common.LocalThumbnails
 import io.github.cliophate.paper.ui.library.DrawerActions
+import io.github.cliophate.paper.ui.library.DrawerSelection
 import io.github.cliophate.paper.ui.library.LibraryDrawer
 import io.github.cliophate.paper.ui.library.LibraryScreen
 import io.github.cliophate.paper.ui.library.ListActions
 import io.github.cliophate.paper.ui.library.MarkReadPrompt
+import io.github.cliophate.paper.ui.library.SidebarState
 import io.github.cliophate.paper.ui.library.StoryActions
 import io.github.cliophate.paper.ui.library.StoryListState
+import io.github.cliophate.paper.ui.library.sidebarStatus
 import io.github.cliophate.paper.ui.reader.AppearanceActions
 import io.github.cliophate.paper.ui.reader.AppearanceControls
 import io.github.cliophate.paper.ui.reader.ReaderActions
+import io.github.cliophate.paper.ui.reader.ReaderHighlights
 import io.github.cliophate.paper.ui.reader.ReaderScreen
 import io.github.cliophate.paper.ui.reader.ReaderServices
 import io.github.cliophate.paper.ui.reader.ReaderState
@@ -57,11 +81,20 @@ import io.github.cliophate.paper.ui.settings.SettingsActions
 import io.github.cliophate.paper.ui.settings.SettingsScreen
 import io.github.cliophate.paper.ui.signin.SignInScreen
 import io.github.cliophate.paper.ui.theme.PaperTheme
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CopyOnWriteArrayList
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -110,21 +143,22 @@ object Samples {
 @Config(qualifiers = "w411dp-h891dp-xxhdpi")
 class ScreenTest {
     @get:Rule val compose = createComposeRule()
+    @get:Rule val folder = TemporaryFolder()
     private val log = mutableListOf<String>()
 
     private val stories = StoryActions(
         { log += "open ${it.id}" }, { log += "read ${it.id}" }, { log += "star ${it.id}" }, { entry, direction -> log += "$direction ${entry.id}" },
-        { log += "labels ${it.id}" }, { log += "share ${it.id}" }, { log += "browse ${it.id}" },
+        { log += "labels ${it.id}" }, { log += "copy ${it.id}" }, { log += "share ${it.id}" }, { log += "browse ${it.id}" },
     )
     private val list = ListActions(
-        { log += "drawer" }, { log += "filter $it" }, { log += "order $it" }, { log += "search $it" }, { log += "refresh" },
+        { log += "drawer" }, { log += "filter $it" }, { log += "thumbnails $it" }, { log += "unread $it" }, { log += "order $it" }, { log += "search $it" }, { log += "refresh" },
         { log += "more" }, { log += "mark all" }, { log += "confirm" }, { log += "cancel" }, { log += "retry" }, { log += "dismiss" },
     )
 
-    private fun library(state: StoryListState = Samples.list, status: LibraryStatus = Samples.status, prompt: MarkReadPrompt? = null) =
+    private fun library(state: StoryListState = Samples.list, status: LibraryStatus = Samples.status, prompt: MarkReadPrompt? = null, thumbnails: Boolean = false) =
         compose.setContent {
             PaperTheme(Appearance.Light, false) {
-                LibraryScreen(state, status, prompt, null, { null }, list, stories, remember { SnackbarHostState() })
+                LibraryScreen(state, status, prompt, null, thumbnails, { null }, list, stories, remember { SnackbarHostState() })
             }
         }
 
@@ -142,24 +176,91 @@ class ScreenTest {
     @Test fun `long press offers every article action`() {
         library()
         compose.onNodeWithText("What the buoys measure").performTouchInput { longClick() }
-        for (action in listOf("Mark unread", "Star", "Mark above read", "Mark below read", "Labels", "Share", "Open in browser")) {
-            compose.onNodeWithText(action).assertExists()
+        for (action in listOf("Mark unread", "Star", "Mark above read", "Mark below read", "Labels", "Copy link", "Share", "Open in browser")) {
+            compose.onNode(hasText(action).and(hasClickAction())).assertExists()
         }
         compose.onNodeWithText("Mark above read").performClick()
         assertEquals(listOf("above 5"), log)
     }
 
+    private fun menu(item: String) {
+        compose.onNodeWithContentDescription("List options").performClick()
+        compose.onNodeWithText(item).performClick()
+    }
+
     @Test fun `filters, order and search report to the controller`() {
         library()
         compose.onNodeWithText("1,284 unread").assertIsDisplayed()
-        compose.onNodeWithText("Unread").assertIsSelected()
-        compose.onNodeWithText("Offline").performClick()
-        compose.onNodeWithContentDescription("Newest first").performScrollTo().performClick()
+        val filters = compose.onNodeWithTag("filters").onChildren()
+        filters.assertCountEquals(3)
+        filters.filterToOne(hasText("Unread")).assertIsSelected()
+        filters.filterToOne(hasText("Starred")).performClick()
+        menu("Newest first")
+        menu("Oldest first")
+        menu("Refresh")
+        menu("Show thumbnails")
+        menu("Show read articles only")
+        menu("Offline only")
         compose.onNodeWithContentDescription("Mark all read").performClick()
         compose.onNodeWithContentDescription("Search").performClick()
         compose.onNodeWithTag("search").performTextInput("tide")
         compose.mainClock.advanceTimeBy(400)
-        assertEquals(listOf("filter Offline", "order oldest", "mark all", "search tide"), log.filter { it != "search " })
+        assertEquals(
+            listOf("filter Starred", "order oldest", "refresh", "thumbnails true", "filter Read", "filter Offline", "mark all", "search tide"),
+            log.filter { it != "search " },
+        )
+    }
+
+    @Test fun `the list menu shows what is on and leaves out what the list can't do`() {
+        val view = StoryFilter.of(Stream.View("11"), readFilter = ReadFilter.Read)
+        library(Samples.list.copy(filter = view, order = null), thumbnails = true)
+        compose.onNodeWithText("Long reads").assertIsDisplayed()
+        compose.onNodeWithText("6 read").assertIsDisplayed()
+        compose.onNodeWithTag("filters").onChildren().assertAll(isNotSelected())
+        compose.onNodeWithContentDescription("List options").performClick()
+        compose.onNodeWithText("Show thumbnails").assertIsOn()
+        compose.onNodeWithText("Offline only").assertDoesNotExist()
+        compose.onNodeWithText("Newest first").assertDoesNotExist()
+        compose.onNodeWithText("Show read articles only").assertIsOn().performClick()
+        assertEquals(listOf("filter All"), log)
+    }
+
+    @Test fun `thumbnails load without credentials, and only when they are on`() {
+        val image = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(300, 200, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        val requests = CopyOnWriteArrayList<Request>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            requests += chain.request()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(image.toResponseBody()).build()
+        }.build()
+        val images = ImageCache(folder.root, targetPixels = 192, client = client)
+        val entries = Samples.entries.mapIndexed { index, entry ->
+            when (index) {
+                0 -> entry.copy(thumbnailUrl = "https://cdn.example.org/a.png")
+                1 -> entry.copy(thumbnailUrl = "http://cdn.example.org/plain.png")
+                else -> entry
+            }
+        }
+        var on by mutableStateOf(false)
+        compose.setContent {
+            CompositionLocalProvider(LocalThumbnails provides images) {
+                PaperTheme(Appearance.Light, false) {
+                    LibraryScreen(
+                        Samples.list.copy(entries = entries), Samples.status, null, null, on, { null }, list, stories,
+                        remember { SnackbarHostState() },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertTrue("Off by default, so nothing is fetched", requests.isEmpty())
+        on = true
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("thumbnail", true).fetchSemanticsNodes().size == 1 }
+        assertEquals(listOf("https://cdn.example.org/a.png"), requests.map { it.url.toString() })
+        assertNull(requests.single().header("Authorization"))
+        assertNull(requests.single().header("Cookie"))
     }
 
     @Test fun `marking all read asks with the count`() {
@@ -176,6 +277,13 @@ class ScreenTest {
         assertEquals(listOf("filter All"), log)
     }
 
+    @Test fun `a finished folder leads to the next one with unread articles`() {
+        library(Samples.list.copy(filter = StoryFilter.of(Stream.Category("1"), readFilter = ReadFilter.Unread), entries = emptyList()))
+        compose.onNodeWithText("Show all").assertDoesNotExist()
+        compose.onNodeWithText("Next: Design, 7 unread").performClick()
+        assertEquals(listOf("unread ${Stream.Category("2")}"), log)
+    }
+
     @Test fun `a failed list offers a retry and queue problems show a banner`() {
         library(
             Samples.list.copy(entries = emptyList(), confirmed = false, issue = PaperError.Unreachable().message),
@@ -185,32 +293,117 @@ class ScreenTest {
         compose.onNodeWithText("An article change is still waiting to sync.").assertIsDisplayed()
     }
 
-    @Test fun `the drawer lists every kind of source`() {
-        var open by mutableStateOf(emptySet<String>())
+    private var collapsed by mutableStateOf(emptySet<String>())
+    private var sidebar by mutableStateOf(SidebarState())
+
+    private fun drawer(mode: ReadFilter = ReadFilter.Unread, status: LibraryStatus = Samples.status, selection: DrawerSelection? = null) =
         compose.setContent {
             PaperTheme(Appearance.Light, false) {
                 LibraryDrawer(
-                    Samples.status, Samples.list.filter, open, { null },
+                    status, selection ?: DrawerSelection(StoryFilter.of(Stream.All, readFilter = mode)), mode, sidebar, collapsed, { null },
                     DrawerActions(
-                        { log += "open $it" }, { log += "recent" }, { log += "offline" }, { log += "settings" },
-                        { open = open + it }, {}, { _, _ -> }, {},
+                        open = { log += "open $it" }, openHighlights = { log += "highlights" }, openRecent = { log += "recent" },
+                        openOffline = { log += "offline" }, openSettings = { log += "settings" }, refresh = { log += "refresh" },
+                        toggleFolder = { collapsed = if (it in collapsed) collapsed - it else collapsed + it },
+                        toggleViews = { sidebar = sidebar.copy(viewsExpanded = !sidebar.viewsExpanded) },
+                        toggleLabels = { sidebar = sidebar.copy(labelsExpanded = !sidebar.labelsExpanded) },
+                        createLabel = {}, renameLabel = { _, _ -> }, deleteLabel = {},
                     ),
                 )
             }
         }
-        val drawer = compose.onNodeWithTag("drawer")
-        compose.onNodeWithText("All").assertIsSelected()
+
+    private fun scrollTo(text: String) = compose.onNodeWithTag("drawer").performScrollToNode(hasText(text))
+
+    private fun tap(text: String) {
+        scrollTo(text)
+        compose.onNodeWithText(text).performClick()
+    }
+
+    @Test fun `the unread drawer opens every folder and hides sources without unread articles`() {
+        sidebar = SidebarState(SidebarCounts(views = mapOf("11" to ViewCount(250, capped = true))))
+        drawer()
+        compose.onNodeWithTag("stream").assertIsSelected().assertTextContains("Unread")
         compose.onNodeWithContentDescription("1,284 unread").assertExists()
-        for (title in listOf("Starred", "Recently read", "Coastal surveys", "Long reads", "Coast", "Harbor Review", "Offline reading", "Settings")) {
-            drawer.performScrollToNode(hasText(title))
-        }
-        drawer.performScrollToNode(hasText("Coast"))
+        compose.onNodeWithContentDescription("250+ unread").assertExists()
+        scrollTo("Tidewatch")
+        compose.onNodeWithText("Harbor Review").assertDoesNotExist()
+        scrollTo("Coast")
+        compose.onNodeWithContentDescription("Feeds in Coast").performClick()
         compose.onNodeWithText("Tidewatch").assertDoesNotExist()
         compose.onNodeWithContentDescription("Feeds in Coast").performClick()
-        compose.onNodeWithText("Tidewatch").performClick()
-        assertEquals(listOf("open Feed(id=feed:Tidewatch)"), log)
+        tap("Tidewatch")
+        scrollTo("Labels")
+        compose.onNodeWithText("Coastal surveys").assertDoesNotExist()
+        compose.onNodeWithText("Labels").performClick()
+        scrollTo("Coastal surveys")
+        compose.onNodeWithContentDescription("4 unread").assertExists()
         compose.onNodeWithContentDescription("New label").assertExists()
         compose.onNodeWithContentDescription("Edit label Coastal surveys").assertExists()
+        tap("Highlights")
+        tap("Recently read")
+        tap("Offline reading")
+        assertEquals(listOf("open Feed(id=feed:Tidewatch)", "highlights", "recent", "offline"), log)
+    }
+
+    @Test fun `the starred drawer counts stars and says when there are none`() {
+        sidebar = SidebarState(SidebarCounts(stars = mapOf(Stream.Feed("d") to 3, Stream.Label(2) to 2)), labelsExpanded = true)
+        drawer(ReadFilter.Starred)
+        compose.onNodeWithTag("stream").assertIsSelected().assertTextContains("Starred")
+        compose.onNodeWithContentDescription("12 starred").assertExists()
+        scrollTo("Type and Paper")
+        compose.onNodeWithText("Coast").assertDoesNotExist()
+        compose.onAllNodesWithContentDescription("3 starred").assertCountEquals(2)
+        scrollTo("Coastal surveys")
+        compose.onNodeWithContentDescription("2 starred").assertExists()
+        sidebar = SidebarState(SidebarCounts(stars = emptyMap()))
+        scrollTo("0 starred")
+    }
+
+    @Test fun `all and read list every source`() {
+        drawer(ReadFilter.Read)
+        for (title in listOf("Coast", "Type and Paper", "Harbor Review")) scrollTo(title)
+        compose.onNodeWithTag("stream").assertTextContains("Read")
+        compose.onNodeWithContentDescription("28 unread").assertDoesNotExist()
+    }
+
+    @Test fun `highlights and offline reading take the selection from the stream`() {
+        drawer(selection = DrawerSelection(Samples.list.filter, highlights = true))
+        compose.onNodeWithText("Highlights").assertIsSelected()
+        compose.onNodeWithTag("stream").assertIsNotSelected()
+    }
+
+    @Test fun `the bottom bar refreshes online and explains itself offline`() {
+        var status by mutableStateOf(Samples.status)
+        compose.setContent {
+            PaperTheme(Appearance.Light, false) {
+                LibraryDrawer(
+                    status, DrawerSelection(Samples.list.filter), ReadFilter.Unread, SidebarState(), emptySet(), { null },
+                    DrawerActions({}, {}, {}, { log += "offline" }, { log += "settings" }, { log += "refresh" }, {}, {}, {}, {}, { _, _ -> }, {}),
+                )
+            }
+        }
+        compose.onNodeWithText("Updated 2 min ago").performClick()
+        compose.onNodeWithContentDescription("Settings").performClick()
+        status = status.copy(syncing = true)
+        compose.onNodeWithText("Updating…").assertIsDisplayed()
+        status = status.copy(networkAvailable = false, pendingCount = 2, syncing = false)
+        compose.onNodeWithText("Offline · 2 changes waiting").performClick()
+        compose.onNodeWithText("2 article changes are waiting. Paper sends them when it reconnects.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Read offline").performClick()
+        assertEquals(listOf("refresh", "settings", "offline"), log)
+    }
+
+    @Test fun `the status line follows the age of the last sync`() {
+        val now = 1_000_000_000L
+        fun line(minutes: Long) = sidebarStatus(LibraryStatus(lastSynced = now - minutes * 60_000), now)
+        assertEquals("Updated just now", line(0))
+        assertEquals("Updated 59 min ago", line(59))
+        assertEquals("Updated 1 hour ago", line(60))
+        assertEquals("Updated 2 days ago", line(48 * 60))
+        assertEquals("Refresh", sidebarStatus(LibraryStatus(), now))
+        assertEquals("Offline", sidebarStatus(LibraryStatus(networkAvailable = false), now))
+        assertEquals("Can't reach server · 1 change waiting", sidebarStatus(LibraryStatus(reachable = false, pendingCount = 1), now))
     }
 
     // Under Robolectric a focused field in any Material dialog never settles on a tall screen.
@@ -225,20 +418,70 @@ class ScreenTest {
         assertFalse(closed)
     }
 
-    private fun reader(services: ReaderServices, online: Boolean = true, state: ReaderState = ReaderState(Samples.article.summary, Samples.article)) =
-        compose.setContent {
-            PaperTheme(Appearance.Light, false) {
-                ReaderScreen(
-                    state, online, hasPrevious = false, hasNext = true, ReadingSettingsState(), 19, services,
-                    ReaderActions(
-                        { log += "back" }, { log += "move $it" }, { log += "read" }, { log += "star" }, { log += "full $it" }, { log += "feed" }, {},
-                        { log += "mode ${it.value}" }, { log += "appearance" }, { log += "labels" }, { log += "share" }, { log += "browse" },
-                        { log += "save ${it.id}" }, { log += "webhook" }, { log += "report" }, {}, { _, _ -> }, {},
-                    ),
-                    remember { SnackbarHostState() },
-                )
-            }
+    private fun reader(
+        services: ReaderServices, online: Boolean = true, state: ReaderState = ReaderState(Samples.article.summary, Samples.article),
+        highlights: ReaderHighlights = ReaderHighlights(),
+    ) = compose.setContent {
+        PaperTheme(Appearance.Light, false) {
+            ReaderScreen(
+                state, online, hasPrevious = false, hasNext = true, ReadingSettingsState(), 19, services,
+                ReaderActions(
+                    back = { log += "back" }, move = { log += "move $it" }, toggleRead = { log += "read" }, toggleStar = { log += "star" },
+                    showFullText = { log += "full $it" }, showFeedVersion = { log += "feed" }, dismissFullTextIssue = {},
+                    setFullTextMode = { log += "mode ${it.value}" }, openAppearance = { log += "appearance" }, openLabels = { log += "labels" },
+                    openHighlights = { log += "highlights $it" }, passageAction = { action, _ -> log += "passage $action" },
+                    revealed = { _, _ -> }, createKirbyNote = { log += "kirby" }, discuss = { log += "discuss" },
+                    retryHighlight = { log += "retry" }, discardHighlight = { log += "discard" }, dismissFolderNotice = { log += "seen" },
+                    copyLink = { log += "copy" }, share = { log += "share" }, openInBrowser = { log += "browse" },
+                    save = { log += "save ${it.id}" }, sendToWebhook = { log += "webhook" }, report = { log += "report" }, openLink = {},
+                    scrolled = { _, _ -> }, retry = {},
+                ),
+                remember { SnackbarHostState() }, highlights = highlights,
+            )
         }
+    }
+
+    private val mark = PassageMark(PassageAnchor(PassageAnchor.Body.feed, PassageAnchor.Quote("Body", "", ""), PassageAnchor.Position(0, 4)), false)
+
+    @Test fun `highlights, Kirby and Discuss sit in the menu on a phone`() {
+        reader(ReaderServices(kirby = true, discussion = true), highlights = ReaderHighlights(listOf(mark)))
+        for (item in listOf("Highlights (1)", "Send to Kirby", "Discuss", "Copy link")) {
+            compose.onNodeWithContentDescription("More").performClick()
+            compose.onNodeWithText(item).performClick()
+        }
+        assertEquals(listOf("highlights null", "kirby", "discuss", "copy"), log)
+    }
+
+    @Test @Config(qualifiers = "w800dp-h900dp") fun `a wide reader shows highlights and Discuss in its bar`() {
+        reader(ReaderServices(discussion = true), highlights = ReaderHighlights(listOf(mark)))
+        compose.onNodeWithContentDescription("Highlights (1)", useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription("Discuss").performClick()
+        assertEquals(listOf("discuss"), log)
+    }
+
+    @Test fun `server features need a connection`() {
+        reader(ReaderServices(kirby = true, discussion = true), online = false)
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Send to Kirby").assertIsNotEnabled()
+        compose.onNodeWithText("Discuss").assertIsNotEnabled()
+        compose.onNodeWithText("Highlights").assertIsEnabled()
+    }
+
+    @Test fun `a stuck highlight offers a retry and a way out`() {
+        reader(ReaderServices(), highlights = ReaderHighlights(issue = "A highlight change is still waiting to sync.", failed = true))
+        compose.onNodeWithText("Retry").performClick()
+        compose.onNodeWithText("Discard").performClick()
+        assertEquals(listOf("retry", "discard"), log)
+    }
+
+    @Test fun `moving into a folder names it for a moment`() {
+        reader(ReaderServices(), state = ReaderState(Samples.article.summary, Samples.article, folderNotice = "Design"))
+        compose.onNodeWithTag("folder-notice").assertIsDisplayed()
+        compose.onNodeWithText("Design").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(2_500)
+        compose.waitForIdle()
+        assertEquals(listOf("seen"), log)
+    }
 
     @Test fun `the reader bar reaches every action`() {
         reader(ReaderServices(listOf(SaveDestination("shelf", "Shelf")), webhook = true, report = true))
@@ -259,7 +502,7 @@ class ScreenTest {
         reader(ReaderServices())
         compose.onNodeWithContentDescription("More").performClick()
         compose.onNodeWithText("Labels").assertExists()
-        for (hidden in listOf("Save to", "Send to webhook", "Report a problem")) {
+        for (hidden in listOf("Save to", "Send to webhook", "Report a problem", "Send to Kirby", "Discuss")) {
             compose.onNodeWithText(hidden, substring = true).assertDoesNotExist()
         }
     }

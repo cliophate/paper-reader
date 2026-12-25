@@ -29,7 +29,9 @@ data class DeviceSettings(
     val textSize: Int = DEFAULT_TEXT_SIZE,
     val articleCap: Int = OfflineStore.DEFAULT_CAP,
     val readFilter: ReadFilter = ReadFilter.Unread,
-    val openFolders: Set<String> = emptySet(),
+    /** Folders start open, so a new one is open too. */
+    val collapsedFolders: Set<String> = emptySet(),
+    val showThumbnails: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_TEXT_SIZE = 19
@@ -52,7 +54,8 @@ class AppPreferences(private val store: DataStore<Preferences>) {
             textSize = values[TEXT_SIZE]?.coerceIn(DeviceSettings.TEXT_SIZES) ?: defaults.textSize,
             articleCap = values[ARTICLE_CAP]?.takeIf { it in OfflineStore.CAPS } ?: defaults.articleCap,
             readFilter = values[READ_FILTER].toEnum() ?: defaults.readFilter,
-            openFolders = values[OPEN_FOLDERS] ?: defaults.openFolders,
+            collapsedFolders = values[COLLAPSED_FOLDERS] ?: defaults.collapsedFolders,
+            showThumbnails = values[THUMBNAILS] ?: defaults.showThumbnails,
         )
     }
 
@@ -60,12 +63,13 @@ class AppPreferences(private val store: DataStore<Preferences>) {
     suspend fun setDynamicColor(value: Boolean) = put(DYNAMIC_COLOR, value)
     suspend fun setTextSize(value: Int) = put(TEXT_SIZE, value.coerceIn(DeviceSettings.TEXT_SIZES))
     suspend fun setArticleCap(value: Int) = put(ARTICLE_CAP, value)
+    suspend fun setShowThumbnails(value: Boolean) = put(THUMBNAILS, value)
     suspend fun setReadFilter(value: ReadFilter) = put(READ_FILTER, value.name)
 
     suspend fun toggleFolder(id: String) {
         store.edit {
-            val open = it[OPEN_FOLDERS].orEmpty()
-            it[OPEN_FOLDERS] = if (id in open) open - id else open + id
+            val collapsed = it[COLLAPSED_FOLDERS].orEmpty()
+            it[COLLAPSED_FOLDERS] = if (id in collapsed) collapsed - id else collapsed + id
         }
     }
 
@@ -90,7 +94,8 @@ class AppPreferences(private val store: DataStore<Preferences>) {
         private val TEXT_SIZE = intPreferencesKey("text-size")
         private val ARTICLE_CAP = intPreferencesKey("article-cap")
         private val READ_FILTER = stringPreferencesKey("read-filter")
-        private val OPEN_FOLDERS = stringSetPreferencesKey("open-folders")
+        private val COLLAPSED_FOLDERS = stringSetPreferencesKey("collapsed-folders")
+        private val THUMBNAILS = booleanPreferencesKey("show-thumbnails")
         private val DEVICE = stringPreferencesKey("device")
         private fun markRead(server: String) = stringPreferencesKey("mark-read:$server")
 

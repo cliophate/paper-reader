@@ -1,0 +1,128 @@
+            <!doctype html>
+            <html lang="en">
+            <head>
+            <meta charset="utf-8">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'nonce-fixture'; img-src https:; media-src https:; font-src https://appassets.androidplatform.net; base-uri https: http:; form-action 'none'">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta name="referrer" content="no-referrer">
+            <title>Birds on the wall</title>
+            <base href="https://example.org/birds">
+            <style nonce="fixture">
+            /* fonts */
+            :root {
+  --paper: #fffaf5; --ink: #2d2d2d;
+  --accent: #fe852e; --accent-ink: #2d2d2d;
+  --signal: #9e4709; --muted: #616161;
+  --soft: #f0ebe6; --rule: #e1dcd7;
+  --highlight-fill: #edd182; --highlight-ink: #232019;
+  --highlight-rule: #edd182;
+  --highlight-decoration: none;
+  --note-marker: var(--accent);
+  --body-ink: color-mix(in srgb, var(--ink) 92%, var(--muted));
+  color-scheme: light;
+  font-size: 19.0px;
+  font-synthesis: none;
+  -webkit-text-size-adjust: 100%;
+}
+html { background: var(--paper); color: var(--ink); }
+body { margin: 0; }
+::selection { background: var(--accent); color: var(--accent-ink); }
+main {
+  margin-inline: auto;
+  width: min(760px, calc((100% - 40px) * 92 / 100));
+  padding: 24px 0 64px;
+  overflow-wrap: anywhere;
+  font: 1rem/1.7 'Literata Variable', Georgia, serif;
+  font-variant-numeric: normal;
+}
+@media (min-width: 720px) { main { padding-top: 48px; } }
+main > header { padding-bottom: 28px; margin-bottom: 24px; border-bottom: 1px solid var(--rule); }
+header h1 {
+  font-family: 'Literata Variable', Georgia, serif; font-weight: 625; line-height: 1.16;
+  font-size: clamp(1.47rem, calc(5.2vw * 1.0), 2.21rem);
+  letter-spacing: -.015em; margin: 8px 0;
+}
+.article-title { position: relative; }
+.article-title > a { position: absolute; inset: 0; touch-action: manipulation; }
+.feed, .metadata, .labels {
+  font: max(13px, .68rem)/1.5 'Inter Variable', system-ui, sans-serif; color: var(--muted);
+}
+.feed { margin: 0; font-weight: 600; color: color-mix(in srgb, var(--ink) 78%, transparent); }
+.metadata, .labels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
+.metadata { font-variant-numeric: tabular-nums; }
+.metadata .author { color: color-mix(in srgb, var(--ink) 82%, transparent); }
+.labels { list-style: none; padding: 0; margin-top: 12px; gap: 6px; }
+.labels li { background: var(--soft); border-radius: 6px; padding: 3px 10px; }
+.lead { display: block; width: 100%; margin-bottom: 1em; border-radius: 8px; }
+article { color: var(--body-ink); }
+mark.paper-passage {
+  background: var(--highlight-fill); color: var(--highlight-ink);
+  text-decoration: var(--highlight-decoration);
+}
+.paper-note { display: inline-block; padding: 8px; margin: -8px -4px; user-select: none; }
+.paper-note::after {
+  content: ""; display: block; width: 9px; height: 9px;
+  border-radius: 50% 50% 50% 0; background: var(--note-marker);
+}
+main > footer { margin-top: 2rem; border-top: 1px solid var(--rule); user-select: none; }
+main > footer a {
+  display: block; padding: 16px 0; min-height: 48px; box-sizing: border-box;
+  color: var(--muted); text-decoration: none; touch-action: manipulation;
+  font: max(12px, .63rem)/1.4 'Inter Variable', system-ui, sans-serif;
+}
+main > footer a:active { background: var(--soft); }
+main > footer strong {
+  display: block; margin-top: 4px; font-size: max(16px, .87rem); font-weight: 600; color: var(--ink);
+}
+article img { border-radius: 8px; }
+article p { margin: 0 0 1em; }
+article :is(h1, h2, h3, h4, h5, h6) { color: var(--ink); line-height: 1.25; margin: 1.3em 0 .45em; }
+article :is(h1, h2) { font-size: 1.25em; }
+article h3 { font-size: 1.1em; }
+article :is(h4, h5, h6) { font-size: 1em; }
+a { color: var(--signal); text-underline-offset: .15em; }
+figure, blockquote { margin-inline: 0; }
+blockquote { border-inline-start: 2px solid var(--rule); padding-inline-start: 1em; color: var(--muted); }
+figcaption { font-size: .82em; color: var(--muted); }
+img, video, audio, svg, embed, object { max-width: 100%; box-sizing: border-box; }
+img, video { height: auto; }
+iframe { display: none; }
+.paper-embed {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+  box-sizing: border-box; max-width: 100%; min-height: 48px; margin-block: 1em;
+  padding: 10px 14px; border-radius: 8px; background: var(--soft);
+  color: var(--ink); text-decoration: none; user-select: none;
+  font: 500 max(14px, .75rem)/1.4 'Inter Variable', system-ui, sans-serif;
+}
+.paper-embed::before { content: attr(data-action); }
+.paper-embed::after { content: attr(data-host); color: var(--muted); font-weight: 400; }
+pre, table { display: block; max-width: 100%; overflow-x: auto; }
+pre, code { background: var(--soft); border: 1px solid var(--rule); border-radius: 6px; }
+pre { padding: .8em 1em; }
+code { font-size: .85em; padding: .1em .3em; }
+pre code { background: none; border: 0; padding: 0; }
+table { border-collapse: collapse; }
+th, td { overflow-wrap: normal; padding: .45em .7em; border-bottom: 1px solid var(--rule); text-align: start; }
+hr { border: 0; border-top: 1px solid var(--rule); }
+            </style>
+            </head>
+            <body>
+            <main>
+            <header>
+            <p class="feed">Field Notes</p>
+            <div class="article-title"><h1>Birds on the wall</h1><a aria-label="Open original article" href="https://example.org/birds"></a></div>
+            <p class="metadata"><span class="author">Alex Example</span><span>Nov 14, 2023</span><span>1 min read</span></p>
+            <ul class="labels" aria-label="Labels"><li>Birds</li></ul>
+            </header>
+            
+            <article data-passage-body="feed"><p id="first">A 🪶 <em>b<mark class="paper-passage" data-passage="feed-6-38" id="paper-passage-feed-6-38">lue</mark></em><mark class="paper-passage" data-passage="feed-6-38"> bird &amp; a </mark><a href="https://example.org/red"><mark class="paper-passage" data-passage="feed-6-38">red bird</mark></a><mark class="paper-passage" data-passage="feed-6-38">.</mark></p><p><mark class="paper-passage" data-passage="feed-6-38">Two</mark><br><mark class="paper-passage" data-passage="feed-6-38">birds</mark><a class="paper-note" href="https://appassets.androidplatform.net/reader/passage/feed-6-38" aria-label="Edit note"></a> sat on the wall.</p>
+<script>window.ran = "script"</script>
+<img src="https://cdn.example.org/missing.png" onerror="window.ran = 'onerror'">
+<p id="handler" onclick="window.ran = 'onclick'">Tap here.</p>
+<p><a id="address" href="javascript:window.ran = 'address'">A script address</a></p>
+<svg onload="window.ran = 'svg'"></svg>
+<object data="data:text/html,<script>parent.ran = 'object'</script>"></object></article>
+<footer><a href="https://appassets.androidplatform.net/reader/next"><span>Up next</span><strong>Tide tables</strong></a></footer>
+</main>
+</body>
+</html>

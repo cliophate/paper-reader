@@ -1,6 +1,9 @@
 package io.github.cliophate.paper.ui.reader
 
 import io.github.cliophate.paper.data.api.Article
+import io.github.cliophate.paper.data.api.PassageAnchor
+import io.github.cliophate.paper.data.api.PassageMark
+import io.github.cliophate.paper.data.api.Passages
 import io.github.cliophate.paper.data.api.ReaderColumn
 import io.github.cliophate.paper.data.api.ReaderFont
 import io.github.cliophate.paper.data.api.ReadingPreferences
@@ -23,8 +26,16 @@ data class ReaderStyle(
     val column: ReaderColumn,
 )
 
-/** A rendered article and the policy it must be served with. */
-data class ReaderPage(val articleId: String, val html: String, val policy: String)
+/** What the end of an article leads to. */
+data class UpNext(val label: String, val title: String)
+
+/**
+ * A rendered article and the policy it must be served with. [next] stays apart from [content],
+ * because it can change while someone reads and must not reload the page.
+ */
+data class ReaderPage(val articleId: String, val content: String, val policy: String, val next: UpNext? = null) {
+    val html: String get() = content + ReaderTemplate.footer(next) + "\n</main>\n</body>\n</html>"
+}
 
 /**
  * Builds the page the reader shows. The server already sanitized the article. The page adds
@@ -35,6 +46,9 @@ object ReaderTemplate {
     const val DOCUMENT_PATH = "/reader/"
     const val DOCUMENT = "$ORIGIN${DOCUMENT_PATH}article"
     const val FONT_PATH = "/assets/reader/fonts/"
+
+    /** The footer opens this address. The reader catches it before anything loads. */
+    const val NEXT = "$ORIGIN${DOCUMENT_PATH}next"
 
     private val random = SecureRandom()
     private val frame = Regex("(?is)<iframe\\b([^>]*)>.*?</iframe\\s*>")
@@ -49,6 +63,7 @@ object ReaderTemplate {
         style: ReaderStyle,
         fontFaces: String,
         offline: Boolean = false,
+        marks: List<PassageMark> = emptyList(),
         zone: ZoneId = ZoneId.systemDefault(),
         nonce: String = newNonce(),
     ): ReaderPage {
@@ -59,6 +74,7 @@ object ReaderTemplate {
             "form-action 'none'"
         val title = escape(article.summary.headline)
         val original = base?.let { """<a aria-label="Open original article" href="${escape(it)}"></a>""" }.orEmpty()
+        val source = passageSource(article)
         val labels = article.labels.joinToString("") { "<li>${escape(it.title)}</li>" }
         val html = """
             <!doctype html>
@@ -84,10 +100,20 @@ object ReaderTemplate {
             ${if (labels.isEmpty()) "" else """<ul class="labels" aria-label="Labels">$labels</ul>"""}
             </header>
             ${if (offline) "" else leadImage(article)}
-            <article>
-        """.trimIndent() + body(article) + "</article>\n</main>\n</body>\n</html>"
+            <article${source?.let { """ data-passage-body="$it"""" }.orEmpty()}>
+        """.trimIndent() + (if (source == null) body(article) else Passages.mark(body(article), source, marks)) + "</article>\n"
         return ReaderPage(article.id, html, policy)
     }
+
+    /** Null while Paper only has an excerpt. A highlight on that would point at nothing. */
+    fun passageSource(article: Article): PassageAnchor.Body? = when {
+        article.contentHtml.isEmpty() -> null
+        article.fullText -> PassageAnchor.Body.full
+        else -> PassageAnchor.Body.feed
+    }
+
+    fun footer(next: UpNext?): String = """<footer${if (next == null) " hidden" else ""}><a href="$NEXT">""" +
+        "<span>${escape(next?.label.orEmpty())}</span><strong>${escape(next?.title.orEmpty())}</strong></a></footer>"
 
     private fun metadata(article: Article, zone: ZoneId): String {
         val date = Instant.ofEpochMilli(article.summary.timestamp).atZone(zone)
@@ -158,6 +184,10 @@ object ReaderTemplate {
               --accent: ${colors.accent.hex}; --accent-ink: ${colors.accentInk.hex};
               --signal: ${colors.signal.hex}; --muted: ${colors.muted.hex};
               --soft: ${colors.soft.hex}; --rule: ${colors.line.hex};
+              --highlight-fill: ${colors.highlightFill.hex}; --highlight-ink: ${colors.highlightInk.hex};
+              --highlight-rule: ${colors.highlightRule.hex};
+              --highlight-decoration: ${if (colors.black) "underline 1.5px solid var(--highlight-rule)" else "none"};
+              --note-marker: ${if (colors.black) "var(--highlight-rule)" else "var(--accent)"};
               --body-ink: color-mix(in srgb, var(--ink) 92%, var(--muted));
               color-scheme: ${if (colors.dark) "dark" else "light"};
               font-size: ${style.fontSize + style.font.sizeAdjustment}px;
@@ -195,6 +225,25 @@ object ReaderTemplate {
             .labels li { background: var(--soft); border-radius: 6px; padding: 3px 10px; }
             .lead { display: block; width: 100%; margin-bottom: 1em; border-radius: 8px; }
             article { color: var(--body-ink); }
+            mark.paper-passage {
+              background: var(--highlight-fill); color: var(--highlight-ink);
+              text-decoration: var(--highlight-decoration);
+            }
+            .paper-note { display: inline-block; padding: 8px; margin: -8px -4px; user-select: none; }
+            .paper-note::after {
+              content: ""; display: block; width: 9px; height: 9px;
+              border-radius: 50% 50% 50% 0; background: var(--note-marker);
+            }
+            main > footer { margin-top: 2rem; border-top: 1px solid var(--rule); user-select: none; }
+            main > footer a {
+              display: block; padding: 16px 0; min-height: 48px; box-sizing: border-box;
+              color: var(--muted); text-decoration: none; touch-action: manipulation;
+              font: max(12px, .63rem)/1.4 'Inter Variable', system-ui, sans-serif;
+            }
+            main > footer a:active { background: var(--soft); }
+            main > footer strong {
+              display: block; margin-top: 4px; font-size: max(16px, .87rem); font-weight: 600; color: var(--ink);
+            }
             article img { border-radius: 8px; }
             article p { margin: 0 0 1em; }
             article :is(h1, h2, h3, h4, h5, h6) { color: var(--ink); line-height: 1.25; margin: 1.3em 0 .45em; }

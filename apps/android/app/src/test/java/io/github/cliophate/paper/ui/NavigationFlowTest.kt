@@ -1,21 +1,28 @@
 package io.github.cliophate.paper.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.filterToOne
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import io.github.cliophate.paper.FakePaper
 import io.github.cliophate.paper.data.PaperSession
+import io.github.cliophate.paper.data.api.LibraryAnnotation
+import io.github.cliophate.paper.data.api.PassageAnchor
 import io.github.cliophate.paper.data.local.Appearance
 import io.github.cliophate.paper.data.local.DeviceSettings
 import io.github.cliophate.paper.eventually
@@ -26,12 +33,14 @@ import io.github.cliophate.paper.ui.theme.PaperTheme
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Walks the whole signed-in app against the fake server. */
@@ -78,12 +87,42 @@ class NavigationFlowTest {
         await(hasContentDescription("Open menu"))
         compose.onNodeWithText("Title of second").assertIsDisplayed()
 
+        compose.onNodeWithTag("filters").onChildren().filterToOne(hasText("All")).performClick()
         compose.onNodeWithContentDescription("Open menu").performClick()
         compose.onNodeWithText("Tidewatch").performClick()
-        await(hasText("All caught up"))
+        await(hasText("No articles"))
         compose.onNodeWithContentDescription("Open menu").performClick()
         compose.onNodeWithText("Recently read").performClick()
         await(hasText("Title of first"))
+    }
+
+    @Test @Config(qualifiers = "w411dp-h891dp") fun `highlights open from the drawer and lead to their article`() {
+        paper.annotations += LibraryAnnotation(
+            7, "first", anchor = PassageAnchor(PassageAnchor.Body.feed, PassageAnchor.Quote("Body", "", ""), PassageAnchor.Position(0, 4)),
+            title = "Title of first", revision = 1,
+        )
+        compose.onNodeWithContentDescription("Open menu").performClick()
+        compose.onNodeWithText("Highlights").performClick()
+        await(hasText("Body"))
+        compose.onNodeWithText("Body").performClick()
+        await(hasTestTag("article"))
+        eventually { paper.stories.getValue("first").read }
+        compose.onNodeWithContentDescription("Next article").assertIsNotEnabled()
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        await(hasTestTag("highlight-library"))
+        compose.onNodeWithContentDescription("Share highlights").performClick()
+        var shared: Intent? = null
+        eventually {
+            compose.waitForIdle()
+            shared = shadowOf(compose.activity).nextStartedActivity
+            shared != null
+        }
+        val send = shared!!.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+        assertEquals("text/markdown", send.type)
+        assertEquals("# Title of first\n\n> Body\n", send.getStringExtra(Intent.EXTRA_TEXT))
+        assertEquals("content", send.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)!!.scheme)
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        await(hasTestTag("stories"))
     }
 
     @Test @Config(qualifiers = "w1280dp-h900dp") fun `a wide window keeps the sidebar, list and reader together`() {

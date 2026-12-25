@@ -1,5 +1,6 @@
 package io.github.cliophate.paper.ui.navigation
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -32,6 +33,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -41,26 +43,45 @@ import androidx.navigation.compose.rememberNavController
 import io.github.cliophate.paper.data.PaperSession
 import io.github.cliophate.paper.data.api.ArticleLabel
 import io.github.cliophate.paper.data.api.Entry
+import io.github.cliophate.paper.data.api.LibraryAnnotation
 import io.github.cliophate.paper.data.api.PaperApi
 import io.github.cliophate.paper.data.api.PaperArticleLink
+import io.github.cliophate.paper.data.api.PassageMark
+import io.github.cliophate.paper.data.api.ReaderHighlight
 import io.github.cliophate.paper.data.api.ReportClient
 import io.github.cliophate.paper.data.local.DeviceSettings
+import io.github.cliophate.paper.data.sync.NoteTarget
 import io.github.cliophate.paper.ui.SharedLink
 import io.github.cliophate.paper.ui.common.ArticleLabelsSheet
 import io.github.cliophate.paper.ui.common.composeEmail
+import io.github.cliophate.paper.ui.common.copyLink
+import io.github.cliophate.paper.ui.common.copyText
 import io.github.cliophate.paper.ui.common.openInBrowser
 import io.github.cliophate.paper.ui.common.shareLink
+import io.github.cliophate.paper.ui.common.shareMarkdown
+import io.github.cliophate.paper.ui.discussion.DiscussionSheet
+import io.github.cliophate.paper.ui.discussion.DiscussionTarget
+import io.github.cliophate.paper.ui.highlights.HighlightLibraryActions
+import io.github.cliophate.paper.ui.highlights.HighlightLibraryScreen
+import io.github.cliophate.paper.ui.highlights.HighlightsSheet
+import io.github.cliophate.paper.ui.highlights.NoteEditor
+import io.github.cliophate.paper.ui.highlights.PassageActions
+import io.github.cliophate.paper.ui.highlights.RemoveAnnotationDialog
 import io.github.cliophate.paper.ui.library.DrawerActions
+import io.github.cliophate.paper.ui.library.DrawerSelection
 import io.github.cliophate.paper.ui.library.LibraryDrawer
 import io.github.cliophate.paper.ui.library.LibraryEvent
 import io.github.cliophate.paper.ui.library.LibraryScreen
 import io.github.cliophate.paper.ui.library.ListActions
 import io.github.cliophate.paper.ui.library.StoryActions
 import io.github.cliophate.paper.ui.reader.AppearanceSheet
+import io.github.cliophate.paper.ui.reader.PassageAction
 import io.github.cliophate.paper.ui.reader.ReaderActions
+import io.github.cliophate.paper.ui.reader.ReaderHighlights
 import io.github.cliophate.paper.ui.reader.ReaderScreen
 import io.github.cliophate.paper.ui.reader.ReaderServices
 import io.github.cliophate.paper.ui.reader.ReportSheet
+import io.github.cliophate.paper.ui.reader.UpNext
 import io.github.cliophate.paper.ui.settings.SettingsActions
 import io.github.cliophate.paper.ui.settings.SettingsScreen
 import io.github.cliophate.paper.ui.theme.LocalPaperPalette
@@ -92,13 +113,18 @@ fun SessionRoot(
     val snackbar = remember { SnackbarHostState() }
     val status by session.library.status.collectAsStateWithLifecycle()
     val reading by session.readingSettings.current.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val palette = LocalPaperPalette.current
 
-    LaunchedEffect(model) {
+    LaunchedEffect(model, context, palette) {
         model.list.events.collect { event ->
             snackbar.currentSnackbarData?.dismiss()
-            launch { snackbar.show(event, model) }
+            if (event is LibraryEvent.ShareMarkdown) {
+                if (!context.shareMarkdown(event.text)) model.list.message("Couldn't save the export on this device.")
+            } else launch { snackbar.show(event, model) { if (!context.openInBrowser(it, palette)) model.list.message(NO_BROWSER) } }
         }
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { model.reader.refreshHighlights() }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.reader.pause() }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -135,6 +161,7 @@ fun SessionRoot(
                 ReaderPane(model, device, snackbar, back = { navigation.popBackStack() })
             }
             composable(SETTINGS) {
+                val highlights by session.highlights.state.collectAsStateWithLifecycle()
                 val server by session.serverStatus.collectAsStateWithLifecycle()
                 SettingsScreen(
                     host = session.api.server.host,
@@ -143,6 +170,7 @@ fun SessionRoot(
                     device = device,
                     reading = reading,
                     status = status,
+                    pendingHighlights = highlights.pending.size,
                     actions = SettingsActions(
                         back = { navigation.popBackStack() },
                         setAppearance = model::setAppearance,
@@ -157,10 +185,35 @@ fun SessionRoot(
                 )
             }
         }
+        HighlightDialogs(model)
     }
 }
 
-private suspend fun SnackbarHostState.show(event: LibraryEvent, model: SessionModel) = when (event) {
+/** The note editor and the question before a removal, shared by the reader and the library. */
+@Composable
+private fun HighlightDialogs(model: SessionModel) {
+    val editor by model.highlights.editor.collectAsStateWithLifecycle()
+    val removal by model.highlights.removal.collectAsStateWithLifecycle()
+    editor?.let { target ->
+        NoteEditor(target, { text, note -> model.highlights.saveNote(text, target, note) }, model.highlights::closeEditor)
+    }
+    removal?.let { RemoveAnnotationDialog(it, model.highlights::confirmRemoval, model.highlights::cancelRemoval) }
+}
+
+private suspend fun SnackbarHostState.show(
+    event: LibraryEvent, model: SessionModel, open: (String) -> Unit,
+) = when (event) {
+    is LibraryEvent.Link -> {
+        val result = showSnackbar(event.text, event.action, duration = SnackbarDuration.Long)
+        if (result == SnackbarResult.ActionPerformed) open(event.url)
+        Unit
+    }
+    is LibraryEvent.HighlightRemoved -> {
+        val result = showSnackbar("Highlight removed", "Undo", duration = SnackbarDuration.Long)
+        if (result == SnackbarResult.ActionPerformed) model.highlights.undoRemoval(event)
+        Unit
+    }
+    is LibraryEvent.ShareMarkdown -> Unit
     is LibraryEvent.Message -> {
         showSnackbar(event.text)
         Unit
@@ -190,10 +243,19 @@ private fun LibraryRoute(
     val prompt by model.list.prompt.collectAsStateWithLifecycle()
     val status by session.library.status.collectAsStateWithLifecycle()
     val reader by model.reader.state.collectAsStateWithLifecycle()
+    val mode by model.list.readFilter.collectAsStateWithLifecycle()
+    val sidebar by model.sidebar.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val palette = LocalPaperPalette.current
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
+    var showingHighlights by rememberSaveable { mutableStateOf(false) }
+    val sidebarVisible = expanded || drawer.targetValue == DrawerValue.Open
+    LifecycleStartEffect(sidebarVisible) {
+        model.sidebar.setVisible(sidebarVisible)
+        onStopOrDispose { model.sidebar.setVisible(false) }
+    }
+    BackHandler(showingHighlights && !drawer.isOpen) { showingHighlights = false }
     var labelling by remember { mutableStateOf<Entry?>(null) }
     val icons = remember(status.navigation) {
         status.navigation?.feeds.orEmpty().associate { it.id to session.api.server.iconUrl(it.iconUrl)?.toString() }
@@ -202,16 +264,27 @@ private fun LibraryRoute(
         action()
         scope.launch { drawer.close() }
     }
+    fun showing(list: () -> Unit) = closing {
+        showingHighlights = false
+        list()
+    }
+
+    val openDrawer: (() -> Unit)? = if (expanded) null else ({ scope.launch { drawer.open() } })
 
     val drawerContent = @Composable {
         LibraryDrawer(
-            status, state.filter, device.openFolders, { icons[it.id] },
+            status, DrawerSelection(state.filter, showingHighlights), mode, sidebar, device.collapsedFolders,
+            { icons[it.id] },
             DrawerActions(
-                open = { closing { model.list.open(it) } },
-                openRecent = { closing(model.list::openRecent) },
-                openOffline = { closing(model.list::openOffline) },
+                open = { showing { model.list.open(it) } },
+                openHighlights = { closing { showingHighlights = true } },
+                openRecent = { showing(model.list::openRecent) },
+                openOffline = { showing(model.list::openOffline) },
                 openSettings = { closing(openSettings) },
+                refresh = model.list::refresh,
                 toggleFolder = model::toggleFolder,
+                toggleViews = model.sidebar::toggleViews,
+                toggleLabels = model.sidebar::toggleLabels,
                 createLabel = { model.list.createLabel(it) },
                 renameLabel = { id, title -> model.list.renameLabel(id, title) },
                 deleteLabel = { model.list.deleteLabel(it) },
@@ -224,10 +297,13 @@ private fun LibraryRoute(
             status = status,
             prompt = prompt,
             openId = reader.entry?.id.takeIf { twoPane },
+            showThumbnails = device.showThumbnails,
             iconUrl = icons::get,
             actions = ListActions(
-                openDrawer = if (expanded) null else ({ scope.launch { drawer.open() } }),
+                openDrawer = openDrawer,
                 setFilter = model.list::setReadFilter,
+                setThumbnails = model::setThumbnails,
+                openUnread = model.list::openUnread,
                 setOrder = model.list::setOrder,
                 search = model.list::search,
                 refresh = model.list::refresh,
@@ -247,6 +323,12 @@ private fun LibraryRoute(
                 toggleStar = model.list::toggleStar,
                 markRelative = model.list::markRelative,
                 editLabels = { labelling = it },
+                copyLink = { entry ->
+                    entry.originalUrl?.let {
+                        context.copyLink(it)
+                        model.list.message(LINK_COPIED)
+                    }
+                },
                 share = { entry -> entry.originalUrl?.let { context.shareLink(it, entry.headline) } },
                 openInBrowser = { entry ->
                     entry.originalUrl?.let { if (!context.openInBrowser(it, palette)) model.list.message(NO_BROWSER) }
@@ -256,16 +338,19 @@ private fun LibraryRoute(
             modifier = modifier,
         )
     }
+    val column = @Composable { modifier: Modifier ->
+        if (showingHighlights) HighlightsRoute(model, openDrawer, snackbar, showReader, modifier) else list(modifier)
+    }
     val content = @Composable {
         if (twoPane) {
             Row(Modifier.fillMaxSize()) {
-                list(Modifier.width(400.dp).fillMaxHeight())
+                column(Modifier.width(400.dp).fillMaxHeight())
                 VerticalDivider()
                 // The list beside it already shows the messages.
                 ReaderPane(model, device, remember { SnackbarHostState() }, back = null)
             }
         } else {
-            list(Modifier)
+            column(Modifier)
         }
     }
 
@@ -291,6 +376,50 @@ private fun LibraryRoute(
 }
 
 private const val NO_BROWSER = "No browser can open this link."
+private const val LINK_COPIED = "Link copied"
+
+@Composable
+private fun HighlightsRoute(
+    model: SessionModel, openDrawer: (() -> Unit)?, snackbar: SnackbarHostState, showReader: () -> Unit, modifier: Modifier,
+) {
+    val state by model.highlights.state.collectAsStateWithLifecycle()
+    val store by model.session.highlights.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val failing = remember(store) { store.failing(System.currentTimeMillis()) }
+    LifecycleStartEffect(model) {
+        model.highlights.setVisible(true)
+        onStopOrDispose { model.highlights.setVisible(false) }
+    }
+    val actions = remember(model, context, failing?.entryId, openDrawer != null) {
+        HighlightLibraryActions(
+            openDrawer = openDrawer,
+            search = model.highlights::search,
+            refresh = model.highlights::refresh,
+            loadMore = model.highlights::loadMore,
+            export = { model.highlights.export() },
+            retryChange = { failing?.let { model.highlights.retryChange(it.entryId) } },
+            discardChange = { failing?.let { model.highlights.discardChange(it.entryId) } },
+            passage = { group ->
+                fun source(highlight: ReaderHighlight) = group.highlights.first { it.id == highlight.id }.source
+                fun target(highlight: ReaderHighlight, notes: List<LibraryAnnotation>) =
+                    NoteTarget(highlight.anchor, source(highlight), notes)
+                PassageActions(
+                    open = {
+                        model.reader.open(group.entryId, it.anchor)
+                        showReader()
+                    },
+                    addNote = { model.highlights.editNote(target(it, emptyList())) },
+                    editNote = { highlight, note -> model.highlights.editNote(target(highlight, listOf(note))) },
+                    removeNote = model.highlights::askToRemoveNote,
+                    copy = { context.copyText(it.anchor.quote.exact) },
+                    remove = { model.highlights.remove(it, source(it)) },
+                    export = { model.highlights.export(group.entryId) },
+                )
+            },
+        )
+    }
+    HighlightLibraryScreen(state, failing?.retry?.issue(System.currentTimeMillis()), actions, snackbar, modifier)
+}
 
 @Composable
 private fun LabelsSheet(
@@ -306,7 +435,7 @@ private fun LabelsSheet(
     )
 }
 
-private enum class ReaderSheet { Appearance, Labels, Report }
+private enum class ReaderSheet { Appearance, Labels, Report, Highlights }
 
 @Composable
 private fun ReaderPane(
@@ -324,16 +453,34 @@ private fun ReaderPane(
     val context = LocalContext.current
     val palette = LocalPaperPalette.current
     var sheet by rememberSaveable { mutableStateOf<ReaderSheet?>(null) }
+    var tappedPassage by rememberSaveable { mutableStateOf<String?>(null) }
+    val saved by session.highlights.state.collectAsStateWithLifecycle()
+    val discussion by model.discussion.state.collectAsStateWithLifecycle()
 
     val article = state.article
-    val index = rows.entries.indexOfFirst { it.id == state.entry?.id }
+    val index = if (state.isolated) -1 else rows.entries.indexOfFirst { it.id == state.entry?.id }
+    val upNext = rows.entries.getOrNull(index + 1).takeIf { index >= 0 }?.let { UpNext("Up next", it.headline) }
+        ?: state.nextFolder?.let { UpNext("Next folder · ${it.title}", it.first.headline) }
+    val highlights = remember(saved, article?.id) { article?.let { saved.highlights(it.id) }.orEmpty() }
+    val marks = remember(saved, article?.id, state.passage) {
+        val known = highlights.map { PassageMark(it.anchor, it.notes.isNotEmpty()) }.distinctBy { it.anchor.key }
+        // The passage someone just opened shows right away, before the article's own list has loaded.
+        val opened = state.passage?.takeIf { article != null && article.id !in saved.annotations }
+        known + listOfNotNull(opened?.takeIf { passage -> known.none { it.anchor.key == passage.key } }?.let { PassageMark(it, false) })
+    }
     val services = remember(server, status.navigation, article?.id) {
         val folders = article?.let { status.navigation?.foldersOf(it.summary.feedId) }.orEmpty().map { it.id }.toSet()
         ReaderServices(
             destinations = server?.destinations.orEmpty(),
             webhook = article != null && server?.hasManualWebhook(article.summary.feedId, folders) == true,
             report = server != null,
+            kirby = server?.kirbyConfigured == true,
+            discussion = server?.discussionConfigured == true,
         )
+    }
+    fun discuss(quote: String) {
+        val shown = state.displayed ?: return
+        model.discussion.open(DiscussionTarget(shown.id, shown.fullText, quote))
     }
     fun browse(url: String?) {
         if (url != null && !context.openInBrowser(url, palette)) model.list.message(NO_BROWSER)
@@ -343,7 +490,7 @@ private fun ReaderPane(
         state = state,
         online = status.online,
         hasPrevious = index > 0,
-        hasNext = index >= 0 && index < rows.entries.lastIndex,
+        hasNext = upNext != null,
         settings = reading,
         textSize = device.textSize,
         services = services,
@@ -358,6 +505,40 @@ private fun ReaderPane(
             setFullTextMode = model.reader::setFullTextMode,
             openAppearance = { sheet = ReaderSheet.Appearance },
             openLabels = { sheet = ReaderSheet.Labels },
+            openHighlights = {
+                tappedPassage = it
+                sheet = ReaderSheet.Highlights
+            },
+            passageAction = { action, anchor ->
+                val shown = state.displayed
+                if (anchor == null) {
+                    model.list.message("Select up to 32,000 characters of article text.")
+                } else if (shown != null) {
+                    when (action) {
+                        PassageAction.Highlight -> model.highlights.add(anchor, shown)
+                        PassageAction.Note -> model.highlights.editNote(anchor, shown)
+                        PassageAction.Kirby -> model.reader.createKirbyNote(anchor.quote.exact)
+                        PassageAction.Discuss -> discuss(anchor.quote.exact)
+                    }
+                }
+            },
+            revealed = model.reader::revealed,
+            createKirbyNote = { model.reader.createKirbyNote() },
+            discuss = { discuss("") },
+            retryHighlight = {
+                article?.let {
+                    model.highlights.retryChange(it.id)
+                    model.reader.refreshHighlights()
+                }
+            },
+            discardHighlight = { article?.let { model.highlights.discardChange(it.id) } },
+            dismissFolderNotice = model.reader::dismissFolderNotice,
+            copyLink = {
+                article?.originalUrl?.let {
+                    context.copyLink(it)
+                    model.list.message(LINK_COPIED)
+                }
+            },
             share = { article?.originalUrl?.let { context.shareLink(it, article.summary.headline) } },
             openInBrowser = { browse(article?.originalUrl) },
             save = model.reader::save,
@@ -375,9 +556,60 @@ private fun ReaderPane(
             retry = model.reader::retry,
         ),
         snackbar = snackbar,
+        highlights = article.let { open ->
+            val now = System.currentTimeMillis()
+            ReaderHighlights(
+                marks, open?.let { saved.issue(it.id, now) }, open != null && saved.failing(now, open.id) != null,
+            )
+        },
+        upNext = upNext,
     )
+    discussion?.let { DiscussionSheet(it, model.discussion) }
 
     when (sheet) {
+        ReaderSheet.Highlights -> article?.let {
+            fun source(highlight: ReaderHighlight) = saved.rows(it.id).firstOrNull { row -> row.id == highlight.id }
+            fun note(highlight: ReaderHighlight, notes: List<LibraryAnnotation>) {
+                source(highlight)?.let { row -> model.highlights.editNote(NoteTarget(highlight.anchor, row, notes)) }
+            }
+            HighlightsSheet(
+                highlights, tappedPassage,
+                PassageActions(
+                    open = { highlight ->
+                        sheet = null
+                        model.reader.reveal(highlight.anchor)
+                    },
+                    addNote = { highlight -> note(highlight, emptyList()) },
+                    editNote = { highlight, row -> note(highlight, listOf(row)) },
+                    removeNote = model.highlights::askToRemoveNote,
+                    copy = { highlight -> context.copyText(highlight.anchor.quote.exact) },
+                    // The snackbar with Undo sits below the sheet, so the sheet makes way for it.
+                    remove = { highlight ->
+                        source(highlight)?.let { row ->
+                            sheet = null
+                            model.highlights.remove(highlight, row)
+                        }
+                    },
+                    kirby = if (services.kirby && status.online) {
+                        { highlight ->
+                            sheet = null
+                            model.reader.createKirbyNote(highlight.anchor.quote.exact)
+                        }
+                    } else {
+                        null
+                    },
+                    discuss = if (services.discussion && status.online) {
+                        { highlight ->
+                            sheet = null
+                            discuss(highlight.anchor.quote.exact)
+                        }
+                    } else {
+                        null
+                    },
+                ),
+                onShare = { model.highlights.export(it.id) },
+            ) { sheet = null }
+        }
         ReaderSheet.Appearance -> AppearanceSheet(device, reading, model.appearance) { sheet = null }
         ReaderSheet.Labels -> article?.let { LabelsSheet(model, it.id, it.labels) { sheet = null } }
         ReaderSheet.Report -> article?.let {

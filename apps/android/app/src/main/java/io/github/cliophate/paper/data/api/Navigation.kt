@@ -66,5 +66,18 @@ data class NavigationSnapshot(
         Stream.Starred, is Stream.View -> null
     }
 
+    /** The next folder or feed with unread articles, in sidebar order, starting over at the end. */
+    fun nextUnread(after: Stream): Stream? {
+        if (after == Stream.All) return null
+        val loose = uncategorized.map { Stream.Feed(it.id) to it.unread }
+        val sources: List<Pair<Stream, Int>> = if (after is Stream.Category) {
+            folders.map { Stream.Category(it.id) to it.unread } + loose
+        } else {
+            folders.flatMap { it.feeds }.map { Stream.Feed(it.id) to it.unread } + loose
+        }
+        val start = sources.indexOfFirst { it.first == after } + 1
+        return (sources.drop(start) + sources.take(start)).firstOrNull { it.first != after && it.second > 0 }?.first
+    }
+
     fun foldersOf(feedId: String): List<Folder> = folders.filter { folder -> folder.feeds.any { it.id == feedId } }
 }

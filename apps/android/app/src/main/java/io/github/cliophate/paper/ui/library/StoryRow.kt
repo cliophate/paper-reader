@@ -1,6 +1,8 @@
 package io.github.cliophate.paper.ui.library
 
+import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -24,16 +27,22 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -44,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import io.github.cliophate.paper.data.api.Entry
 import io.github.cliophate.paper.data.api.RelativeDirection
 import io.github.cliophate.paper.ui.common.FeedMark
+import io.github.cliophate.paper.ui.common.LocalThumbnails
 import io.github.cliophate.paper.ui.common.PaperIcons
 import io.github.cliophate.paper.ui.theme.LocalPaperPalette
 import kotlin.math.roundToInt
@@ -56,6 +66,7 @@ class StoryActions(
     val toggleStar: (Entry) -> Unit,
     val markRelative: (Entry, RelativeDirection) -> Unit,
     val editLabels: (Entry) -> Unit,
+    val copyLink: (Entry) -> Unit,
     val share: (Entry) -> Unit,
     val openInBrowser: (Entry) -> Unit,
 )
@@ -70,6 +81,8 @@ fun StoryRow(
     canMarkRelative: Boolean,
     actions: StoryActions,
     modifier: Modifier = Modifier,
+    thumbnailUrl: String? = null,
+    online: Boolean = true,
 ) {
     val swipe = rememberSwipeToDismissBoxState()
     val haptics = LocalHapticFeedback.current
@@ -96,7 +109,7 @@ fun StoryRow(
             SwipeBackground(swipe.dismissDirection, swipe.targetValue != SwipeToDismissBoxValue.Settled, entry)
         },
     ) {
-        StoryContent(entry, age, iconUrl, selected, canMarkRelative, actions)
+        StoryContent(entry, age, iconUrl, thumbnailUrl, online, selected, canMarkRelative, actions)
     }
 }
 
@@ -124,7 +137,8 @@ private fun SwipeBackground(direction: SwipeToDismissBoxValue, armed: Boolean, e
 
 @Composable
 private fun StoryContent(
-    entry: Entry, age: String, iconUrl: String?, selected: Boolean, canMarkRelative: Boolean, actions: StoryActions,
+    entry: Entry, age: String, iconUrl: String?, thumbnailUrl: String?, online: Boolean, selected: Boolean,
+    canMarkRelative: Boolean, actions: StoryActions,
 ) {
     var menu by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
@@ -170,18 +184,23 @@ private fun StoryContent(
                     }
                     Text(age, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                 }
-                Text(
-                    entry.headline,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (entry.read) FontWeight.Normal else FontWeight.SemiBold,
-                    color = if (entry.read) scheme.onSurfaceVariant else scheme.onSurface,
-                    maxLines = 3, overflow = TextOverflow.Ellipsis,
-                )
-                if (entry.excerpt.isNotBlank()) {
-                    Text(
-                        entry.excerpt, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            entry.headline,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (entry.read) FontWeight.Normal else FontWeight.SemiBold,
+                            color = if (entry.read) scheme.onSurfaceVariant else scheme.onSurface,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (entry.excerpt.isNotBlank()) {
+                            Text(
+                                entry.excerpt, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    thumbnailUrl?.let { key(it) { Thumbnail(it, online) } }
                 }
                 Text(
                     details(entry), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant,
@@ -213,10 +232,26 @@ private fun StoryContent(
             HorizontalDivider()
             item("Labels", PaperIcons.Tag) { actions.editLabels(entry) }
             if (entry.originalUrl != null) {
+                item("Copy link", PaperIcons.Link) { actions.copyLink(entry) }
                 item("Share", PaperIcons.Share) { actions.share(entry) }
                 item("Open in browser", PaperIcons.External) { actions.openInBrowser(entry) }
             }
         }
+    }
+}
+
+/** Takes no space until the image has loaded, so a missing one leaves no gap. */
+@Composable
+private fun Thumbnail(url: String, online: Boolean) {
+    val images = LocalThumbnails.current
+    val image by produceState<Bitmap?>(images?.cached(url), url, online, images) {
+        if (value == null) value = images?.load(url, online)
+    }
+    image?.let {
+        Image(
+            it.asImageBitmap(), null, contentScale = ContentScale.Crop,
+            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)).testTag("thumbnail"),
+        )
     }
 }
 

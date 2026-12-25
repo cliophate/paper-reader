@@ -5,24 +5,32 @@ import io.github.cliophate.paper.data.api.Article
 import io.github.cliophate.paper.data.api.ArticleLabel
 import io.github.cliophate.paper.data.api.ArticleOperation
 import io.github.cliophate.paper.data.api.Entry
+import io.github.cliophate.paper.data.api.FolderRequest
 import io.github.cliophate.paper.data.api.FullTextMode
 import io.github.cliophate.paper.data.api.PaperArticleLink
 import io.github.cliophate.paper.data.api.PaperError
+import io.github.cliophate.paper.data.api.PassageAnchor
 import io.github.cliophate.paper.data.api.ReadingKey
 import io.github.cliophate.paper.data.api.ReportClient
 import io.github.cliophate.paper.data.api.ReportIssue
 import io.github.cliophate.paper.data.api.SaveDestination
+import io.github.cliophate.paper.data.api.Stream
 import io.github.cliophate.paper.data.api.userMessage
+import io.github.cliophate.paper.ui.library.FolderPage
 import io.github.cliophate.paper.ui.library.LibraryController
+import io.github.cliophate.paper.ui.library.LibraryEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -39,11 +47,26 @@ data class ReaderState(
     val fetchingFullText: Boolean = false,
     val fullTextIssue: String? = null,
     val busy: Boolean = false,
+    /** The reader is off screen. Its article only stays for the animation. */
+    val closed: Boolean = false,
+    /** Opened from a highlight, so the list has no next or previous article for it. */
+    val isolated: Boolean = false,
+    /** The highlight this article was opened for. */
+    val passage: PassageAnchor? = null,
+    val reveal: Reveal? = null,
+    /** Where reading continues after the last article of the list. */
+    val nextFolder: FolderPage? = null,
+    /** Names the folder someone just moved into. */
+    val folderNotice: String? = null,
 ) {
     val displayed: Article? get() = if (showingFeed) article?.feedVersion ?: article else article
 }
 
-class ReaderController(private val session: PaperSession, private val list: LibraryController) {
+class ReaderController(
+    private val session: PaperSession,
+    private val list: LibraryController,
+    stars: Flow<Map<Stream, Int>?> = flowOf(null),
+) {
     private val scope = list.scope
     private val library = session.library
     private val api get() = session.api
@@ -56,6 +79,7 @@ class ReaderController(private val session: PaperSession, private val list: Libr
     private var visit: Job? = null
     private var unsaved: Pair<String, Double>? = null
     private var livePosition = 0.0
+    private var reveals = 0
 
     /** The open article and its neighbors. Reading ahead never marks an article read. */
     private val buffer = mutableMapOf<String, Article>()
@@ -75,13 +99,56 @@ class ReaderController(private val session: PaperSession, private val list: Libr
                 }
             }
         }
+        scope.launch {
+            val open = mutable.map { state -> state.entry?.id.takeUnless { state.isolated || state.closed } }.distinctUntilChanged()
+            combine(open, list.state, library.status, stars) { id, rows, status, stars ->
+                val navigation = status.navigation
+                if (id == null || navigation == null || !rows.complete || rows.entries.lastOrNull()?.id != id) null
+                else FolderRequest.of(id, rows.filter, navigation, stars, status.online)
+            }.distinctUntilChanged().collectLatest(::findNextFolder)
+        }
+    }
+
+    /** Loads the following folder early, so moving into it doesn't wait. */
+    private suspend fun findNextFolder(request: FolderRequest?) {
+        mutable.update { it.copy(nextFolder = null) }
+        val page = list.loadFolder(request ?: return) ?: return
+        mutable.update { if (it.entry?.id == request.current) it.copy(nextFolder = page) else it }
+        readAhead(page.first.id)
     }
 
     fun open(entry: Entry) {
         scope.launch {
             if (list.openId == entry.id && mutable.value.article != null) return@launch
-            begin(entry)
-            load { entry to article(entry.id) }
+            openNow(entry)
+        }
+    }
+
+    private fun openNow(entry: Entry, folder: String? = null) {
+        begin(entry)
+        mutable.update { it.copy(folderNotice = folder) }
+        load { entry to article(entry.id) }
+    }
+
+    /** Opens the article a highlight belongs to and scrolls to it. */
+    fun open(entryId: String, passage: PassageAnchor) {
+        scope.launch {
+            begin(null)
+            mutable.update { it.copy(isolated = true, passage = passage, reveal = Reveal(passage.key, ++reveals)) }
+            load {
+                var article = article(entryId)
+                if (passage.body == PassageAnchor.Body.full && !article.fullText) {
+                    article = try {
+                        api.fullArticle(article, refresh = false)
+                    } catch (error: PaperError.ExpiredSignIn) {
+                        throw error
+                    } catch (_: PaperError) {
+                        list.message("Couldn't load the full article containing this highlight.")
+                        article
+                    }
+                }
+                library.store.projected(listOf(article.summary)).first() to article
+            }
         }
     }
 
@@ -101,7 +168,9 @@ class ReaderController(private val session: PaperSession, private val list: Libr
     fun retry() {
         scope.launch {
             val entry = mutable.value.entry ?: return@launch
+            val before = mutable.value
             begin(entry)
+            mutable.update { it.copy(isolated = before.isolated, passage = before.passage, reveal = before.reveal) }
             load { entry to article(entry.id) }
         }
     }
@@ -113,7 +182,7 @@ class ReaderController(private val session: PaperSession, private val list: Libr
             load?.cancel()
             fullText?.cancel()
             list.openId = null
-            mutable.update { it.copy(loading = false, fetchingFullText = false) }
+            mutable.update { it.copy(loading = false, fetchingFullText = false, closed = true) }
         }
     }
 
@@ -135,11 +204,18 @@ class ReaderController(private val session: PaperSession, private val list: Libr
                 buffer[article.id] = article
                 list.openId = entry.id
                 livePosition = position
-                mutable.update { it.copy(entry = entry, article = article, position = position, loading = false) }
+                mutable.update {
+                    it.copy(
+                        entry = entry, article = article, position = position, loading = false,
+                        showingFeed = it.passage?.body == PassageAnchor.Body.feed && article.feedBody != null,
+                    )
+                }
                 schedulePosition(entry.id, FIRST_VISIT)
                 launch { library.recordOpened(article) }
                 launch { markReadOnOpen(entry) }
-                launch { fetchFullTextAutomatically(article) }
+                launch { session.highlights.refresh(article.id) }
+                // The passage belongs to the version it was saved from.
+                if (mutable.value.passage == null) launch { fetchFullTextAutomatically(article) }
                 prefetch(entry.id)
             } catch (error: CancellationException) {
                 throw error
@@ -166,16 +242,18 @@ class ReaderController(private val session: PaperSession, private val list: Libr
         if (index < 0) return
         if (index == rows.lastIndex) list.loadMore()
         val neighbors = listOfNotNull(rows.getOrNull(index + 1)?.id, rows.getOrNull(index - 1)?.id)
-        buffer.keys.retainAll(neighbors.toSet() + id)
-        for (neighbor in neighbors) {
-            if (neighbor in buffer || !library.status.value.online) continue
-            try {
-                buffer[neighbor] = article(neighbor)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                // Opening the article will report the problem.
-            }
+        buffer.keys.retainAll(neighbors.toSet() + listOfNotNull(id, mutable.value.nextFolder?.first?.id))
+        neighbors.forEach { readAhead(it) }
+    }
+
+    private suspend fun readAhead(id: String) {
+        if (id in buffer || !library.status.value.online) return
+        try {
+            buffer[id] = article(id)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Opening the article will report the problem.
         }
     }
 
@@ -183,12 +261,38 @@ class ReaderController(private val session: PaperSession, private val list: Libr
 
     fun move(step: Int) {
         scope.launch {
-            val id = mutable.value.entry?.id ?: return@launch
+            val current = mutable.value
+            val id = current.entry?.id ?: return@launch
+            if (current.isolated || current.closed) return@launch
             val rows = list.state.value.entries
             val index = rows.indexOfFirst { it.id == id }
             val next = rows.getOrNull(index + step)
-            if (index >= 0 && next != null) open(next)
+            val folder = current.nextFolder
+            if (index >= 0 && next != null) {
+                openNow(next)
+            } else if (step > 0 && folder?.request?.current == id) {
+                flush()
+                list.adopt(folder)
+                openNow(folder.first, folder.title)
+            }
         }
+    }
+
+    fun dismissFolderNotice() = mutable.update { it.copy(folderNotice = null) }
+
+    // Highlights
+
+    fun reveal(passage: PassageAnchor) = mutable.update { it.copy(reveal = Reveal(passage.key, ++reveals)) }
+
+    fun revealed(reveal: Reveal, found: Boolean) {
+        mutable.update { if (it.reveal == reveal) it.copy(reveal = null) else it }
+        if (!found) list.message("This highlight isn't in the version of the article on screen.")
+    }
+
+    /** Another device can add highlights while Paper is in the background. */
+    fun refreshHighlights() {
+        val id = mutable.value.article?.id ?: return
+        scope.launch { session.highlights.refresh(id) }
     }
 
     // Read, star and labels
@@ -341,6 +445,25 @@ class ReaderController(private val session: PaperSession, private val list: Libr
 
     fun sendToWebhook() = act { api.sendToWebhook(it.id) }
 
+    /** Without a selection the draft quotes the article's summary, because Kirby needs some text. */
+    fun createKirbyNote(quote: String? = null) {
+        val article = mutable.value.displayed ?: return
+        if (mutable.value.busy) return
+        mutable.update { it.copy(busy = true) }
+        val text = quote ?: article.summary.excerpt.ifBlank { article.summary.headline }
+        session.launchSafely({ list.message("Couldn't create the Kirby note. ${it.userMessage}") }) {
+            try {
+                val panel = api.createKirbyNote(article.summary.title, article.url, text)
+                list.notify(
+                    if (panel == null) LibraryEvent.Message(KIRBY_CREATED)
+                    else LibraryEvent.Link(KIRBY_CREATED, "Open Kirby", panel),
+                )
+            } finally {
+                mutable.update { it.copy(busy = false) }
+            }
+        }
+    }
+
     fun report(issue: ReportIssue, note: String, client: ReportClient) = act {
         api.report(it.id, issue, note.trim(), client)
         "Report submitted"
@@ -363,6 +486,7 @@ class ReaderController(private val session: PaperSession, private val list: Libr
         Exception("This article hasn't been downloaded. Connect to your server to open it.")
 
     private companion object {
+        const val KIRBY_CREATED = "Kirby note draft created"
         const val FIRST_VISIT = 1_500L
         const val SCROLL_PAUSE = 800L
         const val PREFETCH_DELAY = 350L

@@ -20,15 +20,20 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * Feed icons, cached in memory and on disk. They can come from any host,
- * so this client never sees the Paper token or a cookie.
+ * Feed icons and article thumbnails, cached in memory and on disk. They can come from any
+ * host, so this client never sees the Paper token or a cookie.
  */
-class FeedIcons(
+class ImageCache(
     private val directory: File,
+    /** Images decode to about this size. */
+    private val targetPixels: Int = 96,
+    private val maxBytes: Long = 512L * 1024,
+    private val maxFiles: Int = 2_000,
+    memory: Int = 8 * 1024 * 1024,
     private val client: OkHttpClient = defaultClient,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val images = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+    private val images = object : LruCache<String, Bitmap>(memory) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
     private val retryAfter = ConcurrentHashMap<String, Long>()
@@ -36,12 +41,13 @@ class FeedIcons(
 
     fun cached(url: String): Bitmap? = images.get(url)
 
-    suspend fun load(url: String): Bitmap? = images.get(url) ?: withContext(Dispatchers.IO) {
+    /** Offline, only saved images load. A missing one doesn't count as a failed download. */
+    suspend fun load(url: String, online: Boolean = true): Bitmap? = images.get(url) ?: withContext(Dispatchers.IO) {
         slots.withPermit {
             images.get(url)?.let { return@withPermit it }
             val file = File(directory, digest(url))
             val saved = file.takeIf { it.exists() }?.let { decode(it.readBytes()) }
-            val image = saved ?: fetch(url, file) ?: return@withPermit null
+            val image = saved ?: (if (online) fetch(url, file) else null) ?: return@withPermit null
             images.put(url, image)
             image
         }
@@ -62,10 +68,18 @@ class FeedIcons(
         try {
             directory.mkdirs()
             file.writeBytes(bytes)
+            trim()
         } catch (_: IOException) {
-            // The icon still shows. Paper fetches it again next time.
+            // The image still shows. Paper fetches it again next time.
         }
         return image
+    }
+
+    private fun trim() {
+        val files = directory.listFiles() ?: return
+        if (files.size <= maxFiles) return
+        // Drop a tenth at once, so a full cache doesn't sort its files on every download.
+        files.sortedBy { it.lastModified() }.take(files.size - maxFiles * 9 / 10).forEach { it.delete() }
     }
 
     private fun download(start: HttpUrl): ByteArray? {
@@ -79,9 +93,9 @@ class FeedIcons(
                     url = next
                     return@repeat
                 }
-                if (!response.isSuccessful || response.body.contentLength() > MAX_BYTES) return null
+                if (!response.isSuccessful || response.body.contentLength() > maxBytes) return null
                 val source = response.body.source()
-                if (source.request(MAX_BYTES + 1)) return null
+                if (source.request(maxBytes + 1)) return null
                 return source.readByteArray()
             }
         }
@@ -97,11 +111,12 @@ class FeedIcons(
     private fun decode(bytes: ByteArray): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val longest = maxOf(bounds.outWidth, bounds.outHeight)
-        if (longest <= 0) return null
+        // The shorter side has to fill the thumbnail.
+        val shortest = minOf(bounds.outWidth, bounds.outHeight)
+        if (shortest <= 0) return null
         val options = BitmapFactory.Options().apply {
             inSampleSize = 1
-            while (longest / (inSampleSize * 2) >= TARGET_PIXELS) inSampleSize *= 2
+            while (shortest / (inSampleSize * 2) >= targetPixels) inSampleSize *= 2
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }
@@ -111,8 +126,6 @@ class FeedIcons(
 
     private companion object {
         const val MAX_REDIRECTS = 3
-        const val MAX_BYTES = 512L * 1024
-        const val TARGET_PIXELS = 96
 
         val defaultClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

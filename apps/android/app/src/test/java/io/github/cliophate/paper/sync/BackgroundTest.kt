@@ -6,7 +6,7 @@ import androidx.work.ListenableWorker
 import androidx.work.testing.TestListenableWorkerBuilder
 import io.github.cliophate.paper.PaperApplication
 import io.github.cliophate.paper.context
-import io.github.cliophate.paper.data.local.FeedIcons
+import io.github.cliophate.paper.data.local.ImageCache
 import io.github.cliophate.paper.data.sync.SyncWorker
 import io.github.cliophate.paper.eventually
 import java.io.ByteArrayOutputStream
@@ -57,14 +57,14 @@ class BackgroundTest {
             web.enqueue(redirect("/real.png"))
             web.enqueue(image())
             val url = web.url("/icon.png").toString()
-            val icon = FeedIcons(folder.root).load(url)!!
+            val icon = ImageCache(folder.root).load(url)!!
             assertEquals(150, icon.width)
             repeat(2) {
                 val request = web.takeRequest()
                 assertNull(request.headers["Authorization"])
                 assertNull(request.headers["Cookie"])
             }
-            assertNotNull("From disk", FeedIcons(folder.root).load(url))
+            assertNotNull("From disk", ImageCache(folder.root).load(url))
             assertEquals(2, web.requestCount)
         }
     }
@@ -73,7 +73,7 @@ class BackgroundTest {
         MockWebServer().use { web ->
             web.start()
             var now = 0L
-            val icons = FeedIcons(folder.root, now = { now })
+            val icons = ImageCache(folder.root, now = { now })
             repeat(4) { web.enqueue(redirect("/again")) }
             assertNull(icons.load(web.url("/loop").toString()))
             assertNull("Not retried yet", icons.load(web.url("/loop").toString()))

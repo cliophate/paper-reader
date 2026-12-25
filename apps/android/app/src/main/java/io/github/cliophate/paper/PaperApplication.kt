@@ -13,12 +13,13 @@ import io.github.cliophate.paper.data.auth.SessionFactory
 import io.github.cliophate.paper.data.auth.SessionManager
 import io.github.cliophate.paper.data.auth.SessionState
 import io.github.cliophate.paper.data.local.AppPreferences
-import io.github.cliophate.paper.data.local.FeedIcons
+import io.github.cliophate.paper.data.local.ImageCache
 import io.github.cliophate.paper.data.local.OfflineStore
 import io.github.cliophate.paper.data.local.PaperDatabase
 import io.github.cliophate.paper.data.sync.SyncWorker
 import io.github.cliophate.paper.data.sync.networkAvailability
 import io.github.cliophate.paper.ui.SharedLink
+import io.github.cliophate.paper.ui.common.clearExports
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +44,11 @@ class PaperApplication : Application() {
 class AppContainer(private val context: Context) : SessionFactory {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val preferences = AppPreferences(context)
-    val icons = FeedIcons(File(context.cacheDir, "feed-icons"))
+    val icons = ImageCache(File(context.cacheDir, "feed-icons"))
+    val thumbnails = ImageCache(
+        File(context.cacheDir, "thumbnails"), targetPixels = 192, maxBytes = 8L * 1024 * 1024, maxFiles = 400,
+        memory = 24 * 1024 * 1024,
+    )
     val sessions = SessionManager(FileCredentialVault(context), this, scope)
 
     /** Waits here through sign-in until a library can take it. */
@@ -76,6 +81,8 @@ class AppContainer(private val context: Context) : SessionFactory {
     override suspend fun wipe() = withContext(Dispatchers.IO) {
         context.deleteDatabase(DATABASE)
         icons.clear()
+        thumbnails.clear()
+        clearExports(context)
     }
 
     override fun scheduleBackgroundSync() = SyncWorker.schedule(context)
