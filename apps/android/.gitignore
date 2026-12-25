@@ -1,0 +1,13 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+.idea/
+*.iml
+
+# The repository root ignores data/ for server state. These are source packages.
+!app/src/**/data/
