@@ -642,7 +642,8 @@ class ControllerTest {
         eventually { sidebar.state.value.counts.stars == mapOf(Stream.All to 1, Stream.Feed("feed:1") to 1, Stream.Label(2) to 1) }
         eventually { sidebar.state.value.counts.views["11"] == ViewCount(1) }
         list.setReadFilter(ReadFilter.All)
-        list.toggleStar(rows.entries.first { it.id == "a" })
+        eventually { rows.filter.readFilter == ReadFilter.All && rows.entries.any { it.id == "a" } }
+        list.toggleStar(entry("a"))
         list.setReadFilter(ReadFilter.Starred)
         eventually { sidebar.state.value.counts.stars?.get(Stream.Feed("feed:1")) == null }
         sidebar.toggleViews()
